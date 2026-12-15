@@ -39,6 +39,10 @@ pub enum CapsuleSuggestionItem {
 /// The capsule panel: one row per field, optional picker/calendar, and secondary actions.
 pub struct CapsulePanel {
     pub capsule: CapsuleSpan,
+    // The same byte range can belong to a different link after sync, undo or a mirror retarget.
+    original_source: NodeId,
+    original_text: String,
+    stale_field: Option<CapsuleField>,
     /// F2 selects the whole link. Cancel keeps the live selection; accepting
     /// or invoking a secondary action still puts the caret after the capsule.
     keep_selection_on_cancel: bool,
@@ -67,6 +71,43 @@ pub struct CapsulePanel {
     pub month: Option<(i32, u32)>,
     pub(crate) entrance: EnterAnim,
     _subs: Vec<Subscription>,
+}
+
+impl CapsulePanel {
+    fn anchor_matches(&self, session: &DocumentSession, edit: Option<Target>) -> bool {
+        let target = self.capsule.target;
+        let image = matches!(self.capsule.kind, CapsuleKind::Image { .. });
+        if !image && edit != Some(target) {
+            return false;
+        }
+        let tree = &session.ws.tree;
+        if tree.source(target.node()) != self.original_source {
+            return false;
+        }
+        let Some(node) = tree.get(self.original_source) else { return false };
+        if image && node.kind != BlockKind::Image {
+            return false;
+        }
+        match target {
+            Target::Text(_) => node.kind != BlockKind::Code && node.text == self.original_text,
+            Target::Note(_) => node.note == self.original_text,
+        }
+    }
+
+    // Compare actual values only on conflict. Date picks and programmatic field edits
+    // need not emit Changed, and switching to a same-title page is still a draft.
+    fn draft_field(&self, cx: &App) -> Option<CapsuleField> {
+        if let CapsuleKind::InternalLink { target, .. } = &self.capsule.kind {
+            if self.selected_target != Some(*target) || self.target_edited {
+                return Some(CapsuleField::Target);
+            }
+        }
+        self.fields.iter().zip(self.capsule.kind.fields()).find_map(|((field, input), (_, initial))| {
+            let original = if *field == CapsuleField::Target { self.target_title.as_deref().unwrap_or("") } else { initial.as_str() };
+            let input = input.read(cx);
+            (input.is_composing() || input.text() != original).then_some(*field)
+        })
+    }
 }
 
 fn target_raw_state(s: &DocumentSession, zoom: NodeId, target: Target) -> Option<(NodeId, String, bool, bool)> {
@@ -253,9 +294,42 @@ impl NodePage {
         self.close_capsule_panel(true, window, cx) || closed
     }
 
+    // Never replay the old range. A clean panel can dismiss normally; retain a
+    // conflicting draft and its text-field focus so the user can copy it before Esc.
+    fn check_capsule_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let edit = self.edit_target();
+        let Some(panel) = self.capsule_panel.as_mut() else { return false };
+        if panel.read_only || panel.anchor_matches(self.session.read(cx), edit) {
+            panel.stale_field = None;
+            return true;
+        }
+        if let Some(field) = panel.draft_field(cx) {
+            panel.stale_field = Some(field);
+            panel.error = None;
+            if !panel.fields.iter().any(|(_, f)| f.read(cx).is_focused(window)) {
+                if let Some((_, input)) = panel.fields.iter().find(|(f, _)| *f == field) {
+                    input.update(cx, |f, cx| f.focus(window, cx));
+                }
+            }
+            cx.notify();
+        } else {
+            self.close_capsule_panel(true, window, cx);
+        }
+        false
+    }
+
     fn close_capsule_panel(&mut self, cancelled: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panel) = self.capsule_panel.take() else { return false };
-        if !cancelled || !panel.keep_selection_on_cancel {
+        if !panel.read_only && !panel.anchor_matches(self.session.read(cx), self.edit_target()) {
+            // An external edit can arrive before its session event has clamped the selection.
+            if self.edit_target() == Some(panel.capsule.target) {
+                let text = self.edit_text(cx);
+                if let Some(edit) = self.edit.as_mut() {
+                    let bound = |i: usize| text.floor_char_boundary(i.min(text.len()));
+                    edit.sel = bound(edit.sel.start)..bound(edit.sel.end);
+                }
+            }
+        } else if !cancelled || !panel.keep_selection_on_cancel {
             self.place_caret_after_capsule(&panel.capsule, panel.capsule.raw_range.end, cx);
         }
         window.focus(&self.focus, cx);
@@ -407,6 +481,9 @@ impl NodePage {
             self.open_math_bar(cap, window, cx);
             return;
         }
+        let Some((original_source, original_text, ..)) = target_raw_state(self.session.read(cx), self.model.zoom, cap.target) else {
+            return;
+        };
         let read_only = self.reading_mode;
         let is_image = matches!(cap.kind, CapsuleKind::Image { .. });
         self.math_bar = None;
@@ -595,6 +672,9 @@ impl NodePage {
         };
         self.capsule_panel = Some(CapsulePanel {
             capsule: cap,
+            original_source,
+            original_text,
+            stale_field: None,
             keep_selection_on_cancel: false,
             at: anchor,
             above_y,
@@ -638,6 +718,9 @@ impl NodePage {
             _ => false,
         });
         if should_pick {
+            if !self.check_capsule_anchor(window, cx) {
+                return;
+            }
             let Some(panel) = self.capsule_panel.as_mut() else { return };
             if panel.suggestions.is_empty() {
                 if field == CapsuleField::Target {
@@ -740,6 +823,9 @@ impl NodePage {
     /// Write the panel's values (one undo step) and close it; with `open_after`, then open or
     /// search the capsule. A value that cannot be written keeps the panel open on that field.
     pub fn commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.check_capsule_anchor(window, cx) {
+            return;
+        }
         let Some(mut panel) = self.capsule_panel.take() else { return };
         if panel.read_only {
             window.focus(&self.focus, cx);
@@ -854,6 +940,9 @@ impl NodePage {
 
     /// Run one of the panel's secondary actions.
     pub fn run_capsule_action(&mut self, action: CapsuleAction, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.check_capsule_anchor(window, cx) {
+            return;
+        }
         let Some(panel) = self.capsule_panel.as_ref() else { return };
         let cap = panel.capsule.clone();
         let at = panel.at;
@@ -1095,7 +1184,7 @@ impl NodePage {
 
         // Each group is a direct child. Reveal a rejected field once, not on
         // every frame (which would trap the user above the other actions).
-        let failed = panel.error.map(|(field, _)| field);
+        let failed = panel.stale_field.or_else(|| panel.error.map(|(field, _)| field));
         if panel.revealed_error.replace(failed) != failed {
             if let Some(i) = panel.fields.iter().position(|(field, _)| Some(*field) == failed) {
                 panel.scroll.scroll_to_item(i);
@@ -1114,7 +1203,9 @@ impl NodePage {
             } else {
                 None
             };
-            let hint = if let Some((_, error)) = panel.error.filter(|(f, _)| f == field) {
+            let hint = if panel.stale_field == Some(*field) {
+                CapsuleFieldHint::Error(t!("capsule.error.stale").into())
+            } else if let Some((_, error)) = panel.error.filter(|(f, _)| f == field) {
                 CapsuleFieldHint::Error(error_text(error))
             } else if *field == CapsuleField::Label && matches!(cap.kind, CapsuleKind::InternalLink { .. }) {
                 match &panel.target_title {

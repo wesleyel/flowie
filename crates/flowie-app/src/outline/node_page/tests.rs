@@ -6915,6 +6915,121 @@ fn f2_link_capsule_escape_keeps_the_link_and_its_active_end_but_enter_commits(cx
 }
 
 #[gpui::test]
+fn stale_capsule_panel_cannot_overwrite_another_edit_or_lose_a_draft(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleAction;
+
+    let cfg = AppConfig::default();
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
+    });
+    // The old range is still valid, but the link at that address no longer belongs to this panel.
+    let old = "[Old](https://a.example)";
+    let new = "[New](https://b.example)";
+    let mut tree = Tree::new();
+    let rows: [NodeId; 5] = std::array::from_fn(|i| tree.create_at(ROOT, i, old));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
+    cx.run_until_parked();
+
+    let mut results = Vec::new();
+    for (row, action) in rows.into_iter().zip(["scroll", "enter", "outside", "unlink", "other field"]) {
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 2, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+        if action != "scroll" {
+            label.update(cx, |f, cx| f.set_text("草稿", false, cx));
+        }
+        session.update(cx, |s, cx| {
+            if action == "other field" {
+                s.ws.tree.set_note(row, "新备注");
+            } else {
+                s.ws.tree.set_text(row, new);
+            }
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        cx.run_until_parked();
+        match action {
+            "scroll" => page.update_in(cx, |p, window, cx| p.commit_capsule_panel_on_scroll(window, cx)),
+            "outside" => page.update_in(cx, |p, window, cx| {
+                p.try_dismiss_capsule_panel(window, cx);
+            }),
+            "unlink" => page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Unlink, window, cx)),
+            _ => {
+                cx.simulate_keystrokes("enter");
+            }
+        }
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let live = session.read(cx).ws.tree.node(row);
+            if action == "other field" {
+                assert_eq!(live.text, "[草稿](https://a.example)");
+                assert_eq!(live.note, "新备注");
+                assert!(p.capsule_panel.is_none());
+            } else {
+                let kept = action == "scroll" || p.capsule_panel.as_ref().is_some_and(|q| q.fields[0].1.read(cx).text() == "草稿");
+                results.push((action, live.text.clone(), kept));
+                p.close_capsule_overlays(window, cx);
+            }
+        });
+        cx.run_until_parked();
+    }
+    assert!(results.iter().all(|(_, text, kept)| text == new && *kept), "{results:?}");
+}
+
+#[gpui::test]
+fn stale_capsule_panel_checks_mirror_source_and_escape_before_sync_arrives(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let old = "ab [Old](https://a.example)";
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.a, old);
+        s.ws.tree.set_note(h.b, old);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Note(mirror), 5, window, cx);
+                assert!(p.edit_capsule_with_f2(window, cx));
+                let label = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
+                label.update(cx, |f, cx| f.set_text("草稿", false, cx));
+
+                // The note bytes, occurrence id and raw range match, but the source changed.
+                h.session.update(cx, |s, _| {
+                    let mut changed = s.ws.tree.node(mirror).clone();
+                    changed.mirror = h.b;
+                    s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    assert_eq!(s.ws.tree.source(mirror), h.b);
+                });
+                p.commit_capsule_panel(false, window, cx);
+                assert_eq!(p.edit_text(cx), old);
+                assert_eq!(h.session.read(cx).ws.tree.node(h.a).note, old);
+                assert_eq!(p.capsule_panel.as_ref().unwrap().fields[0].1.read(cx).text(), "草稿");
+
+                // Escape runs before the event clamps byte 3, now inside the emoji.
+                h.session.update(cx, |s, _| s.ws.tree.set_note(h.b, "😀新"));
+                p.escape(window, cx);
+                assert!(p.capsule_panel.is_none());
+                assert_eq!(p.edit_text(cx), "😀新");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0.."😀新".len());
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: &mut TestAppContext) {
     use super::capsule::{CapsuleAction, CapsuleError, CapsuleField, CapsuleKind, CapsuleSuggestionItem};
     use gpui::{point, px, size, EntityInputHandler, Modifiers, MouseButton};

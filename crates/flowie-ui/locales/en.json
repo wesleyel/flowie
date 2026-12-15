@@ -1003,6 +1003,7 @@
       "date": "Enter a real date as YYYY-MM-DD",
       "target_not_found": "No matching page",
       "backtick": "Inline code can't contain a backtick",
+      "stale": "Content changed. Copy your draft, press Esc and reopen the editor.",
       "formula_stale": "Text changed. Copy your formula, press Esc and reopen the editor.",
       "formula_empty": "Enter a LaTeX formula",
       "formula_inline_delim": "Inline math can't contain unescaped $ or end with \\",

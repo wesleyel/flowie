@@ -231,6 +231,23 @@ mod tests {
     }
 
     #[test]
+    fn web_history_commands_show_only_custom_keyboard_shortcuts() {
+        let history = [(ActionId::PageBack, "ctrl-shift-f8"), (ActionId::PageForward, "ctrl-shift-f9")];
+        let mut custom = AppConfig::default();
+        for (action, chord) in history {
+            custom.set_shortcut_override(action.shortcut_id().unwrap(), vec![chord.into()]);
+        }
+
+        for (cfg, customized) in [(AppConfig::default(), false), (custom, true)] {
+            let catalog = build_command_catalog(Os::Web, &cfg, |_| CommandState::default());
+            for (action, chord) in history {
+                let item = catalog.iter().find(|it| it.target == action.target()).expect("missing Web history command");
+                assert_eq!(item.shortcut_keys.as_deref(), customized.then_some(chord));
+            }
+        }
+    }
+
+    #[test]
     fn filter_matches_localized_english_group_and_shortcut_and_sorts_enabled_first() {
         let cfg = AppConfig::default();
 

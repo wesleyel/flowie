@@ -114,7 +114,8 @@ impl PaletteModal {
                     }
                     visible
                         .filter_map(|position| {
-                            Some(palette.project_row(position, commands, cx)?.paint(layout, cx, cx.listener(Self::on_palette_intent)))
+                            let row = palette.project_row(position, commands, cx)?;
+                            Some(row.paint_with_command_terms(layout, &palette.command_terms, cx, cx.listener(Self::on_palette_intent)))
                         })
                         .collect()
                 })

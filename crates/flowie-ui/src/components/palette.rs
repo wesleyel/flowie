@@ -10,7 +10,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::outline::header::HistoryTip;
-use super::search::SearchResultRow;
+use super::search::{find_match_ranges, match_line, RowInk, SearchResultKind, SearchResultRow};
 use super::{Button, Icon, IconButton, Overline, PaperRow, ScrollArea, Sheet, Shortcut, TextField, VisualIcon, VisualIconSlot};
 use crate::platform;
 use crate::ui::icons::{MD, SM};
@@ -285,8 +285,24 @@ pub struct CommandLine<'a> {
 
 impl CommandLine<'_> {
     pub fn paint(self, layout: PaletteLayout, cx: &App, on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static) -> AnyElement {
+        self.paint_matching(layout, &[], cx, on_intent)
+    }
+
+    fn paint_matching(
+        self,
+        layout: PaletteLayout,
+        terms: &[String],
+        cx: &App,
+        on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let Self { position, revision, active, .. } = self;
         let theme = cx.theme();
+        let terms: &[String] = if self.disabled { &[] } else { terms };
+        let hit = RowInk::resolve(theme, SearchResultKind::Action, active, self.disabled).hit;
+        let matched = |text: String| {
+            let hits = find_match_ranges(&text, terms);
+            match_line(text, hits, hit)
+        };
         let colors = theme.colors;
         let quiet = if self.disabled { colors.faint } else { colors.muted };
         let ink = match (self.disabled, active, self.kind) {
@@ -299,7 +315,7 @@ impl CommandLine<'_> {
             .min_w_0()
             .gap_1()
             .line_height(px((19. * theme.ui_scale).round()))
-            .child(div().truncate_line().child(preview(self.label)))
+            .child(matched(preview(self.label)))
             .when(self.checked, |line| line.child(Icon::new("check").size(SM).color(ink)));
 
         let keys = layout.shortcut(self.shortcut, quiet, &theme);
@@ -316,7 +332,7 @@ impl CommandLine<'_> {
                     .font_weight(FontWeight::NORMAL)
                     .line_height(px((16. * theme.ui_scale).round()))
                     .text_color(quiet)
-                    .child(div().flex_1().truncate_line().child(detail))
+                    .child(matched(detail).flex_1())
                     .children(keys.second_line),
             )
         });
@@ -347,8 +363,20 @@ pub enum PaletteRow<'a> {
 
 impl PaletteRow<'_> {
     pub fn paint(self, layout: PaletteLayout, cx: &App, on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static) -> AnyElement {
+        self.paint_with_command_terms(layout, &[], cx, on_intent)
+    }
+
+    /// Only the command branch receives these terms. Search rows already carry
+    /// their own query, including intentionally unmarked create/search actions.
+    pub fn paint_with_command_terms(
+        self,
+        layout: PaletteLayout,
+        terms: &[String],
+        cx: &App,
+        on_intent: impl Fn(&PaletteIntent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         match self {
-            Self::Command(line) => line.paint(layout, cx, on_intent),
+            Self::Command(line) => line.paint_matching(layout, terms, cx, on_intent),
             Self::Search(row) => row.paint(layout, cx, on_intent),
         }
     }

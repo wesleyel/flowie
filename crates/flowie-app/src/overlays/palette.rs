@@ -97,6 +97,7 @@ pub struct PaletteModal {
     pub selected: usize,
     pub entries: Vec<PaletteEntry>,
     pub(super) highlight_terms: Vec<String>,
+    command_terms: Vec<String>,
     pub scroll: ScrollHandle,
     index: PaletteIndex,
     // Last rendered capacity, not the one-line placeholder shown while searching.
@@ -141,6 +142,23 @@ fn search_highlight_terms(query: &str) -> Vec<String> {
         }
     }
     terms
+}
+
+// Keep the translated title and its group. Explain an otherwise invisible
+// English-name hit, never the command id or a macro/script fallback.
+fn command_detail(item: &CommandPaletteItem, terms: &[String]) -> String {
+    let group = &item.group_label;
+    let name = &item.english_label;
+    if terms.is_empty() || name == &item.label || !matches!(&item.target, BindingTarget::Command { id, .. } if name != id.as_str()) {
+        return group.clone();
+    }
+    let english = name.to_lowercase();
+    let label = item.label.to_lowercase();
+    let category = group.to_lowercase();
+    if terms.iter().any(|term| english.contains(term) && !label.contains(term) && !category.contains(term)) {
+        return if group.is_empty() { name.clone() } else { format!("{name} · {group}") };
+    }
+    group.clone()
 }
 
 impl PaletteModal {
@@ -232,6 +250,7 @@ impl PaletteModal {
             selected: 0,
             entries: Vec::new(),
             highlight_terms: Vec::new(),
+            command_terms: Vec::new(),
             scroll,
             index,
             page_rows: 1,
@@ -354,6 +373,7 @@ impl PaletteModal {
         let q = self.query(cx);
         if let Some(cmd_q) = self.command_query(&q) {
             self.highlight_terms.clear();
+            self.command_terms = search_highlight_terms(cmd_q);
             let indices = filter_command_items(&self.commands, cmd_q);
             self.entries = indices
                 .into_iter()
@@ -361,7 +381,7 @@ impl PaletteModal {
                     let item = &self.commands[ix];
                     PaletteEntry {
                         label: item.label.clone(),
-                        detail: item.group_label.clone(),
+                        detail: command_detail(item, &self.command_terms),
                         ancestors: Vec::new(),
                         icon: item.icon,
                         choice: PaletteChoice::Command(item.target.clone()),
@@ -375,6 +395,7 @@ impl PaletteModal {
             self.index.follow(self.selected);
             return;
         }
+        self.command_terms.clear();
         let tree = &self.session.read(cx).ws.tree;
         let exclude: &[NodeId] = match &self.mode {
             PaletteMode::MoveTo(ids) | PaletteMode::MirrorTo(ids) => ids,
@@ -920,14 +941,25 @@ mod tests {
             m.set_query("star".into(), cx);
             assert_eq!(m.entries.len(), 1);
             assert!(m.entries[0].disabled);
+            assert_eq!(m.entries[0].detail, "Star page · 导航");
             m.confirm(cx);
         });
         assert!(events.borrow().is_empty(), "confirming a disabled command must not emit Selected");
 
         // Filter to the enabled command by localized Chinese label and confirm.
         modal.update(cx, |m, cx| {
+            m.set_query("SiDebar 导航 sidebar".into(), cx);
+            assert_eq!(m.command_terms, ["sidebar", "导航"]);
+            assert_eq!(m.entries[0].label, "显示 / 隐藏侧栏");
+            assert_eq!(m.entries[0].detail, "Toggle sidebar · 导航");
+            m.set_query("nav.toggle_sidebar".into(), cx);
+            assert_eq!(m.entries[0].detail, "导航");
+            let mut fallback = m.commands[0].clone();
+            fallback.english_label = "nav.toggle_sidebar".into();
+            assert_eq!(command_detail(&fallback, &m.command_terms), "导航");
             m.set_query("侧栏".into(), cx);
             assert_eq!(m.entries.len(), 1);
+            assert_eq!(m.entries[0].detail, "导航");
             assert!(m.entries[0].checked);
             assert!(!m.entries[0].disabled);
             m.confirm(cx);
@@ -986,6 +1018,8 @@ mod tests {
         modal.update(cx, |m, cx| {
             m.set_query(">sidebar".into(), cx);
             assert_eq!(m.entries.len(), 1);
+            assert_eq!(m.command_terms, ["sidebar"]);
+            assert_eq!(m.entries[0].detail, "Navigation");
             assert_eq!(m.entries[0].choice, PaletteChoice::Command(BindingTarget::simple("nav.toggle_sidebar")));
             m.confirm(cx);
         });
@@ -998,6 +1032,7 @@ mod tests {
         // Removing `>` returns to page search.
         modal.update(cx, |m, cx| {
             m.set_query("".into(), cx);
+            assert!(m.command_terms.is_empty());
             assert!(m.entries.iter().any(|e| matches!(e.choice, PaletteChoice::Node(ROOT))));
         });
     }

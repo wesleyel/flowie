@@ -69,6 +69,9 @@ pub struct TextField {
     dragging: bool,
     was_focused: bool,
     kill_buffer: String,
+    paste_revision: u64,
+    #[cfg(test)]
+    test_paste: Option<gpui::Task<Option<ClipboardItem>>>,
 
     pub id: SharedString,
     pub placeholder: SharedString,
@@ -113,6 +116,9 @@ impl TextField {
             dragging: false,
             was_focused: false,
             kill_buffer: String::new(),
+            paste_revision: 0,
+            #[cfg(test)]
+            test_paste: None,
             id: SharedString::from("text-field"),
             placeholder: SharedString::default(),
             placeholder_fn: None,
@@ -331,7 +337,14 @@ impl TextField {
         true
     }
 
+    // A selection or focus can move away and back before a clipboard read
+    // finishes. A redraw alone, including a notify(), is not an edit.
+    fn invalidate_pastes(&mut self) {
+        self.paste_revision = self.paste_revision.wrapping_add(1);
+    }
+
     pub fn set_text(&mut self, text: impl Into<String>, select_all: bool, cx: &mut Context<Self>) {
+        self.invalidate_pastes();
         let next = text.into();
         let had_composition = self.preedit.take().is_some() | self.marked.take().is_some();
         if next != self.text || had_composition {
@@ -347,6 +360,7 @@ impl TextField {
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_pastes();
         self.sel = 0..self.display_text().len();
         self.reversed = false;
         cx.notify();
@@ -464,6 +478,7 @@ impl TextField {
     }
 
     fn move_caret(&mut self, offset: usize, select: bool, cx: &mut Context<Self>) {
+        self.invalidate_pastes();
         let text = self.display_text();
         let offset = text.floor_char_boundary(offset.min(text.len()));
         if select {
@@ -484,6 +499,11 @@ impl TextField {
     }
 
     fn replace_range(&mut self, range: Range<usize>, raw_new: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.invalidate_pastes();
+        self.apply_replacement(range, raw_new, mark, window, cx);
+    }
+
+    fn apply_replacement(&mut self, range: Range<usize>, raw_new: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
         let clean =
             if self.allow_newlines { raw_new.replace("\r\n", "\n").replace('\r', "\n") } else { raw_new.replace(['\n', '\r'], " ") };
         let current = self.display_text();
@@ -696,12 +716,23 @@ impl TextField {
                 }
             }
             "edit.paste" => {
+                #[cfg(not(test))]
                 let task = crate::platform::host(cx).read_clipboard(cx);
+                #[cfg(test)]
+                let task = self.test_paste.take().unwrap_or_else(|| crate::platform::host(cx).read_clipboard(cx));
+                let revision = self.paste_revision;
+                let blur = cx.on_focus_out(&self.focus, window, |field, _, _, _| field.invalidate_pastes());
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Some(text) = task.await.and_then(|item| item.text()) {
+                    let reply = task.await;
+                    drop(blur);
+                    if let Some(text) = reply.and_then(|item| item.text()) {
                         let _ = this.update_in(cx, |this, window, cx| {
-                            let r = this.sel.clone();
-                            this.replace_range(r, &text, false, window, cx);
+                            if this.paste_revision != revision || !this.is_focused(window) || this.is_composing() {
+                                return;
+                            }
+                            // Consecutive reads at the same target advance the caret
+                            // in delivery order without canceling each other.
+                            this.apply_replacement(this.sel.clone(), &text, false, window, cx);
                         });
                     }
                 })
@@ -944,6 +975,7 @@ impl EntityInputHandler for TextField {
         }
         let selection = self.range_from_utf16(&range_utf16);
         if self.sel != selection {
+            self.invalidate_pastes();
             self.sel = selection;
             self.reversed = false;
             cx.notify();
@@ -1056,6 +1088,7 @@ impl Render for TextField {
         let theme = cx.theme();
         let focused = self.focus.is_focused(window);
         if self.was_focused && !focused {
+            self.invalidate_pastes();
             self.dragging = false;
             self.clear_composition_state();
             self.pending_text_input_sync = false;
@@ -1083,6 +1116,7 @@ impl Render for TextField {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     let was = this.focus.is_focused(window);
+                    this.invalidate_pastes();
                     window.focus(&this.focus, cx);
                     if !was && this.layout.is_none() {
                         let len = this.display_text().len();
@@ -1112,6 +1146,7 @@ impl Render for TextField {
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.dragging && ev.pressed_button == Some(MouseButton::Left) {
+                    this.invalidate_pastes();
                     let ix = this.index_for_point(ev.position);
                     let anchor = if this.reversed { this.sel.end } else { this.sel.start };
                     this.sel = anchor.min(ix)..anchor.max(ix);
@@ -1233,6 +1268,7 @@ impl Render for TextField {
                 cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     if !this.focus.is_focused(window) {
+                        this.invalidate_pastes();
                         let len = this.display_text().len();
                         this.sel = len..len;
                         this.reversed = false;
@@ -1285,6 +1321,225 @@ mod tests {
             assert_eq!(prompt, expected, "{}", entry.id);
             assert_eq!(ordinary.read_with(cx, |field, _| field.placeholder_ink(&theme)), c.faint);
         }
+    }
+
+    // No platform host is installed: the real key dispatcher receives a controlled
+    // in-memory read. Only the virtual clipboard's delivery time is synthetic.
+    struct PendingPaste {
+        field: Entity<TextField>,
+        other: FocusHandle,
+        changes: Rc<Cell<usize>>,
+        send: futures::channel::oneshot::Sender<ClipboardItem>,
+    }
+
+    fn begin_paste(cx: &mut TestAppContext) -> (PendingPaste, &mut gpui::VisualTestContext) {
+        begin_paste_in_window(cx, false)
+    }
+
+    fn begin_paste_in_window(cx: &mut TestAppContext, activate: bool) -> (PendingPaste, &mut gpui::VisualTestContext) {
+        cx.update(|app| {
+            let context = Some(Rc::new(gpui::KeyBindingContextPredicate::parse("TextField").unwrap()));
+            let action = Box::new(DispatchTarget::simple("edit.paste"));
+            let binding = gpui::KeyBinding::load("alt-v", action, context, false, None, app).unwrap();
+            app.bind_keys([binding]);
+        });
+        let (send, receive) = futures::channel::oneshot::channel::<ClipboardItem>();
+        let changes = Rc::new(Cell::new(0usize));
+        let changed = changes.clone();
+        let (host, cx) = cx.add_window_view(move |_, cx| {
+            let field = cx.new(move |cx| {
+                let mut field = TextField::new(cx).with_text("甲乙").on_change(move |_, _, _| changed.set(changed.get() + 1));
+                field.test_paste = Some(cx.spawn(async move |_, _| receive.await.ok()));
+                field
+            });
+            FocusPairHost { field, other: cx.focus_handle() }
+        });
+        let (field, other) = host.read_with(cx, |h, _| (h.field.clone(), h.other.clone()));
+        cx.update(|window, app| {
+            field.update(app, |f, cx| {
+                f.focus(window, cx);
+                f.select_all_text(cx);
+            });
+            window.draw(app).clear(app);
+        });
+        if activate {
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            assert!(cx.update(|window, app| window.is_window_active() && field.read(app).is_focused(window)));
+        }
+        let revision = field.read_with(cx, |f, _| f.paste_revision);
+        cx.simulate_keystrokes("alt-v");
+        cx.run_until_parked();
+        assert!(field.read_with(cx, |f, _| f.test_paste.is_none()), "the rebound paste must reach the field");
+        assert_eq!(field.read_with(cx, |f, _| f.paste_revision), revision, "the fixture must not invalidate the read");
+        (PendingPaste { field, other, changes, send }, cx)
+    }
+
+    fn delayed_paste(
+        cx: &mut TestAppContext,
+        should_apply: bool,
+        before_reply: impl FnOnce(&Entity<TextField>, &FocusHandle, &mut gpui::VisualTestContext),
+    ) {
+        let (PendingPaste { field, other, changes, send }, cx) = begin_paste(cx);
+        before_reply(&field, &other, cx);
+        let state = |f: &TextField, _: &App| {
+            (f.text.clone(), f.display_text().to_owned(), f.marked.clone(), f.selection(), f.reversed, changes.get())
+        };
+        let before = field.read_with(cx, state);
+        let _ = send.send(ClipboardItem::new_string("粘贴".into()));
+        cx.run_until_parked();
+        if should_apply {
+            let end = "粘贴".len();
+            assert_eq!(field.read_with(cx, state), ("粘贴".into(), "粘贴".into(), None, end..end, false, 1));
+            cx.simulate_keystrokes("x");
+            assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "粘贴x");
+        } else {
+            assert_eq!(field.read_with(cx, state), before, "a stale reply must not edit the field or publish a change");
+        }
+    }
+
+    #[gpui::test]
+    fn field_paste_survives_a_redraw_and_precedes_subsequent_typing(cx: &mut TestAppContext) {
+        delayed_paste(cx, true, |_, _, cx| cx.update(|window, app| window.draw(app).clear(app)));
+    }
+
+    #[gpui::test]
+    fn field_paste_survives_a_notification_without_an_edit(cx: &mut TestAppContext) {
+        delayed_paste(cx, true, |field, _, cx| {
+            field.update(cx, |_, cx| cx.notify());
+            cx.update(|window, app| window.draw(app).clear(app));
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_rechecks_edits_in_the_same_batch_as_a_ready_reply(cx: &mut TestAppContext) {
+        let (PendingPaste { field, changes, send, .. }, cx) = begin_paste(cx);
+        cx.update(|_, app| {
+            assert!(send.send(ClipboardItem::new_string("过期".into())).is_ok());
+            field.update(app, |f, cx| {
+                f.move_caret(0, false, cx);
+                f.select_all_text(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "甲乙");
+        assert_eq!(changes.get(), 0);
+    }
+
+    #[gpui::test]
+    fn field_paste_keeps_two_pending_reads_at_the_same_target(cx: &mut TestAppContext) {
+        let (PendingPaste { field, changes, send, .. }, cx) = begin_paste(cx);
+        let (second, receive) = futures::channel::oneshot::channel::<ClipboardItem>();
+        field.update(cx, |f, cx| f.test_paste = Some(cx.spawn(async move |_, _| receive.await.ok())));
+        cx.simulate_keystrokes("alt-v");
+        cx.run_until_parked();
+        assert!(field.read_with(cx, |f, _| f.test_paste.is_none()));
+        assert!(send.send(ClipboardItem::new_string("先".into())).is_ok());
+        cx.run_until_parked();
+        assert!(second.send(ClipboardItem::new_string("后".into())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "先后");
+        assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    fn field_paste_applies_in_an_active_window(cx: &mut TestAppContext) {
+        let (PendingPaste { field, changes, send, .. }, cx) = begin_paste_in_window(cx, true);
+        assert!(send.send(ClipboardItem::new_string("粘贴".into())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "粘贴");
+        assert_eq!(changes.get(), 1);
+    }
+
+    fn paste_across_window_blur(cx: &mut TestAppContext, reactivate: bool) {
+        let (PendingPaste { field, changes, send, .. }, cx) = begin_paste_in_window(cx, true);
+        let profile =
+            |cx: &mut gpui::VisualTestContext| cx.update(|window, app| (window.is_window_active(), field.read(app).is_focused(window)));
+        assert_eq!(profile(cx), (true, true));
+        let issued = field.read_with(cx, |f, _| f.paste_revision);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!(profile(cx), (false, true), "the field must retain keyboard focus");
+        assert_ne!(field.read_with(cx, |f, _| f.paste_revision), issued, "blur must invalidate the read before delivery");
+        if reactivate {
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            assert_eq!(profile(cx), (true, true));
+        }
+        assert!(send.send(ClipboardItem::new_string("过期".into())).is_ok());
+        cx.run_until_parked();
+        assert_eq!(field.read_with(cx, |f, _| (f.text.clone(), f.selection())), ("甲乙".into(), 0.."甲乙".len()));
+        assert_eq!(changes.get(), 0);
+    }
+
+    #[gpui::test]
+    fn field_paste_ignores_a_reply_in_an_inactive_window(cx: &mut TestAppContext) {
+        paste_across_window_blur(cx, false);
+    }
+
+    #[gpui::test]
+    fn field_paste_does_not_revive_when_the_window_reactivates(cx: &mut TestAppContext) {
+        paste_across_window_blur(cx, true);
+    }
+
+    #[gpui::test]
+    fn field_paste_leaves_subsequent_typing_alone(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| {
+            cx.simulate_keystrokes("x");
+            assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "x");
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_does_not_replace_a_new_selection(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| {
+            cx.update(|window, app| field.update(app, |f, cx| f.set_selected_text_range(0..1, window, cx)));
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_does_not_revive_when_selection_returns(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| {
+            field.update(cx, |f, cx| {
+                f.move_caret(0, false, cx);
+                f.select_all_text(cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_rejects_same_length_replacement_with_identical_selection(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| field.update(cx, |f, cx| f.set_text("丙丁", true, cx)));
+    }
+
+    #[gpui::test]
+    fn field_paste_does_not_revive_when_focus_returns(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, other, cx| {
+            cx.update(|window, app| {
+                window.focus(other, app);
+                window.draw(app).clear(app);
+            });
+            cx.update(|window, app| {
+                field.update(app, |f, cx| f.focus(window, cx));
+                window.draw(app).clear(app);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_does_not_commit_later_preedit(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| {
+            cx.update(|window, app| field.update(app, |f, cx| f.replace_and_mark_text_in_range(None, "ni", None, window, cx)));
+            assert!(field.read_with(cx, |f, _| f.is_composing() && f.text() == "甲乙"));
+        });
+    }
+
+    #[gpui::test]
+    fn field_paste_preserves_a_newer_direct_paste(cx: &mut TestAppContext) {
+        delayed_paste(cx, false, |field, _, cx| {
+            cx.update(|window, app| field.update(app, |f, cx| f.paste(ClipboardItem::new_string("新".into()), window, cx)));
+            assert_eq!(field.read_with(cx, |f, _| f.text.clone()), "新");
+        });
     }
 
     #[test]

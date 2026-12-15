@@ -86,6 +86,7 @@ Homebrew cask follows the newest version, including candidates.
 ### Fixed
 
 - **Search**
+  - **Keep your place in Jump**: After you star or unstar a search, Enter still opens the page you highlighted.
   - **Time filters**: Adding a word to `changed:1m` now drops bullets that have just passed the one-minute mark. With `-changed:1m`, those bullets now appear.
 - **macOS**
   - **Clean IME reset on cancel**: Canceling Chinese IME composition via external updates or shortcuts while staying in the same field now reliably clears the macOS input-method candidate state without interrupting active composition or leaking into the next keystroke or field.

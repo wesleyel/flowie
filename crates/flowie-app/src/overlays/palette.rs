@@ -89,6 +89,22 @@ pub enum PaletteEvent {
 #[cfg(test)]
 const ROW_HEIGHT: f32 = 46.;
 
+// A blank jump lists saved searches after the starred pages. With a query
+// they precede the hits, but never include the separate “Search for…” action.
+struct JumpSearches {
+    revision: u64,
+    rows: std::ops::Range<usize>,
+}
+
+fn saved_search_rows<'a>(saved: &'a [String], query: &str) -> impl Iterator<Item = PaletteEntry> + 'a {
+    let all = query.trim().is_empty();
+    let lower = query.to_lowercase();
+    saved
+        .iter()
+        .filter(move |s| all || s.to_lowercase().contains(&lower))
+        .map(|s| PaletteEntry::item(s.clone(), t!("palette.saved_search"), icons::SAVED_SEARCH, PaletteChoice::Search(s.clone())))
+}
+
 pub struct PaletteModal {
     session: Entity<DocumentSession>,
     pub mode: PaletteMode,
@@ -102,6 +118,8 @@ pub struct PaletteModal {
     index: PaletteIndex,
     // Last rendered capacity, not the one-line placeholder shown while searching.
     page_rows: usize,
+    jump_searches: Option<JumpSearches>,
+    restore_page: Option<NodeId>,
     search_task: Option<gpui::Task<()>>,
     confirm_when_ready: bool,
     pub(crate) entrance: EnterAnim,
@@ -226,10 +244,11 @@ impl PaletteModal {
         let reset_sub = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| match event {
             SessionEvent::WorkspaceReset => {
                 this.search_task = None;
+                this.jump_searches = None;
                 cx.emit(PaletteEvent::Closed);
             }
-            SessionEvent::SavedSearchesChanged => {
-                this.refresh(cx);
+            SessionEvent::SavedSearchesChanged if this.mode == PaletteMode::Jump => {
+                this.refresh_saved_searches(cx);
                 cx.notify();
             }
             _ => {}
@@ -254,6 +273,8 @@ impl PaletteModal {
             scroll,
             index,
             page_rows: 1,
+            jump_searches: None,
+            restore_page: None,
             search_task: None,
             confirm_when_ready: false,
             entrance: EnterAnim::settled(),
@@ -324,6 +345,7 @@ impl PaletteModal {
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.search_task.is_some() {
+            self.restore_page = None;
             self.selected = self.selected.saturating_add_signed(delta);
         } else if !self.entries.is_empty() {
             let last = self.entries.len() - 1;
@@ -366,10 +388,55 @@ impl PaletteModal {
         })
     }
 
+    fn refresh_saved_searches(&mut self, cx: &mut Context<Self>) {
+        // An in-flight scan reads the latest preferences when it lands. Do not
+        // cancel it (or its queued Enter), or disturb a command search.
+        let Some(group) = &mut self.jump_searches else { return };
+        let session = self.session.read(cx);
+        if session.ws.tree.revision() != group.revision {
+            // Sync may also have changed the outline. Recheck the page by id
+            // against fresh hits rather than keeping a stale row or offset.
+            if let PaletteChoice::Node(id) = self.entries[self.selected].choice {
+                self.restore_page = Some(id);
+            }
+            self.refresh_results(cx);
+            return;
+        }
+        let next: Vec<_> = saved_search_rows(&session.saved_searches, self.query_field.read(cx).text()).collect();
+        let rows = &mut group.rows;
+        if self.entries[rows.clone()].iter().map(|e| &e.choice).eq(next.iter().map(|e| &e.choice)) {
+            return;
+        }
+
+        // Outside this group every row keeps its identity, even when the
+        // “Search for…” action has the same choice as a newly saved search.
+        let saved = rows.contains(&self.selected).then(|| self.entries[self.selected].choice.clone());
+        if self.selected >= rows.end {
+            self.selected = self.selected - rows.len() + next.len();
+        }
+        let end = rows.start + next.len();
+        self.entries.splice(rows.clone(), next);
+        rows.end = end;
+        if let Some(choice) = saved {
+            // Prefer the saved row, then its equivalent filter action if unsaved.
+            let fallback = self.selected.min(self.entries.len().saturating_sub(1));
+            self.selected = self.entries.iter().position(|e| e.choice == choice).unwrap_or(fallback);
+        }
+        self.index.revision = self.index.revision.wrapping_add(1);
+        self.index.follow(self.selected);
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.restore_page = None;
+        self.confirm_when_ready = false;
+        self.refresh_results(cx);
+    }
+
+    // A retry of the same query keeps its keyboard intent until results land.
+    fn refresh_results(&mut self, cx: &mut Context<Self>) {
+        self.jump_searches = None;
         self.index.revision = self.index.revision.wrapping_add(1);
         self.search_task = None;
-        self.confirm_when_ready = false;
         let q = self.query(cx);
         if let Some(cmd_q) = self.command_query(&q) {
             self.highlight_terms.clear();
@@ -434,11 +501,7 @@ impl PaletteModal {
         self.search_task = Some(search_work::schedule(cx, move |this, cx| {
             let tree = &this.session.read(cx).ws.tree;
             if tree.revision() != revision {
-                let confirm = this.confirm_when_ready;
-                this.refresh(cx);
-                if confirm {
-                    this.confirm(cx);
-                }
+                this.refresh_results(cx);
                 return true;
             }
             let scan = pending.as_mut().unwrap();
@@ -455,21 +518,14 @@ impl PaletteModal {
     fn land_search(&mut self, revision: u64, q: &str, hits: Vec<NodeId>, exists: bool, cx: &mut Context<Self>) {
         self.search_task = None;
         if self.session.read(cx).ws.tree.revision() != revision {
-            let confirm = self.confirm_when_ready;
-            self.refresh(cx);
-            if confirm {
-                self.confirm(cx);
-            }
+            self.refresh_results(cx);
             return;
         }
         self.build_entries(q, hits, exists, cx);
-        if std::mem::take(&mut self.confirm_when_ready) {
-            self.confirm(cx);
-        }
         cx.notify();
     }
 
-    fn build_entries(&mut self, q: &str, hits: Vec<NodeId>, label_exists: bool, cx: &App) {
+    fn build_entries(&mut self, q: &str, hits: Vec<NodeId>, label_exists: bool, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
         let terms = search_highlight_terms(q);
         // QuickFind scans all lines of the bullet. Pass plain text to the UI
@@ -498,29 +554,19 @@ impl PaletteModal {
         match &self.mode {
             PaletteMode::Commands => {}
             PaletteMode::Jump => {
+                let append_saved = |rows: &mut Vec<PaletteEntry>| {
+                    let start = rows.len();
+                    rows.extend(saved_search_rows(&session.saved_searches, q));
+                    JumpSearches { revision: session.ws.tree.revision(), rows: start..rows.len() }
+                };
                 if q.trim().is_empty() {
                     entries.push(PaletteEntry::item(t!("common.home"), "", icons::HOME, PaletteChoice::Node(ROOT)));
                     for id in hits {
                         entries.push(PaletteEntry::node_item(label(id), context(id), icons::STAR, id));
                     }
-                    for s in &session.saved_searches {
-                        entries.push(PaletteEntry::item(
-                            s.clone(),
-                            t!("palette.saved_search"),
-                            icons::SAVED_SEARCH,
-                            PaletteChoice::Search(s.clone()),
-                        ));
-                    }
+                    self.jump_searches = Some(append_saved(&mut entries));
                 } else {
-                    let lower = q.to_lowercase();
-                    for s in session.saved_searches.iter().filter(|s| s.to_lowercase().contains(&lower)) {
-                        entries.push(PaletteEntry::item(
-                            s.clone(),
-                            t!("palette.saved_search"),
-                            icons::SAVED_SEARCH,
-                            PaletteChoice::Search(s.clone()),
-                        ));
-                    }
+                    self.jump_searches = Some(append_saved(&mut entries));
                     for id in hits {
                         entries.push(PaletteEntry::node_item(
                             label(id),
@@ -578,9 +624,20 @@ impl PaletteModal {
             }
         }
         self.highlight_terms = terms;
+        if let Some(page) = self.restore_page.take() {
+            if let Some(position) = entries.iter().position(|e| e.choice == PaletteChoice::Node(page)) {
+                self.selected = position;
+            } else {
+                // A queued Enter must not select a replacement for a vanished page.
+                self.confirm_when_ready = false;
+            }
+        }
         self.selected = self.selected.min(entries.len().saturating_sub(1));
         self.entries = entries;
         self.index.follow(self.selected);
+        if std::mem::take(&mut self.confirm_when_ready) {
+            self.confirm(cx);
+        }
     }
 }
 
@@ -1213,6 +1270,170 @@ mod tests {
         modal.update(cx, |m, cx| m.set_query("行程".into(), cx));
         cx.run_until_parked();
         modal.read_with(cx, |m, _| assert_eq!(m.entries[0].label, "行程安排"));
+    }
+
+    #[gpui::test]
+    fn jump_saved_search_keeps_the_highlighted_page_for_enter(cx: &mut TestAppContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::config::AppConfig;
+        use flowie_ui::platform;
+
+        cx.update(|app| {
+            let host = platform::create_host();
+            platform::install_platform(host.clone(), app);
+            KeymapEngine::install(&AppConfig::default(), host.as_ref(), app);
+            app.set_reduce_motion(true);
+        });
+        let (modal, cx) = open_palette_with_starred(16, cx);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, event: &PaletteEvent, _| observed.borrow_mut().push(event.clone())));
+        cx.simulate_input("item");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 11);
+        let (target, star) = modal.read_with(cx, |m, _| {
+            let bounds = m.scroll.bounds();
+            // The query star sits above the list, inside the 42px input line.
+            (m.entries[m.selected].choice.clone(), gpui::point(bounds.right() - px(23.), bounds.top() - px(26.)))
+        });
+        assert!(matches!(target, PaletteChoice::Node(_)));
+        cx.simulate_mouse_down(star, gpui::MouseButton::Left, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(star, gpui::MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.entries[0].icon), icons::SAVED_SEARCH);
+        assert!(cx.update(|window, app| modal.read(app).query_field.read(app).is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            matches!(events.borrow().as_slice(), [PaletteEvent::Selected { choice, .. }] if choice == &target),
+            "{:?}",
+            events.borrow()
+        );
+        assert_selection_visible(&modal, cx, 12);
+    }
+
+    #[gpui::test]
+    fn jump_saved_search_distinguishes_the_filter_action_and_unsaves_by_identity(cx: &mut TestAppContext) {
+        use flowie_ui::components::palette::PaletteIntent;
+
+        let (modal, cx) = open_palette_with_starred(2, cx);
+        modal.update_in(cx, |m, window, cx| {
+            m.set_query("item".into(), cx);
+            m.move_selection(2, cx);
+            assert_eq!(m.entries[m.selected].icon, icons::SEARCH_FILTER);
+            m.on_palette_intent(&PaletteIntent::ToggleSaveSearch, window, cx);
+        });
+        cx.run_until_parked();
+        modal.update_in(cx, |m, window, cx| {
+            assert_eq!(m.entries[0].choice, m.entries[m.selected].choice);
+            assert_eq!(m.entries[m.selected].icon, icons::SEARCH_FILTER);
+            m.move_selection(-1, cx);
+            let rev = m.index.revision;
+            m.on_palette_intent(&PaletteIntent::ToggleSavedSearchRow { position: 0, revision: rev }, window, cx);
+        });
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 1);
+        modal.read_with(cx, |m, _| assert!(matches!(m.entries[1].choice, PaletteChoice::Node(_))));
+    }
+
+    #[gpui::test]
+    fn jump_saved_search_does_not_cancel_a_pending_confirm_or_restart_finished_results(cx: &mut TestAppContext) {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(large_search_tree()), None, &[], None));
+        let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::Jump, session.clone(), window, cx));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, event: &PaletteEvent, _| observed.borrow_mut().push(event.clone())));
+        modal.update(cx, |m, cx| {
+            m.set_query("item".into(), cx);
+            assert!(m.search_task.is_some());
+            m.confirm(cx);
+            session.update(cx, |s, cx| s.toggle_saved_search("unrelated", "", cx));
+        });
+        cx.run_until_parked();
+        assert!(matches!(events.borrow().as_slice(), [PaletteEvent::Selected { choice: PaletteChoice::Node(_), .. }]));
+        let first = modal.read_with(cx, |m, _| m.entries[0].choice.clone());
+        session.update(cx, |s, cx| s.toggle_saved_search("item", "", cx));
+        modal.read_with(cx, |m, _| {
+            assert!(m.search_task.is_none());
+            assert_eq!(m.entries[0].icon, icons::SAVED_SEARCH);
+            assert_eq!(m.entries[m.selected].choice, first);
+        });
+        // A new query still cancels an Enter queued for the previous one.
+        modal.update(cx, |m, cx| {
+            m.set_query("item 10".into(), cx);
+            m.confirm(cx);
+            session.update(cx, |s, cx| s.toggle_saved_search("item 10", "", cx));
+            m.set_query("item 20".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn jump_preferences_track_unfiltered_saved_rows_and_the_equivalent_filter(cx: &mut TestAppContext) {
+        use flowie_ui::components::palette::PaletteIntent;
+
+        let (modal, cx) = open_palette_with_starred(1, cx);
+        let session = modal.read_with(cx, |m, _| m.session.clone());
+        session.update(cx, |s, cx| {
+            s.toggle_saved_search("first", "", cx);
+            s.toggle_saved_search("item", "", cx);
+        });
+        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.simulate_keystrokes("down");
+        }
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 3);
+        session.update(cx, |s, cx| s.toggle_saved_search("first", "", cx));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        let old = modal.update_in(cx, |m, window, cx| {
+            assert_eq!(m.entries[m.selected].choice, PaletteChoice::Search("item".into()));
+            m.set_query("item".into(), cx);
+            let press = PaletteIntent::ToggleSavedSearchRow { position: 0, revision: m.index.revision };
+            m.on_palette_intent(&press, window, cx);
+            press
+        });
+        cx.run_until_parked();
+        modal.update_in(cx, |m, window, cx| {
+            assert_eq!(m.entries[m.selected].icon, icons::SEARCH_FILTER);
+            m.on_palette_intent(&old, window, cx);
+        });
+        assert!(session.read_with(cx, |s, _| s.saved_searches.is_empty()));
+    }
+
+    #[gpui::test]
+    fn jump_preferences_recheck_changed_trees_but_leave_command_results_alone(cx: &mut TestAppContext) {
+        let (modal, cx) = open_palette_with_starred(1, cx);
+        let session = modal.read_with(cx, |m, _| m.session.clone());
+        let page = modal.update(cx, |m, cx| {
+            m.set_query("item".into(), cx);
+            let PaletteChoice::Node(id) = m.entries[0].choice else { panic!("expected page") };
+            id
+        });
+        session.update(cx, |s, cx| {
+            s.ws.tree.create_at(ROOT, 0, "unrelated");
+            s.toggle_saved_search("item", "", cx);
+        });
+        cx.run_until_parked();
+        modal.read_with(cx, |m, _| assert_eq!(m.entries[m.selected].choice, PaletteChoice::Node(page)));
+        session.update(cx, |s, cx| {
+            s.ws.tree.set_text(page, "renamed");
+            s.toggle_saved_search("item", "", cx);
+        });
+        cx.run_until_parked();
+        let revision = modal.update(cx, |m, cx| {
+            assert!(!m.entries.iter().any(|e| e.choice == PaletteChoice::Node(page)));
+            m.set_query(">".into(), cx);
+            m.index.revision
+        });
+        session.update(cx, |s, cx| s.toggle_saved_search("item", "", cx));
+        cx.run_until_parked();
+        assert_eq!(modal.read_with(cx, |m, _| m.index.revision), revision);
     }
 
     #[gpui::test]

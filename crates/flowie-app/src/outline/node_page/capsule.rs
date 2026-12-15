@@ -36,12 +36,18 @@ pub enum CapsuleSuggestionItem {
     Mention { name: String, count: usize },
 }
 
+enum CapsuleAnchor {
+    Inline(String),
+    // The caption already lives in CapsuleKind::Image and need not identify a unique picture.
+    Image { tree_id: u64, key: String },
+}
+
 /// The capsule panel: one row per field, optional picker/calendar, and secondary actions.
 pub struct CapsulePanel {
     pub capsule: CapsuleSpan,
     // The same byte range can belong to a different link after sync, undo or a mirror retarget.
     original_source: NodeId,
-    original_text: String,
+    original: CapsuleAnchor,
     stale_field: Option<CapsuleField>,
     /// F2 selects the whole link. Cancel keeps the live selection; accepting
     /// or invoking a secondary action still puts the caret after the capsule.
@@ -76,21 +82,25 @@ pub struct CapsulePanel {
 impl CapsulePanel {
     fn anchor_matches(&self, session: &DocumentSession, edit: Option<Target>) -> bool {
         let target = self.capsule.target;
-        let image = matches!(self.capsule.kind, CapsuleKind::Image { .. });
-        if !image && edit != Some(target) {
-            return false;
-        }
         let tree = &session.ws.tree;
         if tree.source(target.node()) != self.original_source {
             return false;
         }
         let Some(node) = tree.get(self.original_source) else { return false };
-        if image && node.kind != BlockKind::Image {
-            return false;
-        }
-        match target {
-            Target::Text(_) => node.kind != BlockKind::Code && node.text == self.original_text,
-            Target::Note(_) => node.note == self.original_text,
+        match &self.original {
+            CapsuleAnchor::Image { tree_id, key } => {
+                tree.instance_id() == *tree_id
+                    && node.kind == BlockKind::Image
+                    && node.image == *key
+                    && node.text == self.capsule.plain_text()
+            }
+            CapsuleAnchor::Inline(text) => {
+                edit == Some(target)
+                    && match target {
+                        Target::Text(_) => node.kind != BlockKind::Code && node.text == *text,
+                        Target::Note(_) => node.note == *text,
+                    }
+            }
         }
     }
 
@@ -481,11 +491,16 @@ impl NodePage {
             self.open_math_bar(cap, window, cx);
             return;
         }
-        let Some((original_source, original_text, ..)) = target_raw_state(self.session.read(cx), self.model.zoom, cap.target) else {
-            return;
-        };
         let read_only = self.reading_mode;
         let is_image = matches!(cap.kind, CapsuleKind::Image { .. });
+        let tree = &self.session.read(cx).ws.tree;
+        let original_source = tree.source(cap.target.node());
+        let Some(node) = tree.get(original_source) else { return };
+        let original = match cap.target {
+            _ if is_image => CapsuleAnchor::Image { tree_id: tree.instance_id(), key: node.image.clone() },
+            Target::Text(_) => CapsuleAnchor::Inline(node.text.clone()),
+            Target::Note(_) => CapsuleAnchor::Inline(node.note.clone()),
+        };
         self.math_bar = None;
         self.math_menu = None;
         self.popover.close();
@@ -673,7 +688,7 @@ impl NodePage {
         self.capsule_panel = Some(CapsulePanel {
             capsule: cap,
             original_source,
-            original_text,
+            original,
             stale_field: None,
             keep_selection_on_cancel: false,
             at: anchor,
@@ -1392,6 +1407,63 @@ mod replacement_tests {
         });
         cx.run_until_parked();
         (session, a, b, row)
+    }
+
+    #[gpui::test]
+    fn image_replacement_click_checks_the_picture_that_opened_the_menu(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(MemoryImages));
+        for replaced in [false, true] {
+            let mut tree = Tree::new();
+            let row = tree.create_at(ROOT, 0, "同名图片");
+            let mut image = tree.node(row).clone();
+            image.kind = BlockKind::Image;
+            image.image = "old.svg".into();
+            image.note = "说明".into();
+            tree.put(image);
+            let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+            cx.simulate_resize(gpui::size(px(960.), px(720.)));
+            page.update_in(cx, |p, window, cx| {
+                let cap = p.image_capsule(row, cx).unwrap();
+                p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
+                p.open_capsule_panel(cap, point(px(120.), px(120.)), window, cx);
+                p.settle_motion(cx);
+            });
+            cx.run_until_parked();
+
+            // Let the normal session event reach the mounted page before clicking Replace.
+            session.update(cx, |s, cx| {
+                let mut next = s.ws.tree.node(row).clone();
+                if replaced {
+                    next.image = "newer.svg".into();
+                } else {
+                    next.note = "新说明".into();
+                }
+                s.ws.tree.put(next);
+                s.commit_structure(None, None, None, false, false, cx);
+            });
+            cx.run_until_parked();
+            let actions = page.read_with(cx, |p, _| {
+                let panel = p.capsule_panel.as_ref().expect("image menu after refresh");
+                assert_eq!(panel.capsule.kind.actions().first(), Some(&CapsuleAction::ReplaceImage));
+                panel.scroll.bounds_for_item(1).expect("painted actions below the caption")
+            });
+            cx.simulate_click(point(actions.left() + px(20.), actions.top() + px(16.)), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(page.read_with(cx, |p, _| p.capsule_panel.is_none()));
+            session.read_with(cx, |s, _| {
+                let node = s.ws.tree.node(row);
+                assert_eq!(node.text, "同名图片");
+                if replaced {
+                    assert_eq!((node.image.as_str(), node.note.as_str(), s.ws.blobs.len()), ("newer.svg", "说明", 0));
+                } else {
+                    assert_eq!(node.note, "新说明");
+                    assert_eq!(s.ws.blobs.len(), 1);
+                    assert!(s.ws.blobs.contains_key(&node.image));
+                }
+            });
+        }
     }
 
     #[gpui::test]

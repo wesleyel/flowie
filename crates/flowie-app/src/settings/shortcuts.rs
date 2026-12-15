@@ -2,7 +2,8 @@
 
 use gpui::{prelude::*, AnyElement, Context, SharedString, Window};
 
-use crate::actions::{keymap, ActionGroup, ActionId, ActionSpec};
+use crate::actions::{actions, keymap, ActionGroup, ActionId, ActionSpec};
+use crate::command_schema::TriggerChord;
 use crate::config::{default_quick_capture_hotkey, AppConfig};
 use crate::settings::SettingsPage;
 use flowie_ui::components::settings::{ShortcutBindingRow, ShortcutControlsView, ShortcutKeySlot, ShortcutList, ShortcutRowIntent};
@@ -138,10 +139,17 @@ impl SettingsPage {
         }
     }
 
-    fn project_action_shortcut_row(&self, row: &ActionSpec, id: &'static str, cfg: &AppConfig, conflict: bool) -> ShortcutBindingRow {
+    fn project_action_shortcut_row(
+        &self,
+        row: &ActionSpec,
+        id: &'static str,
+        cfg: &AppConfig,
+        conflicts: Option<&keymap::BindingConflicts>,
+    ) -> (ShortcutBindingRow, Vec<usize>) {
         let keys = keymap::keys_for(id, cfg);
         let custom = cfg.override_keys_for(id).is_some();
         let is_rec = matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id);
+        let warning_slots = conflicts.map(|c| conflict_slots(&keys, c)).unwrap_or_default();
         let slots: Vec<ShortcutKeySlot> = keys
             .into_iter()
             .enumerate()
@@ -153,17 +161,18 @@ impl SettingsPage {
             })
             .collect();
         let adding = self.recording == Some(RecordTarget::Shortcut { id, index: None });
-        ShortcutBindingRow {
+        let projected = ShortcutBindingRow {
             id: SharedString::from(format!("key-{id}")),
             icon: row.icon,
             title: row.label().into(),
-            subtitle: None,
-            warning_note: (conflict && !is_rec).then(|| t!("settings.shortcuts.conflict").into()),
+            subtitle: conflicts.filter(|_| !is_rec).map(|c| (conflict_note(c), true)),
+            warning_note: None,
             recording: is_rec,
-            controls: ShortcutControlsView::MultiKey { slots, add_id: SharedString::from(format!("add-{id}")), adding, danger: conflict },
+            controls: ShortcutControlsView::MultiKey { slots, add_id: SharedString::from(format!("add-{id}")), adding, danger: false },
             reset_id: custom.then(|| SharedString::from(format!("reset-icon-{id}"))),
             press_keys_label: t!("settings.shortcuts.press_keys"),
-        }
+        };
+        (projected, warning_slots)
     }
 
     fn on_global_shortcut_intent(&mut self, intent: ShortcutRowIntent, window: &mut Window, cx: &mut Context<Self>) {
@@ -230,7 +239,7 @@ impl SettingsPage {
         let scroll = self.scroll.clone();
         let recording = self.recording;
         let cfg = self.config.read(cx).config().clone();
-        let conflicts = keymap::conflicts(&cfg);
+        let conflicts = keymap::binding_conflicts_on(platform::OS, &cfg);
         let query = self.shortcut_search_field.read(cx).text().to_string();
         let search = self.shortcut_search_field.clone();
 
@@ -256,9 +265,9 @@ impl SettingsPage {
             let mut items: Vec<AnyElement> = Vec::new();
             for row in rows {
                 let Some(id) = row.shortcut_id else { continue };
-                let projected = self.project_action_shortcut_row(row, id, &cfg, conflicts.contains(id));
+                let (projected, slots) = self.project_action_shortcut_row(row, id, &cfg, conflicts.get(id));
                 let entity = cx.entity();
-                items.push(shortcuts.binding_row(projected, move |intent, window, app| {
+                items.push(shortcuts.binding_row_with_conflicts(projected, &slots, move |intent, window, app| {
                     entity.update(app, |this, cx| this.on_action_shortcut_intent(id, intent, window, cx));
                 }));
             }
@@ -295,6 +304,30 @@ impl SettingsPage {
             }),
         )
     }
+}
+
+fn conflict_slots(keys: &[String], conflicts: &keymap::BindingConflicts) -> Vec<usize> {
+    keys.iter().enumerate().filter_map(|(i, raw)| conflicts.chords.contains(&TriggerChord::parse_str(raw)?).then_some(i)).collect()
+}
+
+fn conflict_note(conflicts: &keymap::BindingConflicts) -> SharedString {
+    let mut note = t!("settings.shortcuts.conflict").to_string();
+    // Include the other gesture: a sequence can conflict even when it is
+    // longer than the highlighted key. Never fall back to an internal id.
+    for (id, chord) in conflicts.peers.iter().take(2) {
+        if let Some(action) = actions::by_shortcut_id(id) {
+            note.push_str(" · ");
+            note.push_str(action.label());
+            if let Some(sequence) = chord {
+                note.push(' ');
+                note.push_str(&platform::key_text(sequence.as_str()));
+            }
+        }
+    }
+    if conflicts.peers.len() > 2 {
+        note.push_str(" …");
+    }
+    note.into()
 }
 
 pub(crate) fn matches_query(row: &ActionSpec, query: &str, cfg: &AppConfig) -> bool {
@@ -336,7 +369,7 @@ mod tests {
     use flowie_doc::Workspace;
     use gpui::{AppContext as _, TestAppContext};
 
-    use super::RecordTarget;
+    use super::{conflict_note, conflict_slots, RecordTarget};
     use crate::actions::{keymap, ActionId};
     use crate::command_schema::SettingsTabId;
     use crate::config::{default_quick_capture_hotkey, AppConfig};
@@ -345,6 +378,53 @@ mod tests {
     use crate::services::session::DocumentSession;
     use crate::settings::SettingsPage;
     use flowie_ui::platform;
+
+    #[test]
+    fn shortcut_conflicts_identify_only_affected_slots_and_the_other_visible_action() {
+        let os = platform::Os::Web;
+        let mut cfg = AppConfig::default();
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "ctrl-alt-9".into()]);
+        cfg.set_shortcut_override("italic", vec!["ctrl-alt-9".into()]);
+        let keys = keymap::keys_on(os, "bold", &cfg);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keys, &conflicts["bold"]), [1]);
+        assert!(conflict_note(&conflicts["bold"]).contains(ActionId::Italic.label()));
+        assert!(conflict_note(&conflicts["italic"]).contains(ActionId::Bold.label()));
+
+        let sequence = "ctrl-alt-9 ctrl-i";
+        cfg.set_shortcut_override("italic", vec![sequence.into()]);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keys, &conflicts["bold"]), [1]);
+        assert!(conflict_note(&conflicts["bold"]).contains(platform::key_text(sequence).as_str()));
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-9 ctrl-b".into()]);
+        assert!(!keymap::binding_conflicts_on(os, &cfg).contains_key("bold"));
+
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "mouse-back".into()]);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keymap::keys_on(os, "bold", &cfg), &conflicts["bold"]), [1]);
+        assert!(conflicts["bold"].peers.iter().any(|(id, _)| *id == "page-back"));
+    }
+
+    #[test]
+    fn shortcut_conflicts_respect_context_and_never_publish_private_targets() {
+        use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord, WhenExpr};
+
+        let os = platform::Os::Linux;
+        let mut cfg = AppConfig::default();
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "ctrl-alt-9".into()]);
+        cfg.bindings.push(KeybindingRule {
+            shortcut_id: None,
+            chord: TriggerChord::Keys("ctrl-alt-9".into()),
+            when: Some(WhenExpr("selecting".into())),
+            target: Some(BindingTarget::simple("private.command")),
+        });
+        assert!(!keymap::binding_conflicts_on(os, &cfg).contains_key("bold"));
+        cfg.bindings.last_mut().unwrap().when = None;
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keymap::keys_on(os, "bold", &cfg), &conflicts["bold"]), [1]);
+        assert!(conflicts["bold"].peers.is_empty());
+        assert_eq!(&*conflict_note(&conflicts["bold"]), flowie_ui::i18n::text("settings.shortcuts.conflict"));
+    }
 
     #[test]
     fn search_matches_names_ids_and_keys() {

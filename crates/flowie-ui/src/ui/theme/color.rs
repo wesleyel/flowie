@@ -182,10 +182,16 @@ color_tokens! {
 }
 
 /// WCAG 2.x relative luminance (0 = black, 1 = white).
-fn relative_luminance(color: Hsla) -> f32 {
+pub(crate) fn relative_luminance(color: Hsla) -> f32 {
     let c = Rgba::from(color);
     let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG 2.x contrast ratio of `fg` composited onto opaque `bg`.
+pub(crate) fn contrast_ratio(fg: Hsla, bg: Hsla) -> f32 {
+    let (a, b) = (relative_luminance(over(bg, fg)), relative_luminance(bg));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 impl Colors {

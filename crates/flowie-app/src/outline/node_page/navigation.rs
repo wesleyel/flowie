@@ -59,6 +59,31 @@ fn find_ancestor_origin(
     None
 }
 
+// Navigate the same occurrences counted by the find bar. An ancestor, a kept row
+// or a mirror's source text is not a separate search hit.
+fn search_hits(rows: &[Row]) -> impl Iterator<Item = NodeId> + '_ {
+    rows.iter().filter(|row| row.role == SearchRole::Match).map(|row| row.id)
+}
+
+// Keep only adjacent occurrences while counting the whole result for the toast.
+// At either boundary, or if the cursor has disappeared, wrap to the opposite end.
+fn adjacent_match(hits: impl Iterator<Item = NodeId>, current: Option<NodeId>, forward: bool) -> Option<(NodeId, usize, usize)> {
+    let mut hits = hits.enumerate();
+    let first = hits.next()?;
+    let mut last = first;
+    let mut target = None;
+    for hit in hits {
+        if forward && Some(last.1) == current {
+            target = Some(hit);
+        } else if !forward && Some(hit.1) == current {
+            target = Some(last);
+        }
+        last = hit;
+    }
+    let (index, id) = target.unwrap_or(if forward { first } else { last });
+    Some((id, index + 1, last.0 + 1))
+}
+
 /// Cache counts by the installed row generation. Context, expansion and sticky
 /// rows do not count as matches, and drawing another frame is O(1).
 #[derive(Default)]
@@ -71,7 +96,7 @@ impl SearchCountCache {
         if let Some((_, count)) = self.cached.filter(|(old, _)| *old == generation) {
             return count;
         }
-        let count = rows.iter().filter(|row| row.role == SearchRole::Match).count();
+        let count = search_hits(rows).count();
         self.cached = Some((generation, count));
         count
     }
@@ -560,6 +585,7 @@ impl NodePage {
         self.model.zoom = id;
         let keep_search = self.keep_search_for.take() == Some(id);
         if id != from {
+            self.reading_match = None;
             self.expanded_backlinks.clear();
             self.footer_shown = super::footer::FooterPages::default();
             self.expanded_backlink_texts.clear();
@@ -763,6 +789,7 @@ impl NodePage {
         }
         self.cancel_composition(None, cx);
         self.set_block_only(None, cx);
+        self.reading_match = None;
         self.model.query = q.clone();
         self.model.search_sticky_nodes.clear();
         // A new query shows what matches it. The bullet being edited stays only if it matches:
@@ -937,16 +964,24 @@ impl NodePage {
         self.filtered_selection = None;
         if self.search_task.is_some() {
             self.submit_search_when_ready = true;
-        } else if let Some(first) = self.model.rows.first().map(|r| r.id) {
-            if self.reading_mode {
-                self.reveal(first);
-                self.flash_nodes([first], cx);
-            } else {
-                let len = self.session.read(cx).ws.tree.content(first).text.len();
-                self.begin_edit(Target::Text(first), len, true, cx);
-            }
-            cx.notify();
+            return;
         }
+        let empty = self.parse_query(&self.model.query, cx).is_empty();
+        let tree = &self.session.read(cx).ws.tree;
+        let first = if empty {
+            self.model.rows.first().map(|r| r.id).filter(|&id| tree.contains(id))
+        } else {
+            search_hits(&self.model.rows).find(|&id| tree.contains(id))
+        };
+        let Some(first) = first else { return };
+        if self.reading_mode {
+            self.reading_match = (!empty).then_some(first);
+            self.reveal_reading_row(first, cx);
+        } else {
+            let len = tree.content(first).text.len();
+            self.begin_edit(Target::Text(first), len, true, cx);
+        }
+        cx.notify();
     }
 
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -976,6 +1011,13 @@ impl NodePage {
         cx.notify();
     }
 
+    fn reveal_reading_row(&mut self, id: NodeId, cx: &mut Context<Self>) {
+        self.reveal(id);
+        if !prefers_reduced_motion(cx) {
+            self.flash_nodes([id], cx);
+        }
+    }
+
     pub fn jump_match(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
         let q = self.parse_query(&self.model.query, cx);
         if q.is_empty() {
@@ -985,32 +1027,29 @@ impl NodePage {
         if self.search_task.is_some() {
             self.refresh_reset(cx);
         }
-        let hits: Vec<NodeId> = {
-            let s = self.session.read(cx);
-            self.model.rows.iter().map(|r| r.id).filter(|id| q.matches(s.ws.tree.node(s.ws.tree.source(*id)))).collect()
-        };
-        if hits.is_empty() {
-            return;
-        }
-        let cur = self.editing_node().and_then(|id| hits.iter().position(|h| *h == id));
-        let next = match cur {
-            Some(i) => (i as isize + dir).rem_euclid(hits.len() as isize) as usize,
-            None if dir > 0 => 0,
-            None => hits.len() - 1,
-        };
-        let id = hits[next];
-        if self.reading_mode {
-            self.reveal(id);
-            self.flash_nodes([id], cx);
-            window.focus(&self.focus, cx);
+        let tree = &self.session.read(cx).ws.tree;
+        let target = if self.reading_mode {
+            let hits = search_hits(&self.model.rows).filter(|&id| tree.contains(id));
+            adjacent_match(hits, self.reading_match, dir > 0)
         } else {
-            let len = {
-                let s = self.session.read(cx);
-                s.ws.tree.node(s.ws.tree.source(id)).text.len()
-            };
+            // Keep testing live content: the editor may retain a row after its text changes.
+            let hits = self.model.rows.iter().map(|r| r.id).filter(|&id| tree.get(tree.source(id)).is_some_and(|node| q.matches(node)));
+            adjacent_match(hits, self.editing_node(), dir > 0)
+        };
+        let Some((id, index, total)) = target else {
+            self.reading_match = None;
+            return;
+        };
+        if self.reading_mode {
+            self.reading_match = Some(id);
+            self.reveal_reading_row(id, cx);
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            let len = tree.content(id).text.len();
             self.start_edit(Target::Text(id), len, window, cx);
         }
-        cx.emit(PageEvent::Toast(t!("toast.match", index = next + 1, total = hits.len())));
+        cx.emit(PageEvent::Toast(t!("toast.match", index = index, total = total)));
     }
 
     pub(super) fn search_openness(&mut self, window: &Window, cx: &App) -> f32 {
@@ -1236,6 +1275,25 @@ impl NodePage {
 #[cfg(test)]
 mod search_count_tests {
     use super::*;
+
+    #[test]
+    fn adjacent_match_counts_while_wrapping_and_handles_a_missing_cursor() {
+        let [a, b, c] = [NodeId(1), NodeId(2), NodeId(3)];
+        for forward in [false, true] {
+            assert_eq!(adjacent_match(std::iter::empty(), None, forward), None);
+            assert_eq!(adjacent_match([a].into_iter(), Some(a), forward), Some((a, 1, 1)));
+        }
+        for (current, next, prev) in [
+            (None, (a, 1, 3), (c, 3, 3)),
+            (Some(ROOT), (a, 1, 3), (c, 3, 3)),
+            (Some(a), (b, 2, 3), (c, 3, 3)),
+            (Some(b), (c, 3, 3), (a, 1, 3)),
+            (Some(c), (a, 1, 3), (b, 2, 3)),
+        ] {
+            assert_eq!(adjacent_match([a, b, c].into_iter(), current, true), Some(next));
+            assert_eq!(adjacent_match([a, b, c].into_iter(), current, false), Some(prev));
+        }
+    }
 
     #[test]
     fn counts_only_hits_and_invalidates_on_new_rows() {

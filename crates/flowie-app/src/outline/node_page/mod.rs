@@ -206,6 +206,8 @@ pub struct NodePage {
     numbering: flowie_doc::numbering::Numbering,
     last_completed_search: Option<navigation::CompletedSearch>,
     search_count: navigation::SearchCountCache,
+    /// The reading-mode find cursor belongs to the displayed occurrence, not the editor.
+    reading_match: Option<NodeId>,
     submit_search_when_ready: bool,
     /// A breadcrumb asked to keep the search when the page zooms to this node.
     keep_search_for: Option<NodeId>,
@@ -407,6 +409,7 @@ impl NodePage {
                 this.close_inline();
                 this.inline_cache.borrow_mut().clear();
                 this.inline_query_cache.borrow_mut().clear();
+                this.reading_match = None;
                 this.model.query.clear();
                 this.model.search_expanded.clear();
                 this.model.search_sticky_nodes.clear();
@@ -467,6 +470,7 @@ impl NodePage {
             numbering: Default::default(),
             last_completed_search: None,
             search_count: navigation::SearchCountCache::default(),
+            reading_match: None,
             submit_search_when_ready: false,
             keep_search_for: None,
             search_open: false,
@@ -669,6 +673,7 @@ impl NodePage {
             self.cancel_composition(None, cx);
         }
         self.reading_mode = enabled;
+        self.reading_match = None;
         if enabled {
             self.set_edit_only(None, cx);
             self.model.block = None;
@@ -1008,6 +1013,9 @@ impl NodePage {
         self.reconcile_math_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
+            if out.zoom_gone || self.reading_match.is_some_and(|id| !tree.contains(id)) {
+                self.reading_match = None;
+            }
             if out.zoom_gone || self.menu_target.is_some_and(|id| !tree.contains(id)) {
                 self.menu_target = None;
             }
@@ -1078,6 +1086,7 @@ impl NodePage {
             && !focus_needs_refresh;
 
         if zoom_gone || self.model.zoom != old_zoom {
+            self.reading_match = None;
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
             self.refresh_reset(cx);
@@ -1190,6 +1199,7 @@ impl NodePage {
             && !(hide_completed && outcome.completed_changed);
 
         if self.model.zoom != old_zoom || zoom_gone {
+            self.reading_match = None;
             self.model.search_expanded.clear();
             self.model.search_sticky_nodes.clear();
             self.refresh_reset(cx);

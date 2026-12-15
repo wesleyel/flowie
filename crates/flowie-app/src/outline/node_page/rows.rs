@@ -864,6 +864,12 @@ impl NodePage {
         let menu_target = !d.leaving && self.menu_target == Some(id);
         let selected = !d.leaving && self.menu_target.is_none() && self.is_display_row_block_selected(ix, cx);
         let editing_row = (editing_text || editing_note) && self.menu_target.is_none_or(|t| t == id);
+        // Borrow only the frameless underlay. Never select a block or create an editor.
+        let reading_hit = self.reading_mode
+            && self.reading_match == Some(id)
+            && d.row.role == SearchRole::Match
+            && !d.leaving
+            && self.menu_target.is_none();
         let row_wash = selected || menu_target;
         let spacing = self.config.read(cx).config().line_spacing;
         let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
@@ -1013,7 +1019,7 @@ impl NodePage {
                 menu_target,
                 continuing_prev,
                 continuing_next,
-                editing: editing_row,
+                editing: editing_row || reading_hit,
                 interactive: !self.reading_mode && !d.leaving,
                 flash_k,
                 clip_progress: p,

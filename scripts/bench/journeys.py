@@ -104,7 +104,12 @@ def render(report):
             lines += [f"命中 / hits: {2*f['articles']:,} → {f['articles']:,}. "
                       "一次发布全部结果。 / Results publish as one batch.", ""]
         if focus == "io":
-            lines += ["新 SQLite 库；导出不含 fsync。 / Fresh SQLite DB; export ends at flush, not fsync.", ""]
+            lines += [
+                "导入的 `commit` 包含复制待保存节点、同步写入新 SQLite 库和释放临时批次，不是纯 SQL 耗时，也不走桌面后台写入队列。",
+                "Import `commit` includes cloning pending nodes, writing them synchronously to a fresh SQLite database "
+                "and dropping the temporary batch. It measures more than SQL and bypasses the desktop background writer.",
+                "导出计至缓冲刷新，不含 fsync。 / Export ends at flush, not fsync.", "",
+            ]
         lines += ["| 操作 / Action | 阶段 / Stage | 首次 / First | P50 | P95 |",
                   "|:--|:--|--:|--:|--:|"]
         for name, timings in group.items():

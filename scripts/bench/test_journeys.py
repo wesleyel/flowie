@@ -70,6 +70,18 @@ class Journeys(unittest.TestCase):
         self.assertEqual(groups["io"]["import"]["total"]["p50_ms"], 10.5e-6)
         self.assertEqual(groups["io"]["export"]["total"]["p95_ms"], 10e-6)
 
+    def test_import_timing_note_only_in_file_report(self):
+        for focus in ("query", "io"):
+            rows = fixture(focus)
+            report = {"fixture": rows[0]["fixture"], "groups": {focus: self.read(rows, focus)},
+                      "machine": {"cpu": "test", "os": "test", "arch": "test"}, "build": "debug",
+                      "revision": "a" * 40, "dirty": False, "runs": 2, "warmup": 1}
+            before = json.dumps(report)
+            md = journeys.render(report)
+            self.assertEqual(json.dumps(report), before)
+            for note in ("临时批次", "background writer", "fsync"):
+                self.assertEqual(note in md, focus == "io", note)
+
     def test_total_is_not_sum_of_percentiles(self):
         rows = fixture()
         for batch, pair in zip(rows[-2:], [(100, 1), (1, 100)]):

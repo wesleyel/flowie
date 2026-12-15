@@ -15,14 +15,20 @@ use super::{BlockSel, Edit, ImeReset, NodePage, Target};
 
 impl NodePage {
     pub fn edit_text(&self, cx: &App) -> String {
+        self.input_text(cx).to_owned()
+    }
+
+    /// Read the active raw buffer. Input methods see uncommitted text before
+    /// the source row or note; callers keeping a snapshot across writes use edit_text.
+    pub(super) fn input_text<'a>(&'a self, cx: &'a App) -> &'a str {
         if let Some(p) = self.edit.as_ref().and_then(|e| e.preedit.as_ref()) {
-            return p.text.clone();
+            return &p.text;
         }
         let s = self.session.read(cx);
         match self.edit.as_ref().map(|e| e.target) {
-            Some(Target::Text(id)) => s.ws.tree.get(s.ws.tree.source(id)).map(|n| n.text.clone()).unwrap_or_default(),
-            Some(Target::Note(id)) => s.ws.tree.get(s.ws.tree.source(id)).map(|n| n.note.clone()).unwrap_or_default(),
-            None => String::new(),
+            Some(Target::Text(id)) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.text.as_str()),
+            Some(Target::Note(id)) => s.ws.tree.get(s.ws.tree.source(id)).map_or("", |n| n.note.as_str()),
+            None => "",
         }
     }
 

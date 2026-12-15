@@ -840,19 +840,27 @@ impl NodePage {
         if let Some(map) = e.layout_map.as_ref() {
             return Some(layout.index_for_point(p, false, map, e.layout_raw_len));
         }
-        let raw_len = self.edit_text(cx).len();
+        let raw_len = self.input_text(cx).len();
         Some(layout.index_for_point(p, false, &self.edit_map(cx), raw_len))
     }
 
     fn range_to_utf16(&self, r: &Range<usize>, cx: &App) -> Range<usize> {
-        let t = self.edit_text(cx);
-        to_utf16(&t, r.start)..to_utf16(&t, r.end)
+        let text = self.input_text(cx);
+        map_input_range(r, |i| to_utf16(text, i))
     }
 
     fn range_from_utf16(&self, r: &Range<usize>, cx: &App) -> Range<usize> {
-        let t = self.edit_text(cx);
-        from_utf16(&t, r.start)..from_utf16(&t, r.end)
+        let text = self.input_text(cx);
+        map_input_range(r, |i| from_utf16(text, i))
     }
+}
+
+// A caret needs one prefix scan. For distinct endpoints, even reversed ones,
+// convert both against the full buffer: one may lie inside a surrogate pair.
+pub(super) fn map_input_range(range: &Range<usize>, mut convert: impl FnMut(usize) -> usize) -> Range<usize> {
+    let start = convert(range.start);
+    let end = if range.start == range.end { start } else { convert(range.end) };
+    start..end
 }
 
 impl EntityInputHandler for NodePage {
@@ -864,10 +872,11 @@ impl EntityInputHandler for NodePage {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         self.edit.as_ref()?;
-        let range = self.range_from_utf16(&range_utf16, cx);
+        let text = self.input_text(cx);
+        let range = map_input_range(&range_utf16, |i| from_utf16(text, i));
         let range = range.start..range.end.max(range.start);
-        actual_range.replace(self.range_to_utf16(&range, cx));
-        Some(self.edit_text(cx)[range].to_string())
+        actual_range.replace(map_input_range(&range, |i| to_utf16(text, i)));
+        Some(text[range].to_owned())
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<UTF16Selection> {
@@ -1023,14 +1032,15 @@ impl EntityInputHandler for NodePage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (layout, layout_map, layout_raw_len) = {
-            let e = self.edit.as_ref()?;
-            (e.layout.clone()?, e.layout_map.clone(), e.layout_raw_len)
-        };
+        let e = self.edit.as_ref()?;
+        let layout = e.layout.clone()?;
+        let layout_raw_len = e.layout_raw_len;
+        // Preedit can change between paints. Convert against the live text,
+        // then project through the map and byte limit of the painted frame.
         let range = self.range_from_utf16(&range_utf16, cx);
-        let map = match layout_map {
-            Some(m) => std::borrow::Cow::Owned(m),
-            None => std::borrow::Cow::Borrowed(self.ensure_edit_map(cx)),
+        let map = match e.layout_map.as_ref() {
+            Some(map) => map,
+            None => self.ensure_edit_map(cx),
         };
         let pos_for = |raw_ix: usize| -> Option<(Point<Pixels>, Pixels)> {
             match &layout {
@@ -1042,7 +1052,7 @@ impl EntityInputHandler for NodePage {
                     let disp = tl.text().floor_char_boundary(disp);
                     tl.position_for_index(disp).map(|p| (p, tl.line_height()))
                 }
-                EditLayout::Segmented(seg) => seg.position_for_raw(raw_ix.min(layout_raw_len), &map),
+                EditLayout::Segmented(seg) => seg.position_for_raw(raw_ix.min(layout_raw_len), map),
             }
         };
         let (start, lh) = pos_for(range.start).unwrap_or((element_bounds.origin, layout.base_line_height()));
@@ -1054,7 +1064,7 @@ impl EntityInputHandler for NodePage {
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
         self.edit.as_ref()?.layout.as_ref()?;
         let ix = self.char_index_for_point(p, cx)?;
-        Some(to_utf16(&self.edit_text(cx), ix))
+        Some(to_utf16(self.input_text(cx), ix))
     }
 }
 

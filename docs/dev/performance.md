@@ -1,5 +1,59 @@
 # Performance & Benchmarks
 
+## 一份大纲，七个动作 / One outline, seven actions
+
+**在一份有 247,001 个条目的大纲里输入一个字，多久能画好下一帧？** 把整页收成一行、再全部展开，哪一步更慢？同一份中英混排大纲还可以单独测查找和文件读写。每个动作都列出首次、P50 和 P95，先看总耗时，再看时间花在哪里。
+
+**How long does it take to draw the next frame after typing one character into a 247,001-row outline?** Compare that with folding the whole page to one row and opening it again. Run page find and Markdown transfers on the same bilingual outline. Each action in the report starts with the time for the whole action, then breaks it down by stage.
+
+| 场景 / Workload | 动作 / Action | 分阶段计时 / Timed stages |
+|:--|:--|:--|
+| 编辑 / Edit | 在可见行输入「字」 / Insert one CJK character | 更新正文 → 绘制首帧 / Apply edit → draw |
+| | 全部收起 / Fold all | 更新展开状态和行 → 绘制 1 行 / Update outline → draw one row |
+| | 全部展开 / Unfold all | 恢复各级和行 → 绘制首屏 / Restore rows → draw viewport |
+| 页内查找 / Page find | 新查 `journey` / New search | 提交查询 → 分片扫描与应用 → 结果帧 / Dispatch → settle → draw |
+| | 追加 `n` 收窄 / Refine to `journeyn` | 提交查询 → 筛选并应用 → 结果帧 / Dispatch → settle → draw |
+| 文件 / Markdown | 导入到空库 / Import into a fresh DB | 读文件 → 解析 → 映射并建树 → 开库 → 批量提交 → 开视图 → 首帧 / Read → parse → map & insert → DB open → commit → open view → draw |
+| | 导出到新文件 / Export to a new file | 快照 → 序列化 → 建文件 → 写入 → 刷新缓冲 / Snapshot → serialize → create → write → flush |
+
+The default **workload**, not a recorded result, is 19,000 articles × 13 rows plus one root. The [entry point](../../scripts/bench/__main__.py) builds [`super_outline journeys`](../../crates/flowie-app/benches/journeys/mod.rs) once, then runs one process per selected group. No Wikipedia download, personal database or running Flowie instance is needed.
+
+### 复现 / Reproduce
+
+```bash
+# 快速验证 / smoke only: 315 articles = 4,096 nodes, enough for cooperative page find
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --debug --articles 315 --warmup 1 --runs 2
+
+# 中等规模 / 20,801 nodes; debug measurements are only for workflow validation
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --debug --articles 1600 --warmup 2 --runs 20
+
+# 完整测试 / all seven actions in release mode
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --articles 19000 --warmup 2 --runs 20
+
+# 分组测试 / select one group, same default release settings
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --focus edit
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --focus query
+scripts/build-pool -j10 --min 10 -- python3 scripts/bench --focus io
+
+# 汇总器回归 / offline aggregation checks (Python 3.11+)
+scripts/build-pool --cpu-only -j1 -- python3 -m unittest scripts/bench/test_journeys.py scripts/bench/test_baseline.py
+```
+
+**读报告。** 打开命令输出目录下的 `summary.md`。先核对机器、版本、构建模式、节点数、层数、Markdown 码点数和字节数。每个动作第一次单列，接下来两轮预热不计入统计，默认再测 20 轮。P50 取中位数，P95 取从小到大第 19 个样本（20 轮时）。**总耗时来自同一轮的起止时刻，不能把各阶段的 P95 相加。** 各组首次操作不代表冷盘启动。调试构建或少于 20 轮只用于检查流程。
+
+**测量边界。** 键入从编辑器收到一个已确认的汉字开始，不含物理按键或输入法组词。首帧包含无头 GPUI 的布局和构帧，不含显示器呈现。页内查找一次发布整批结果，扫描、调度和应用合并计时，首批结果就是最终结果。导入测核心路径到新库提交和首帧，导出止于刷新写缓冲，不等于数据已在磁盘上持久化。
+
+### Measurement contract
+
+- **Fixture.** Reuse the seeded bilingual super-outline as four levels of plain Markdown bullets. Each article has two matching leaves, only one of which survives refinement. The report counts Unicode scalars and UTF-8 bytes of the Markdown file, including list markers. Its SHA-256 must agree across groups. Corpus generation, initial setup for edit/find, inter-action resets and checks are untimed.
+- **Edit.** Start at `replace_edit_text` or `show_levels` and finish after an explicit headless GPUI draw at 1280 × 800. This elapsed time includes CPU layout and frame construction, not physical input, IME composition, GPU presentation or subsequent idle refinements. Check that the visible leaf changed, restore it, then assert the collapsed and expanded row counts separately.
+- **Page find.** Start at `set_query`. After dispatch, drain the test executor until idle, then draw the result frame. Settle includes scheduling, scanning and applying rows. The complete batch appears at once; no separate first-hit or isolated scan timer is inferred. Count matching rows, not ancestors; check the first match is in the viewport. The default query returns 38,000 then 19,000 matches. Quick Jump and embedded queries are different workloads in the [desktop suite](../../crates/flowie-app/benches/super_outline.rs).
+- **Files.** Each round reads the previously generated local Markdown file, inserts into a fresh tree (`insert_items` maps and applies together), commits to a fresh SQLite database, opens the view and draws. This is a component pipeline, not OS file-picker latency or time to full interactivity. Export the in-memory tree to a new file via `BufWriter`. Large writes can bypass its buffer; `flush` is not `fsync`. Reopen SQLite to check the node count, and compare exported bytes with the source. No disk cache is purged.
+- **Statistics.** A separate first observation, then discarded warm-ups, then `--runs` measurements per action. P50 is the median. P95 is the sample at one-based rank `ceil(0.95 × n)`. Each total spans start to last mark in one trace. Compute percentiles on those totals independently of stage percentiles. Do not combine action timings or treat the first observation as cold storage.
+- **Audit.** In `target/bench-data/results/journeys-*/`, each selected group's JSONL starts with fixture metadata, then one array per round in execution order. Each action records `total_ns` and `phases_ns` from a monotonic clock. The [reporter](../../scripts/bench/journeys.py) rejects mismatched workloads, missing or reordered actions, invalid durations and incomplete traces. `summary.json` (`flowie.journeys.v1`) stores machine, revision, dirty flag, compiler, build, binary SHA-256, fixture and per-stage `first_ms`, `p50_ms`, `p95_ms`, `n`. Compare clean release builds on the same idle machine with matching fonts, inputs and counts. No results are copied to the release dashboard.
+
+## Release benchmarks
+
 Flowie tracks engine throughput, GPUI frame latency, live heap retention, and cold-process startup across four reproducible benchmark suites, storing versioned release snapshots in [`docs/dev/benchmarks.json`](benchmarks.json).
 
 At website build time, `$FLOWIE_SITE_DIR/scripts/sync-upstream.mjs` syncs `docs/dev/benchmarks.json` into the public bilingual interactive dashboard (<https://flowie.org/dev/performance/> / <https://flowie.org/zh-cn/dev/performance/>; architectural overview at <https://flowie.org/dev/architecture/>).

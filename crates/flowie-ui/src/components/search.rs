@@ -66,6 +66,70 @@ fn mix_ink(base: Hsla, target: Hsla, t: f32) -> Hsla {
     Hsla::from(Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t })
 }
 
+/// The command label and its explanation share one mark. A PaperRow rests on
+/// the sheet itself and can acquire a hover wash without rerendering the text.
+#[derive(Clone, Copy)]
+pub(super) struct MatchInk {
+    pub hit: HighlightStyle,
+    pub quiet: Hsla,
+    detail: Hsla,
+}
+
+impl MatchInk {
+    pub(super) fn resolve(theme: Theme, active: bool, disabled: bool) -> Self {
+        let c = theme.colors;
+        if disabled {
+            return Self { hit: HighlightStyle::default(), quiet: c.faint, detail: c.faint };
+        }
+        // One bounded pair per UI thread. Key by actual paint, not theme id:
+        // accent changes and custom overrides can retain the same name.
+        type Key = ([Hsla; 7], bool, bool);
+        thread_local! {
+            static LAST: std::cell::Cell<Option<(Key, [MatchInk; 2])>> = const { std::cell::Cell::new(None) };
+        }
+        let high = theme.id.starts_with("high-contrast");
+        let key = ([c.bg, c.hover, c.row_selected, c.search_hit, c.text, c.muted, c.accent], theme.dark, high);
+        LAST.with(|cache| {
+            if let Some((_, pair)) = cache.get().filter(|(old, _)| *old == key) {
+                return pair[usize::from(active)];
+            }
+            let floor = if high { 7. } else { 4.5 };
+            let pair = [false, true].map(|selected| Self::derive(&theme, selected, floor));
+            cache.set(Some((key, pair)));
+            pair[usize::from(active)]
+        })
+    }
+
+    fn derive(theme: &Theme, active: bool, floor: f32) -> Self {
+        use crate::ui::theme::color::{black, contrast_ratio, over, white};
+
+        let c = theme.colors;
+        let row = over(c.bg, if active { c.row_selected } else { c.hover });
+        let legible = |ink, bg| contrast_ratio(ink, bg) >= floor;
+        let fits = |ink, wash| legible(ink, over(row, wash)) && (active || legible(ink, over(c.bg, wash)));
+        let mut wash = c.search_hit;
+        let mut text = c.text;
+        if !fits(text, wash) {
+            wash.a *= 0.55;
+            let stronger = if theme.dark { white(1.) } else { black(1.) };
+            if !fits(text, wash) && fits(stronger, wash) {
+                text = stronger;
+            }
+        }
+        let hit = HighlightStyle {
+            color: Some(text),
+            background_color: Some(wash),
+            font_weight: Some(if active { FontWeight::BOLD } else { FontWeight::SEMIBOLD }),
+            underline: active.then(|| UnderlineStyle { thickness: px(1.), color: Some(c.accent.opacity(0.65)), wavy: false }),
+            ..HighlightStyle::default()
+        };
+        let raised = mix_ink(c.muted, c.text, if theme.dark { 0.36 } else { 0.28 });
+        let auxiliary = if legible(raised, row) { raised } else { c.text };
+        let quiet = if legible(c.muted, row) { c.muted } else { auxiliary };
+        Self { hit, quiet, detail: if active { auxiliary } else { quiet } }
+    }
+}
+
 /// Resolved Paper-ink tiers for one search result row.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RowInk {
@@ -96,27 +160,21 @@ impl RowInk {
                 shortcut: c.faint,
             };
         }
+        let paint = MatchInk::resolve(theme, active, false);
         if active {
             let sep_t = if theme.dark { 0.6 } else { 0.5 };
             let anc_t = if theme.dark { 0.28 } else { 0.22 };
             let par_t = if theme.dark { 0.52 } else { 0.45 };
-            let aux_t = if theme.dark { 0.36 } else { 0.28 };
             return Self {
                 icon: c.accent,
                 title: c.text,
                 title_weight: FontWeight::SEMIBOLD,
-                hit: HighlightStyle {
-                    color: Some(c.text),
-                    font_weight: Some(FontWeight::BOLD),
-                    background_color: Some(c.search_hit),
-                    underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c.accent.opacity(0.65)), wavy: false }),
-                    ..HighlightStyle::default()
-                },
+                hit: paint.hit,
                 path_ancestor: mix_ink(c.muted, c.text, anc_t),
                 path_parent: mix_ink(c.muted, c.text, par_t),
                 path_separator: mix_ink(c.faint, c.muted, sep_t),
-                detail: mix_ink(c.muted, c.text, aux_t),
-                shortcut: mix_ink(c.muted, c.text, aux_t),
+                detail: paint.detail,
+                shortcut: paint.detail,
             };
         }
         let icon = match kind {
@@ -128,17 +186,12 @@ impl RowInk {
             icon,
             title: c.text,
             title_weight: FontWeight::NORMAL,
-            hit: HighlightStyle {
-                color: Some(c.text),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                background_color: Some(c.search_hit),
-                ..HighlightStyle::default()
-            },
+            hit: paint.hit,
             path_ancestor: c.muted,
             path_parent: mix_ink(c.muted, c.text, parent_t),
             path_separator: c.faint,
-            detail: c.muted,
-            shortcut: c.muted,
+            detail: paint.detail,
+            shortcut: paint.detail,
         }
     }
 }
@@ -779,6 +832,41 @@ mod tests {
             assert!(range.start < range.end && range.end <= compact.text.len());
             assert!(compact.text.is_char_boundary(range.start) && compact.text.is_char_boundary(range.end));
             cursor = range.end;
+        }
+    }
+
+    #[test]
+    fn palette_hits_stay_legible_over_the_paper_row_in_every_builtin_theme() {
+        use crate::ui::theme::color::{contrast_ratio, over};
+        use crate::ui::theme::{ThemeOptions, ThemeRegistry, ACCENTS};
+
+        let registry = ThemeRegistry::builtin();
+        for entry in registry.themes() {
+            let floor = if entry.id.starts_with("high-contrast") { 7. } else { 4.5 };
+            for accent in std::iter::once("").chain(ACCENTS.iter().map(|(name, _, _)| *name)) {
+                let theme = registry.resolve(&ThemeOptions { theme: entry.id, dark: entry.dark, accent, ..Default::default() });
+                let c = theme.colors;
+                for (state, bg, active) in
+                    [("rest", c.bg, false), ("hover", over(c.bg, c.hover), false), ("active", over(c.bg, c.row_selected), true)]
+                {
+                    let ink = RowInk::resolve(theme, SearchResultKind::Node { starred: false }, active, false);
+                    let command = MatchInk::resolve(theme, active, false);
+                    assert_eq!(command.hit, ink.hit);
+                    assert!(contrast_ratio(command.quiet, bg) >= floor, "{} {accent} {state}: command", entry.id);
+                    if contrast_ratio(c.muted, bg) >= floor && (active || contrast_ratio(c.muted, over(c.bg, c.hover)) >= floor) {
+                        assert_eq!(command.quiet, c.muted);
+                    }
+                    let mark = ink.hit.background_color.unwrap();
+                    let text = ink.hit.color.unwrap();
+                    let ratio = contrast_ratio(text, over(bg, mark));
+                    assert!(ratio >= floor, "{} {accent} {state}: hit {ratio:.2}", entry.id);
+                    assert!(contrast_ratio(ink.detail, bg) >= floor, "{} {accent} {state}: detail", entry.id);
+                    assert!(mark.a > 0. && mark.a <= c.search_hit.a);
+                    if !theme.dark {
+                        assert_eq!((text, mark), (c.text, c.search_hit));
+                    }
+                }
+            }
         }
     }
 

@@ -16,7 +16,7 @@ use super::{IconButton, Scrim, ScrollArea};
 use crate::config::{clamp_sidebar_width, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
 use crate::ui::icons::{icon, path as icon_path};
 use crate::ui::styled::{h_flex, v_flex, StyledExt};
-use crate::ui::theme::color::{black, over, white};
+use crate::ui::theme::color::{black, contrast_ratio, over, relative_luminance, white};
 use crate::ui::theme::{ControlSize, Theme};
 
 const MAX_VISUAL_DEPTH: usize = 10;
@@ -261,18 +261,6 @@ fn single_line(text: &str) -> String {
 fn same_surface(a: Hsla, b: Hsla) -> bool {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     (a.r - b.r).abs() < 0.008 && (a.g - b.g).abs() < 0.008 && (a.b - b.b).abs() < 0.008 && (a.a - b.a).abs() < 0.008
-}
-
-fn relative_luminance(color: Hsla) -> f32 {
-    let c = Rgba::from(color);
-    let lin = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
-}
-
-/// WCAG 2.x contrast ratio of `fg` composited onto opaque `bg`.
-fn contrast_ratio(fg: Hsla, bg: Hsla) -> f32 {
-    let (a, b) = (relative_luminance(over(bg, fg)), relative_luminance(bg));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Preserve the theme's `muted` token whenever it already clears 4.5:1 on

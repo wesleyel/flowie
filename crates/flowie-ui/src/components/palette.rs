@@ -10,7 +10,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::outline::header::HistoryTip;
-use super::search::{find_match_ranges, match_line, RowInk, SearchResultKind, SearchResultRow};
+use super::search::{find_match_ranges, match_line, MatchInk, SearchResultRow};
 use super::{Button, Icon, IconButton, Overline, PaperRow, ScrollArea, Sheet, Shortcut, TextField, VisualIcon, VisualIconSlot};
 use crate::platform;
 use crate::ui::icons::{MD, SM};
@@ -298,13 +298,13 @@ impl CommandLine<'_> {
         let Self { position, revision, active, .. } = self;
         let theme = cx.theme();
         let terms: &[String] = if self.disabled { &[] } else { terms };
-        let hit = RowInk::resolve(theme, SearchResultKind::Action, active, self.disabled).hit;
+        let paint = MatchInk::resolve(theme, active, self.disabled);
         let matched = |text: String| {
             let hits = find_match_ranges(&text, terms);
-            match_line(text, hits, hit)
+            match_line(text, hits, paint.hit)
         };
         let colors = theme.colors;
-        let quiet = if self.disabled { colors.faint } else { colors.muted };
+        let quiet = paint.quiet;
         let ink = match (self.disabled, active, self.kind) {
             (true, _, _) => colors.faint,
             (_, true, _) => colors.accent,

@@ -177,10 +177,10 @@ impl NodePage {
         let win_w = f32::from(window.viewport_size().width);
         let in_drawer_mode = sidebar_drawer_width(theme.ui_scale, win_w).is_some();
 
-        let (has_references, starred, saved, sync_enabled, sync_status, sidebar_open, star_tip, calendar_tip, mut nav_props) = {
+        let title_refs = if collapse >= 0.5 { self.title_references(cx) } else { None };
+        let (starred, saved, sync_enabled, sync_status, sidebar_open, star_tip, calendar_tip, mut nav_props) = {
             let s = self.session.read(cx);
             let cfg = self.config.read(cx).config();
-            let refs = (collapse >= 0.5).then(|| s.ws.tree.link_count(s.ws.tree.source(self.model.zoom))).filter(|&c| c > 0);
             let starred = !ephemeral && self.model.zoom != ROOT && s.ws.tree.is_starred(self.model.zoom);
             let saved = !ephemeral && !self.model.query.trim().is_empty() && s.saved_searches.iter().any(|q| q == self.model.query.trim());
             let sync_enabled = !ephemeral && cfg.sync.enabled;
@@ -195,7 +195,7 @@ impl NodePage {
             let calendar_tip = tip("calendar", t!("shortcut.calendar"));
             let (can_back, can_forward) = history.unwrap_or((false, false));
             let nav_props = build_chrome_nav_props(cfg, has_host_sidebar, sidebar_open, can_back, can_forward, theme.ui_scale);
-            (refs, starred, saved, sync_enabled, sync_status, sidebar_open, star_tip, calendar_tip, nav_props)
+            (starred, saved, sync_enabled, sync_status, sidebar_open, star_tip, calendar_tip, nav_props)
         };
 
         let desktop_sidebar_visible = sidebar_open && !in_drawer_mode;
@@ -227,10 +227,15 @@ impl NodePage {
             leading_nav_width,
             actions,
             self.reading_mode,
-            has_references.map_or(0, |count| count.to_string().len()),
+            title_refs.map_or(0, |(_, count)| count.to_string().len()),
             field.is_some(),
             false,
         );
+
+        #[cfg(test)]
+        {
+            self.footer_shown.bar = (title_refs.map(|(_, n)| n), track.references > track.tool);
+        }
 
         let leading_nav = show_leading_nav.then(|| {
             let cluster = render_chrome_nav_cluster(
@@ -250,11 +255,11 @@ impl NodePage {
             }
         });
 
-        let references = has_references.map(|_| {
+        let references = title_refs.map(|(id, count)| {
             if track.references > track.tool {
-                outline_references_slot(track.references, &theme, self.render_reference_count(self.model.zoom, cx))
+                let badge = self.reference_badge(id, count, None, cx);
+                outline_references_slot(track.references, &theme, Some(badge))
             } else {
-                let id = self.session.read(cx).ws.tree.source(self.model.zoom);
                 let button = outline_compact_references_button(track.references, &theme);
                 self.popover_anchor(button, PopoverKind::References(id), true, cx).into_any_element()
             }
@@ -490,7 +495,7 @@ impl NodePage {
         let inset = crate::page::title_inset(self.content_width(window, cx), &theme.content);
         let text = self.render_text(id, false, window, cx);
         let template_badge = self.render_template_badge(id, cx);
-        let references = self.render_reference_count(id, cx);
+        let references = self.title_references(cx).map(|(src, count)| self.reference_badge(src, count, None, cx));
         let note = has_note.then(|| self.render_text(id, true, window, cx));
         Some(outline_title_wrapper(
             &theme,

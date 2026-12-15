@@ -110,10 +110,32 @@ fn guard_outline_field_action(focus: FocusHandle) -> impl Fn(&DispatchTarget, &m
 pub struct Preedit {
     pub text: String,
     pub before_caret: Option<Caret>,
+    pub base_source: NodeId,
     pub base_text: String,
     pub base_sel: Range<usize>,
     pub base_reversed: bool,
     pub rev: u64,
+}
+
+impl Preedit {
+    fn matches(&self, target: Target, tree: &flowie_core::Tree) -> bool {
+        let id = target.node();
+        if (id != ROOT && !tree.contains(id)) || tree.source(id) != self.base_source {
+            return false;
+        }
+        let Some(node) = tree.get(self.base_source) else { return false };
+        match target {
+            Target::Text(_) => node.text == self.base_text,
+            Target::Note(_) => node.note == self.base_text,
+        }
+    }
+}
+
+// Between a session event and the next input-system notification, the old
+// composition can still finish. A new selection or edit supersedes this guard.
+enum ImeReset {
+    Retargeted,
+    OldMark(Range<usize>),
 }
 
 pub struct Edit {
@@ -122,6 +144,7 @@ pub struct Edit {
     pub reversed: bool,
     pub marked: Option<Range<usize>>,
     pub preedit: Option<Preedit>,
+    ime_reset: Option<ImeReset>,
     pub layout: Option<flowie_ui::text::editor::EditLayout>,
     pub layout_map: Option<flowie_ui::text::rich::EditMap>,
     pub layout_raw_len: usize,
@@ -142,6 +165,7 @@ impl Edit {
             reversed: false,
             marked: None,
             preedit: None,
+            ime_reset: None,
             layout: None,
             layout_map: None,
             layout_raw_len: 0,
@@ -926,17 +950,10 @@ impl NodePage {
     pub(crate) fn reconcile_with_tree(&mut self, cx: &mut App) -> bool {
         let session = self.session.clone();
         let ref_session = self.reference_session.clone();
+        let marked = self.edit.as_ref().and_then(|e| e.marked.clone());
         let preserved_preedit = self.edit.as_ref().and_then(|e| {
             let p = e.preedit.as_ref()?;
-            let s = session.read(cx);
-            let id = e.target.node();
-            let live = id == ROOT || s.ws.tree.contains(id);
-            let src = live.then(|| s.ws.tree.get(s.ws.tree.source(id))).flatten()?;
-            let tree_text = match e.target {
-                Target::Text(_) => &src.text,
-                Target::Note(_) => &src.note,
-            };
-            (*tree_text == p.base_text).then(|| (e.sel.clone(), e.marked.clone()))
+            p.matches(e.target, &session.read(cx).ws.tree).then(|| e.sel.clone())
         });
         let mut dummy_popover = PopoverState::default();
         let out = reconcile::reconcile(
@@ -953,7 +970,7 @@ impl NodePage {
         let mut dropped_preedit_node = None;
         if !out.edit_dropped {
             if let Some(e) = self.edit.as_mut() {
-                if let (Some((sel, marked)), Some(p)) = (preserved_preedit, e.preedit.as_ref()) {
+                if let (Some(sel), Some(p)) = (preserved_preedit, e.preedit.as_ref()) {
                     let clamp = |at: usize| p.text.floor_char_boundary(at.min(p.text.len()));
                     e.sel = clamp(sel.start)..clamp(sel.end);
                     e.marked = marked.map(|m| clamp(m.start)..clamp(m.end)).filter(|m| !m.is_empty());
@@ -965,6 +982,12 @@ impl NodePage {
                         Target::Text(_) => n.text.as_str(),
                         Target::Note(_) => n.note.as_str(),
                     });
+                    e.ime_reset = if src_id != p.base_source {
+                        Some(ImeReset::Retargeted)
+                    } else {
+                        use flowie_doc::utf16::to_utf16;
+                        marked.map(|m| ImeReset::OldMark(to_utf16(&p.text, m.start)..to_utf16(&p.text, m.end)))
+                    };
                     let at = tree_text.floor_char_boundary(p.base_sel.start.min(tree_text.len()));
                     e.sel = at..at;
                     e.reversed = false;
@@ -996,6 +1019,7 @@ impl NodePage {
             self.filtered_selection = None;
         }
         if out.edit_dropped {
+            self.pending_text_input_sync |= self.is_composing();
             self.set_edit_only(None, cx);
         }
         if self.inline.is_none() {
@@ -1532,12 +1556,13 @@ impl Page for NodePage {
         }
         // A command can run before the session's event for the last outside change arrives
         // (a key in the same frame, the next step of a macro).
+        // Undo (and other editing commands) belong to the composition that received
+        // the key, even if reconciliation below invalidates it before dispatch.
+        let composing = self.is_composing();
         if self.reconcile_with_tree(cx) {
             self.refresh_reset(cx);
         }
-        if std::mem::take(&mut self.pending_text_input_sync) {
-            window.notify_text_input_changed(&self.focus);
-        }
+        self.sync_pending_text_input(window);
         if let Some(step) = depth_step {
             self.step_page_depth(step, cx);
             return Ok(true);
@@ -1550,7 +1575,7 @@ impl Page for NodePage {
         if self.reading_mode && is_mutating_outline_command(id.as_str()) {
             return Ok(true);
         }
-        if self.is_composing() {
+        if composing {
             match id.as_str() {
                 "search.escape" | "edit.undo" => {
                     self.cancel_composition(Some(window), cx);
@@ -1713,9 +1738,7 @@ impl Render for NodePage {
         if self.is_composing() && !self.focus.is_focused(window) {
             self.cancel_composition(Some(window), cx);
         }
-        if std::mem::take(&mut self.pending_text_input_sync) {
-            window.notify_text_input_changed(&self.focus);
-        }
+        self.sync_pending_text_input(window);
         let stale_drag = !cx.has_active_drag() && self.drag_state.as_ref().is_none_or(|s| s.saw_active_drag);
         if (stale_drag || !self.model.query.is_empty() || self.search_task.is_some() || self.reading_mode)
             && (self.drop.is_some() || self.drag_state.is_some())

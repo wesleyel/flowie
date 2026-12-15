@@ -26,7 +26,7 @@ use flowie_ui::ui::anim::{Channel, PRESET};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::popover::PopoverKind;
-use super::{NodePage, Target};
+use super::{ImeReset, NodePage, Target};
 
 impl NodePage {
     pub fn render_text(&mut self, id: NodeId, note: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -893,6 +893,7 @@ impl EntityInputHandler for NodePage {
             map.snap(range.start, false)..map.snap(range.end, true)
         };
         let Some(edit) = self.edit.as_mut() else { return };
+        edit.ime_reset = None;
         if edit.sel != selection {
             edit.sel = selection;
             edit.reversed = false;
@@ -932,8 +933,11 @@ impl EntityInputHandler for NodePage {
             return;
         }
         let Some(e) = self.edit.as_ref() else { return };
-        let range =
-            range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone());
+        let range = match &e.ime_reset {
+            Some(ImeReset::Retargeted) => return,
+            Some(ImeReset::OldMark(old)) if range_utf16.as_ref() == Some(old) => e.sel.clone(),
+            _ => range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone()),
+        };
         if text == "$" && self.should_trigger_math_bar_on_dollar(range_utf16.as_ref(), &range, cx) {
             self.open_new_math_bar(false, range.start..range.start, String::new(), true, window, cx);
             return;
@@ -956,11 +960,16 @@ impl EntityInputHandler for NodePage {
             self.forward_mark_to_math_bar(new_text, new_selected_range_utf16, window, cx);
             return;
         }
-        let Some((target, has_composition, marked, sel)) =
-            self.edit.as_ref().map(|e| (e.target, e.marked.is_some() || e.preedit.is_some(), e.marked.clone(), e.sel.clone()))
-        else {
-            return;
-        };
+        let Some(edit) = self.edit.as_ref() else { return };
+        match &edit.ime_reset {
+            Some(ImeReset::Retargeted) => return,
+            Some(ImeReset::OldMark(old)) if range_utf16.as_ref() == Some(old) => return,
+            _ => {}
+        }
+        let target = edit.target;
+        let has_composition = self.is_composing();
+        let marked = edit.marked.clone();
+        let sel = edit.sel.clone();
         let old = self.edit_text(cx);
         let explicit_range = range_utf16.as_ref().map(|r| {
             let r = self.range_from_utf16(r, cx);
@@ -990,7 +999,7 @@ impl EntityInputHandler for NodePage {
         if let Some(sel) = new_selected_range_utf16 {
             if !clean_new.is_empty() {
                 let text = self.edit_text(cx);
-                let base = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)).unwrap_or(range_start);
+                let Some(base) = self.edit.as_ref().and_then(|e| e.marked.as_ref().map(|m| m.start)) else { return };
                 let start = text.floor_char_boundary((base + from_utf16(&clean_new, sel.start)).min(text.len()));
                 let end = text.floor_char_boundary((base + from_utf16(&clean_new, sel.end)).min(text.len())).max(start);
                 if let Some(e) = self.edit.as_mut() {

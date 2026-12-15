@@ -8586,6 +8586,234 @@ fn ime_plain_editor_bounds_and_hit_test_use_real_raw_len_across_hidden_markup_an
 }
 
 #[gpui::test]
+fn ime_source_guard_rejects_retargeted_text_and_empty_notes(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for (note, event_first) in [(false, true), (true, true), (false, false), (true, false)] {
+        let h = Harness::new(cx);
+        let mirror = h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.a, "同文");
+            s.ws.tree.set_text(h.b, "同文");
+            let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+            s.commit_structure(None, None, None, false, false, cx);
+            mirror
+        });
+        cx.run_until_parked();
+        let target = if note { Target::Note(mirror) } else { Target::Text(mirror) };
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(target, 0, window, cx);
+                    let end = p.edit_text(cx).len();
+                    p.edit.as_mut().unwrap().sel = 0..end;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    assert!(p.is_composing());
+                });
+            })
+            .unwrap();
+        let revision = h.session.update(cx, |s, cx| {
+            let mut row = s.ws.tree.node(mirror).clone();
+            row.mirror = h.b;
+            s.ws.tree.apply_remote([Remote::Put(row)]);
+            assert_eq!(s.ws.tree.source(mirror), h.b);
+            if event_first {
+                cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+            }
+            s.ws.tree.revision()
+        });
+        if event_first {
+            cx.run_until_parked();
+        }
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    // Neither completion path may write the old composition to the new source.
+                    if note {
+                        p.unmark_text(window, cx);
+                    } else {
+                        p.replace_text_in_range(None, "拼", window, cx);
+                    }
+                    p.unmark_text(window, cx);
+                    assert!(!p.is_composing());
+                    for id in [h.a, h.b] {
+                        let n = h.session.read(cx).ws.tree.node(id);
+                        assert_eq!((n.text.as_str(), n.note.as_str()), ("同文", ""), "note={note}, event_first={event_first}");
+                    }
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), revision);
+
+                    // Explicitly editing the new mirror still works, including a trailing unmark.
+                    p.start_edit(target, 0, window, cx);
+                    p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                    p.replace_text_in_range(None, "新", window, cx);
+                    p.unmark_text(window, cx);
+                    assert_eq!(p.edit_text(cx), if note { "新" } else { "新同文" });
+                });
+            })
+            .unwrap();
+        h.command(cx, "edit.undo");
+        h.session.read_with(cx, |s, _| {
+            assert_eq!(s.ws.tree.source(mirror), h.b);
+            let n = s.ws.tree.node(h.b);
+            assert_eq!((n.text.as_str(), n.note.as_str()), ("同文", ""));
+        });
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_reconciles_a_rewrite_before_commit_or_undo(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for action in ["unmark", "empty mark", "undo", "insert"] {
+        let h = Harness::new(cx);
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(h.a), 1, window, cx);
+                    p.edit.as_mut().unwrap().sel = 1..5;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    h.session.update(cx, |s, _| {
+                        let mut changed = s.ws.tree.node(h.a).clone();
+                        changed.text = "😀外部".into();
+                        s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    });
+                    // The old selection starts inside the new emoji. Only an explicit insert
+                    // can add confirmed text, at the clamped caret rather than over the selection.
+                    match action {
+                        "unmark" => p.unmark_text(window, cx),
+                        "empty mark" => p.replace_and_mark_text_in_range(None, "", None, window, cx),
+                        "undo" => assert!(p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap()),
+                        _ => p.replace_text_in_range(Some(1..4), "拼", window, cx),
+                    }
+                    assert!(!p.is_composing());
+                    assert_eq!(h.session.read(cx).history_seq(), 0, "{action} must not undo the previous step");
+                    let expected = if action == "insert" { "拼😀外部" } else { "😀外部" };
+                    assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, expected, "{action}");
+                    assert_eq!(p.edit_text(cx), expected);
+                    let at = expected.find('😀').unwrap();
+                    assert_eq!(p.edit.as_ref().unwrap().sel, at..at);
+                    p.replace_text_in_range(None, "。", window, cx);
+                    assert_eq!(p.edit_text(cx), format!("{}。😀外部", &expected[..at]));
+                });
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_distinguishes_old_marked_ranges_from_new_selections(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for action in ["confirm", "empty mark", "new selection", "new range"] {
+        let h = Harness::new(cx);
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(h.a), 1, window, cx);
+                    p.edit.as_mut().unwrap().sel = 1..5;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    assert_eq!(p.marked_text_range(window, cx), Some(1..4));
+                });
+            })
+            .unwrap();
+        h.session.update(cx, |s, cx| {
+            let mut changed = s.ws.tree.node(h.a).clone();
+            changed.text = "😀外部".into();
+            s.ws.tree.apply_remote([Remote::Put(changed)]);
+            cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+        });
+        cx.run_until_parked();
+        // Harness has processed the event but not mounted the page for its next draw.
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    assert!(!p.is_composing() && p.pending_text_input_sync);
+                    let expected = match action {
+                        "empty mark" => {
+                            p.replace_and_mark_text_in_range(Some(1..4), "", None, window, cx);
+                            "😀外部"
+                        }
+                        "new selection" => {
+                            p.set_selected_text_range(1..4, window, cx);
+                            p.replace_text_in_range(Some(1..4), "拼", window, cx);
+                            "😀拼"
+                        }
+                        "new range" => {
+                            p.replace_text_in_range(Some(2..3), "拼", window, cx);
+                            "😀拼部"
+                        }
+                        _ => {
+                            p.replace_text_in_range(Some(1..4), "拼", window, cx);
+                            "拼😀外部"
+                        }
+                    };
+                    assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, expected, "{action}");
+                });
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_preserves_other_fields_and_the_first_keystroke_after_idle(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::{px, size, EntityInputHandler};
+
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "标题");
+    let b = tree.create_at(ROOT, 1, "标题");
+    let mirror = tree.create_mirror(a, ROOT, 2).unwrap();
+    tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(mirror), 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+    });
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_note(a, "备注");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.is_composing());
+        p.replace_text_in_range(None, "新", window, cx);
+        p.move_caret(0, false, cx);
+        p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+    });
+    session.update(cx, |s, cx| {
+        let mut row = s.ws.tree.node(mirror).clone();
+        row.mirror = b;
+        s.ws.tree.apply_remote([Remote::Put(row)]);
+        cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| assert!(!p.is_composing() && p.focus.is_focused(window)));
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        let first = s.ws.tree.node(a);
+        assert_eq!((first.text.as_str(), first.note.as_str()), ("新标题", "备注"));
+        assert_eq!(s.ws.tree.node(b).text, "x标题");
+    });
+}
+
+#[gpui::test]
 fn ime_reconcile_external_update_drops_marked_and_stale_ranges_without_overwriting_new_text(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler as _;
 

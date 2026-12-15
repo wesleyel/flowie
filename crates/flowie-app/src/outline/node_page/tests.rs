@@ -8277,6 +8277,81 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
 }
 
 #[gpui::test]
+fn input_normalization_borrows_single_line_text_even_on_formula_rows(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let target = Target::Text(h.a);
+    h.edit(cx, target, 0..0);
+    let old = "公式 $x^2$ 与价格 $1,234.50 元。".repeat(128);
+    let end = old.len()..old.len();
+    h.page.read_with(cx, |p, cx| {
+        for input in ["zhong", "中文🌱", "$", " $5 ", "\t", "\u{2028}"] {
+            let clean = p.sanitize_edit_input(target, &old, &end, input, false, cx);
+            assert_eq!(clean, input);
+            assert_eq!(clean.as_ptr(), input.as_ptr(), "single-line input should reuse its buffer");
+        }
+        assert!(p.sanitize_edit_input(target, &old, &end, "", false, cx).is_empty());
+    });
+}
+
+#[gpui::test]
+fn input_normalization_keeps_line_break_policies(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    let h = Harness::new(cx);
+    let (quote, code) = h.session.update(cx, |s, cx| {
+        let quote = s.ws.tree.create_at(h.zoomed, 2, "");
+        let code = s.ws.tree.create_at(h.zoomed, 3, "");
+        s.ws.tree.set_kind(quote, BlockKind::Quote);
+        s.ws.tree.set_kind(code, BlockKind::Code);
+        s.commit_structure(None, None, None, false, false, cx);
+        (quote, code)
+    });
+    let raw = "a\r\nb\rc\nd";
+    let lines = "a\nb\nc\nd";
+    let prose = "a  b c d"; // Ordinary bullets replace CR and LF separately, including CRLF.
+    for (target, old, pos, explicit, expected) in [
+        (Target::Text(h.a), "正文", 0, false, prose),
+        (Target::Text(h.a), "$x$", 3, false, prose),
+        (Target::Text(h.a), "$x$", 1, false, lines),
+        (Target::Text(h.a), "正文", 0, true, lines),
+        (Target::Note(h.a), "", 0, false, lines),
+        (Target::Text(quote), "", 0, false, lines),
+        (Target::Text(code), "", 0, false, lines),
+    ] {
+        h.edit(cx, target, pos..pos);
+        h.page.read_with(cx, |p, cx| assert_eq!(p.sanitize_edit_input(target, old, &(pos..pos), raw, explicit, cx), expected));
+    }
+}
+
+#[gpui::test]
+fn input_normalization_keeps_ime_commit_and_single_undo_on_formula_rows(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let h = Harness::new(cx);
+    let old = "公式 $x^2$ 结果：";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, old);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), old.len()..old.len());
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+                assert_eq!(p.edit_text(cx), format!("{old}zhong"));
+                assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, old);
+                p.replace_text_in_range(None, "中🌱", window, cx);
+                p.unmark_text(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), format!("{old}中🌱"));
+            });
+        })
+        .unwrap();
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, format!("{old}中🌱")));
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, old));
+}
+
+#[gpui::test]
 fn ime_marked_text_pauses_auto_conversions_commits_once_and_preserves_undo_redo_on_cancel(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler as _;
 

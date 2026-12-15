@@ -12,8 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::outline::header::HistoryTip;
 use super::palette::{PaletteIntent, PaletteLayout, SaveSearchAction};
-use super::{Icon, IconButton, PaperRow, Shortcut, VisualIcon, VisualIconSlot};
-use crate::platform;
+use super::{Icon, IconButton, PaperRow, VisualIcon, VisualIconSlot};
 use crate::ui::icons::{MD, SM};
 use crate::ui::styled::{h_flex, StyledExt};
 use crate::ui::theme::{ActiveTheme, Theme};
@@ -522,7 +521,8 @@ impl SearchResultRow<'_> {
         let ink = RowInk::resolve(theme, kind, active, disabled);
         let apply_highlights = !disabled && !matches!(kind, SearchResultKind::Action) && !highlight_terms.is_empty();
         let terms = if apply_highlights { highlight_terms } else { &[] };
-        let budget = path_column_budget(layout, &theme, shortcut.is_some() && !layout.is_stacked());
+        let keys = layout.shortcut(shortcut, ink.shortcut, &theme);
+        let budget = path_column_budget(layout, &theme, keys.trailing.is_some());
         let title_columns = (budget * 3 / 4).saturating_sub(usize::from(save_star.is_some() || checked) * 4).max(8);
         let (title_text, title_hits) = title_excerpt(label, terms, title_columns);
 
@@ -543,7 +543,7 @@ impl SearchResultRow<'_> {
             .when(checked, |line| line.child(Icon::new("check").size(SM).color(ink.icon)));
 
         let stacked = layout.is_stacked();
-        let on_second_line = stacked && shortcut.is_some();
+        let on_second_line = keys.second_line.is_some();
         let has_ancestors = matches!(kind, SearchResultKind::Node { .. }) && !ancestors.is_empty();
         let has_second_line = has_ancestors || !detail.is_empty() || on_second_line;
 
@@ -567,17 +567,7 @@ impl SearchResultRow<'_> {
                     .line_height(px((16. * theme.ui_scale).round()))
                     .text_color(ink.detail)
                     .child(secondary)
-                    .when_some(shortcut.filter(|_| stacked), |line, stroke| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .max_w(layout.key_limit())
-                                .truncate_line()
-                                .text_size(theme.font_size.xs)
-                                .text_color(ink.shortcut)
-                                .child(platform::key_text(stroke)),
-                        )
-                    }),
+                    .children(keys.second_line),
             )
         });
 
@@ -621,16 +611,7 @@ impl SearchResultRow<'_> {
                         ),
                 )
             })
-            .when_some(shortcut.filter(|_| !stacked), |row, stroke| {
-                row.child(
-                    div()
-                        .max_w(layout.key_limit())
-                        .flex_none()
-                        .overflow_hidden()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(Shortcut::new(stroke.to_owned(), ink.shortcut)),
-                )
-            })
+            .children(keys.trailing)
             .on_click(move |_, window, cx| on_pick(&PaletteIntent::Pick { position, revision }, window, cx))
             .into_any_element()
     }

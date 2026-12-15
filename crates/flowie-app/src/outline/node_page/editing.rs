@@ -176,15 +176,20 @@ impl NodePage {
         self.replace_edit_text_opts(range, new, false, line_break, true, final_sel, cx);
     }
 
-    pub(super) fn sanitize_edit_input(
+    pub(super) fn sanitize_edit_input<'a>(
         &self,
         target: Target,
         old: &str,
         range: &Range<usize>,
-        raw_new: &str,
+        raw_new: &'a str,
         line_break: bool,
         cx: &App,
-    ) -> String {
+    ) -> std::borrow::Cow<'a, str> {
+        // Only line breaks depend on the edit context. In particular, don't parse
+        // the entire formula-bearing row on each single-line IME update.
+        if !raw_new.contains(['\r', '\n']) {
+            return std::borrow::Cow::Borrowed(raw_new);
+        }
         let body_kind = self.edit_body_kind(cx);
         let is_code = matches!(target, Target::Text(_)) && body_kind == Some(BlockKind::Code);
         let allow_newline = line_break
@@ -195,11 +200,11 @@ impl NodePage {
                 _ => false,
             }
             || flowie_editor::clipboard::inside_math_span(old, range, is_code);
-        if allow_newline {
+        std::borrow::Cow::Owned(if allow_newline {
             raw_new.replace("\r\n", "\n").replace('\r', "\n")
         } else {
             raw_new.replace(['\n', '\r'], " ")
-        }
+        })
     }
 
     fn commit_edit_buffer(

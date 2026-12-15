@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, uniform_list, AnyElement, App, Entity, FontWeight, MouseButton, Pixels, ScrollHandle, Size,
+    div, prelude::*, px, uniform_list, AnyElement, App, Entity, FontWeight, Hsla, MouseButton, Pixels, ScrollHandle, Size,
     UniformListScrollHandle, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -15,7 +15,7 @@ use super::{Button, Icon, IconButton, Overline, PaperRow, ScrollArea, Sheet, Sho
 use crate::platform;
 use crate::ui::icons::{MD, SM};
 use crate::ui::styled::{h_flex, StyledExt};
-use crate::ui::theme::{ActiveTheme, ControlSize};
+use crate::ui::theme::{ActiveTheme, ControlSize, Theme};
 
 /// Star toggle state for saving or removing a search query from the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,13 @@ pub enum PaletteIntent {
 }
 
 const ROW_HEIGHT: f32 = 46.;
+
+/// The occupied slot also tells search rows where to reserve path space.
+#[derive(Default)]
+pub(super) struct PaletteShortcut {
+    pub(super) second_line: Option<AnyElement>,
+    pub(super) trailing: Option<AnyElement>,
+}
 
 /// Size the sheet in complete result lines. Keep both the query and the mode
 /// control outside the scroller, even with a software keyboard or large type.
@@ -105,6 +112,20 @@ impl PaletteLayout {
 
     pub fn key_limit(self) -> Pixels {
         self.key_limit
+    }
+
+    /// Use platform glyphs beside the title, or compact text beside the detail.
+    /// Each row supplies its own ink, including disabled and selected states.
+    pub(super) fn shortcut(self, stroke: Option<&str>, ink: Hsla, theme: &Theme) -> PaletteShortcut {
+        let Some(stroke) = stroke else { return PaletteShortcut::default() };
+        let slot = div().flex_none().max_w(self.key_limit);
+        if self.stacked {
+            let text = slot.truncate_line().text_size(theme.font_size.xs).text_color(ink).child(platform::key_text(stroke));
+            PaletteShortcut { second_line: Some(text.into_any_element()), trailing: None }
+        } else {
+            let keys = slot.overflow_hidden().font_weight(FontWeight::NORMAL).child(Shortcut::new(stroke.to_owned(), ink));
+            PaletteShortcut { second_line: None, trailing: Some(keys.into_any_element()) }
+        }
     }
 
     pub fn status_line(self, message: &'static str, cx: &App) -> AnyElement {
@@ -281,9 +302,8 @@ impl CommandLine<'_> {
             .child(div().truncate_line().child(preview(self.label)))
             .when(self.checked, |line| line.child(Icon::new("check").size(SM).color(ink)));
 
-        let keys = self.shortcut;
-        let on_second_line = layout.stacked && keys.is_some();
-        let label = div().v_flex().flex_1().min_w_0().child(title).when(!self.detail.is_empty() || on_second_line, |body| {
+        let keys = layout.shortcut(self.shortcut, quiet, &theme);
+        let label = div().v_flex().flex_1().min_w_0().child(title).when(!self.detail.is_empty() || keys.second_line.is_some(), |body| {
             let detail = match self.kind {
                 LineKind::Path { .. } => trail(self.detail, layout.stacked),
                 _ => preview(self.detail),
@@ -297,16 +317,7 @@ impl CommandLine<'_> {
                     .line_height(px((16. * theme.ui_scale).round()))
                     .text_color(quiet)
                     .child(div().flex_1().truncate_line().child(detail))
-                    .when_some(keys.filter(|_| layout.stacked), |line, stroke| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .max_w(layout.key_limit)
-                                .truncate_line()
-                                .text_size(theme.font_size.xs)
-                                .child(platform::key_text(stroke)),
-                        )
-                    }),
+                    .children(keys.second_line),
             )
         });
         // GPUI retains a press by element id until release. A replacement
@@ -321,16 +332,7 @@ impl CommandLine<'_> {
             .w_full()
             .child(VisualIconSlot::new(self.icon).size(MD).color(ink).dimmed(self.disabled))
             .child(label)
-            .when_some(keys.filter(|_| !layout.stacked), |row, stroke| {
-                row.child(
-                    div()
-                        .max_w(layout.key_limit)
-                        .flex_none()
-                        .overflow_hidden()
-                        .font_weight(FontWeight::NORMAL)
-                        .child(Shortcut::new(stroke.to_owned(), quiet)),
-                )
-            })
+            .children(keys.trailing)
             .on_click(move |_, window, cx| on_intent(&PaletteIntent::Pick { position, revision }, window, cx))
             .into_any_element()
     }
@@ -375,6 +377,22 @@ fn trail(path: &str, narrow: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_reserves_exactly_one_lane_at_the_scaled_breakpoint() {
+        let theme = Theme::light();
+        for scale in [1., 1.25] {
+            // With 16px margins on either side, 448 scaled pixels remain at the breakpoint.
+            for (offset, stacked) in [(-1., true), (0., false)] {
+                let layout = PaletteLayout::measure(gpui::size(px(448. * scale + 32. + offset), px(800.)), scale);
+                let none = layout.shortcut(None, theme.colors.muted, &theme);
+                assert!(none.second_line.is_none() && none.trailing.is_none());
+                let keys = layout.shortcut(Some("cmd-k cmd-shift-up"), theme.colors.faint, &theme);
+                assert_eq!(keys.second_line.is_some(), stacked);
+                assert_eq!(keys.trailing.is_some(), !stacked);
+            }
+        }
+    }
 
     #[test]
     fn path_tail_and_extended_clusters_survive_compaction() {

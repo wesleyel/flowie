@@ -26,7 +26,6 @@ import argparse
 import datetime as dt
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -47,6 +46,7 @@ ROOT = BENCH_DIR.parent.parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
+from bench_support import build_bench, cargo_build_executable, percentiles  # noqa: E402
 import record as bench_record  # noqa: E402  (reuse existing parsers in scripts/bench/record.py)
 
 
@@ -128,11 +128,11 @@ def summarize_samples(values: list[float], digits: int = 2) -> dict[str, float |
         raise ValueError("cannot summarize empty sample list")
     ordered = sorted(float(v) for v in values)
     n = len(ordered)
-    p95_idx = math.ceil(0.95 * n) - 1
+    p50, p95 = percentiles(ordered)
     return {
         "n": n,
-        "median": round(statistics.median(ordered), digits),
-        "p95": round(ordered[p95_idx], digits),
+        "median": round(p50, digits),
+        "p95": round(p95, digits),
         "mean": round(statistics.fmean(ordered), digits),
         "min": round(ordered[0], digits),
         "max": round(ordered[-1], digits),
@@ -1007,21 +1007,6 @@ def drive_headless_ipc_session(
 # ---------------------------------------------------------------------------
 
 
-def cargo_build_executable(cargo_args: list[str], target_name: str) -> Path:
-    cmd = ["cargo", "build", "--release", "--locked", *cargo_args, "--message-format=json-render-diagnostics"]
-    print(f"[bench-baseline] $ {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE, check=True)
-    for line in proc.stdout.splitlines():
-        artifact = json.loads(line)
-        if (
-            artifact.get("reason") == "compiler-artifact"
-            and artifact.get("target", {}).get("name") == target_name
-            and artifact.get("executable")
-        ):
-            return Path(artifact["executable"])
-    raise RuntimeError(f"Cargo did not report executable for target {target_name!r}")
-
-
 def collect_environment_metadata() -> dict[str, Any]:
     def try_out(cmd: list[str]) -> str:
         try:
@@ -1300,11 +1285,7 @@ def cmd_sample(args: argparse.Namespace) -> int:
     )
     so_exe: Path | None = None
     if need_so_exe:
-        so_exe = (
-            args.super_outline_bin.resolve()
-            if args.super_outline_bin
-            else cargo_build_executable(["--no-default-features", "-p", "flowie-app", "--bench", "super_outline"], "super_outline")
-        )
+        so_exe = args.super_outline_bin.resolve() if args.super_outline_bin else build_bench()
 
     if not args.skip_super_outline:
         assert so_exe is not None

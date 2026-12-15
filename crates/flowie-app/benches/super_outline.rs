@@ -22,6 +22,7 @@
 
 #[path = "wikipedia/fixture.rs"]
 mod fixture;
+mod journeys;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -118,6 +119,10 @@ fn open_outline(cx: &mut TestAppContext, session: &Entity<DocumentSession>) -> (
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("journeys")) {
+        journeys::run().expect("Flowie action benchmark");
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("wikipedia")) {
         fixture::run().expect("Wikipedia corpus benchmark");
         return;

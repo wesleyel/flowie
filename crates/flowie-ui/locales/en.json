@@ -467,7 +467,7 @@
         }
       },
       "other_clients": "Other MCP clients",
-      "tools": "Tools: current, search, read, read_image, starred, create, patch, update, complete, move, delete, attach_image, journal, batch, open.",
+      "tools": "Tools: current, read, write, open, read_image, attach_image.",
       "clients": "Connect a client",
       "copied": "Copied"
     },

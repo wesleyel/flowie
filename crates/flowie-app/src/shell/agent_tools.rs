@@ -120,7 +120,7 @@ pub fn image_read(req: &agent::Request, shell: &Entity<AppShell>, cx: &mut App) 
 
 const NO_IMAGE_FOLDER: &str = "No image folder is set. The user can choose one in Flowie → Settings → Agent → Image folder; attach_image reads files only from there.";
 
-const WRITES: [&str; 9] = ["create", "patch", "update", "move", "delete", "journal", "complete", "attach_image", "batch"];
+const WRITES: [&str; 9] = ["create", "patch", "update", "move", "delete", "journal", "complete", "attach_image", "write"];
 
 impl AppShell {
     /// Text-only convenience wrapper around [`Self::handle_agent_reply`].
@@ -173,7 +173,7 @@ impl AppShell {
             "delete" => self.agent_delete(p, cx).map(Reply::Plain),
             "journal" => self.agent_journal(p, cx).map(Reply::Plain),
             "attach_image" => self.agent_attach_image(p, file, cx).map(Reply::Plain),
-            "batch" => self.agent_batch(p, cx).map(Reply::Plain),
+            "write" => self.agent_write_request(p, cx).map(Reply::Plain),
             _ => Err(format!("unknown method {method}")),
         };
         cx.notify();
@@ -188,6 +188,8 @@ fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
 fn n(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
 }
+
+mod selection;
 
 /// Reference lookup taken before a write, so `[…]` tags resolve without borrowing the tree.
 struct RefScope {
@@ -275,6 +277,10 @@ impl AppShell {
             let start = i + MARK.len();
             out.push_str(&rest[..start]);
             rest = &rest[start..];
+            if rest.starts_with("//") {
+                // A desktop URL is an external destination, not an abbreviated internal link.
+                continue;
+            }
             let len = rest.find(|c: char| !(c.is_ascii_hexdigit() || c == '-')).unwrap_or(rest.len());
             let (target, after) = rest.split_at(len);
             if target.parse::<NodeId>().is_ok() {
@@ -473,38 +479,26 @@ impl AppShell {
     }
 
     pub(super) fn agent_read(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
-        if let Some(ids) = p.get("ids") {
-            let ids = Self::id_list(&json!({ "ids": ids }))?;
-            let mut parts = Vec::new();
-            for id in ids {
-                let mut one = p.clone();
-                if let Some(o) = one.as_object_mut() {
-                    o.remove("ids");
-                }
-                one["id"] = id;
-                parts.push(self.agent_read(&one, cx)?);
-            }
-            return Ok(parts.join("\n---\n\n"));
-        }
-        let id = if p.get("id").is_some() { self.agent_existing_node(p, "id", cx)? } else { ROOT };
-        let depth = n(p, "depth").unwrap_or(3).clamp(1, 20) as usize;
-        let outline = matches!(s(p, "format"), Some("outline"));
+        selection::read(self, p, cx)
+    }
+
+    fn read_outline(&self, id: NodeId, depth: usize, cx: &App) -> String {
         let sess = self.session.read(cx);
         let mut out = String::new();
         if id == ROOT {
             out.push_str("# Home  [id:home]\n");
             for &k in sess.ws.tree.children(ROOT) {
-                self.write_tree_as(k, 0, depth, &mut out, outline, cx);
+                self.write_tree_as(k, 0, depth, &mut out, true, cx);
             }
         } else {
             out.push_str(&format!("Path: {}\n", self.path_of(id, cx)));
             let src = sess.ws.tree.source(id);
-            out.push_str(&format!("# {}\n", self.line_for(id, cx)));
+            out.push_str(&format!("# {}\n", self.line_for_with(id, true, cx)));
             for l in self.shorten_links(&sess.ws.tree.node(src).note, cx).lines() {
                 out.push_str(&format!("> {l}\n"));
             }
             for &k in sess.ws.tree.children(src) {
-                self.write_tree_as(k, 0, depth, &mut out, outline, cx);
+                self.write_tree_as(k, 0, depth, &mut out, true, cx);
             }
             let links = sess.ws.tree.backlinks(src);
             if !links.is_empty() {
@@ -517,7 +511,7 @@ impl AppShell {
         if sess.ws.tree.children(sess.ws.tree.source(id)).is_empty() && id == ROOT {
             out.push_str("(empty)\n");
         }
-        Ok(out)
+        out
     }
 
     pub(super) fn resolve_read_image_targets(
@@ -861,19 +855,20 @@ impl AppShell {
             match reference.as_str() {
                 "home" | "root" => drop(special.insert(reference, ROOT)),
                 "current" => drop(special.insert(reference, zoom)),
-                "today" => days.push(today()),
+                "today" => days.push(reference),
                 _ if journal::is_date(&reference) => days.push(reference),
                 _ => {}
             }
         }
         if !days.is_empty() {
+            let today = today();
             self.session.update(cx, |sess, _| {
                 for day in days {
-                    let id = journal::ensure_day(&mut sess.ws.tree, &day, false);
+                    let date = if day == "today" { &today } else { &day };
+                    let id = journal::ensure_day(&mut sess.ws.tree, date, false);
                     special.insert(day, id);
                 }
             });
-            special.insert("today".into(), special[&today()]);
         }
         let sess = self.session.read(cx);
         let short = ShortIds::new(&sess.ws.tree);
@@ -884,6 +879,9 @@ impl AppShell {
     fn apply_create(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<Applied, String> {
         let doc = self.agent_document(p, cx)?;
         if doc.mode == io::Mode::Patch {
+            if s(p, "op") == Some("create") {
+                return Err("Use the patch operation for a patch document.".into());
+            }
             return self.apply_patch_document(doc, cx);
         }
         let editing = self.page_host.read(cx).node_page.read(cx).editing_node();
@@ -905,6 +903,7 @@ impl AppShell {
             Ok::<_, String>(out)
         })?;
         let mut applied = self.created_all(parent, &out.roots, &out.anchored, cx);
+        applied.created.extend(out.anchored);
         if !out.labels.is_empty() {
             let list: Vec<String> = out.labels.iter().map(|(label, id)| format!("${label} = id:{}", self.sid(*id, cx))).collect();
             applied.msg.push_str(&format!("\nLabels: {}", list.join(", ")));
@@ -1066,11 +1065,27 @@ impl AppShell {
         item
     }
 
-    /// Apply a patch list as one atomic write.
-    fn run_edits(&mut self, items: Vec<io::Item>, cx: &mut Context<Self>) -> Result<Vec<(NodeId, String)>, String> {
-        let scope = self.ref_scope(&items, cx);
-        let mut resolve = |reference: &str| resolve_ref(&scope, reference);
-        self.session.update(cx, |sess, _| sess.ws.tree.apply_edits(&items, &mut resolve))
+    /// Only generated edits with already resolved ids. Markdown (including patches)
+    /// needs the full reference scope; these items never contain prefixes or dates.
+    fn run_edits(&mut self, items: Vec<io::Item>, cx: &mut Context<Self>) -> Result<(), String> {
+        fn full_id(raw: &str) -> Result<NodeId, String> {
+            raw.parse::<NodeId>().ok().filter(|id| raw.len() == 32 && !id.is_virtual()).ok_or_else(|| "Expected a stored id.".into())
+        }
+        self.session.update(cx, |sess, _| {
+            let tree = &mut sess.ws.tree;
+            // apply_edits validates each target. Placement references need their
+            // own reachability check; only a parent may name the invisible root.
+            for item in &items {
+                for (reference, parent) in [(&item.tags.parent, true), (&item.tags.after, false)] {
+                    let Some(raw) = reference else { continue };
+                    let id = full_id(raw)?;
+                    if (id == ROOT && !parent) || (id != ROOT && !tree.contains(id)) {
+                        return Err("Invalid move destination.".into());
+                    }
+                }
+            }
+            tree.apply_edits(&items, &mut full_id).map(|_| ())
+        })
     }
 
     pub(super) fn agent_complete(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
@@ -1179,67 +1194,9 @@ impl AppShell {
         let top = self.session.update(cx, |sess, _| journal::journal_append(&mut sess.ws.tree, &date, &items, editing));
         Ok(self.created(journal::day_id(&date), top, cx))
     }
-
-    pub(super) fn agent_batch(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
-        let ops = p.get("ops").and_then(Value::as_array).ok_or("missing `ops` (an array of operations)")?;
-        if ops.is_empty() {
-            return Err("`ops` is empty".into());
-        }
-        if ops.len() > MAX_BATCH {
-            return Err(format!("too many ops ({}); send at most {MAX_BATCH} per batch", ops.len()));
-        }
-        self.agent_write(cx, |this, cx| {
-            let mut keys: Vec<(String, NodeId)> = Vec::new();
-            let mut all = Applied::default();
-            let mut lines = Vec::new();
-            for (i, op) in ops.iter().enumerate() {
-                let name = op.get("op").and_then(Value::as_str).unwrap_or("");
-                let fail =
-                    |e: String| format!("op {} ({}) failed: {e}. Nothing was changed.", i + 1, if name.is_empty() { "?" } else { name });
-                let args = substitute_keys(op, &keys).map_err(fail)?;
-                let done = match name {
-                    "create" => this.apply_create(&args, cx),
-                    "patch" => match this.agent_document(&args, cx) {
-                        Ok(doc) if doc.mode == io::Mode::Patch => this.apply_patch_document(doc, cx),
-                        Ok(_) => Err("a patch document starts with front matter: ---, outline-md: 1, mode: patch, ---".to_string()),
-                        Err(e) => Err(e),
-                    },
-                    "journal" => this.apply_journal(&args, cx),
-                    "update" => this.apply_update(&args, cx),
-                    "complete" => this.apply_complete(&args, cx),
-                    "move" => this.apply_move(&args, cx),
-                    "delete" => this.apply_delete(&args, cx),
-                    "" => Err("missing `op`".into()),
-                    other => Err(format!("unknown op {other:?}; use create, patch, journal, update, complete, move or delete")),
-                }
-                .map_err(fail)?;
-                if let Some(key) = s(op, "key") {
-                    let first = *done.created.first().ok_or_else(|| fail("`key` only applies to create and journal".into()))?;
-                    keys.retain(|(k, _)| k != key);
-                    keys.push((key.to_string(), first));
-                }
-                lines.push(format!("{}. {}", i + 1, done.msg));
-                all.touched.extend(done.touched);
-                all.completed.extend(done.completed);
-                all.fallback = all.fallback.or(done.fallback);
-            }
-            all.touched.retain(|id| this.session.read(cx).ws.tree.contains(*id));
-            let mut msg =
-                format!("Applied {} op{} (one undo step):\n{}", ops.len(), if ops.len() == 1 { "" } else { "s" }, lines.join("\n"));
-            if !keys.is_empty() {
-                let sess = this.session.read(cx);
-                let list: Vec<String> = keys
-                    .iter()
-                    .filter(|(_, id)| sess.ws.tree.contains(*id))
-                    .map(|(k, id)| format!("${k} = id:{}", this.sid(*id, cx)))
-                    .collect();
-                msg.push_str(&format!("\nKeys: {}", list.join(", ")));
-            }
-            all.msg = msg;
-            Ok(all)
-        })
-    }
 }
+
+mod updates;
 
 const MAX_BATCH: usize = 500;
 

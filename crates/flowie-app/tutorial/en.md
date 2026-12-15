@@ -87,3 +87,4 @@
       - [Shortcuts & syntax cheat sheet](https://flowie.org/guide/cheatsheet/) — all shortcuts across platforms, / commands, and search filters
       - [Sync & self-hosting](https://flowie.org/guide/sync/) — iCloud sync and self-hosted Docker flowie-server
       - [AI assistants (MCP)](https://flowie.org/guide/mcp/) — connect Claude Code, Claude Desktop, or Cursor with one-step undo, outline image reading, and custom instructions in Settings → Agent
+        - Ask your assistant to use read to find bullets and include their links. Group edits in one write so you can undo them together.

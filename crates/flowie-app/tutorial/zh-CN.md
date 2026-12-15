@@ -87,3 +87,4 @@
       - [快捷键与语法速查表](https://flowie.org/zh-cn/guide/cheatsheet/) —— 全平台快捷键、/ 斜杠命令与搜索过滤算子
       - [多端同步与 Docker 自建](https://flowie.org/zh-cn/guide/sync/) —— iCloud 同步与自建 Docker flowie-server
       - [连接 AI 助手 (MCP)](https://flowie.org/zh-cn/guide/mcp/) —— 接入 Claude Code、Claude Desktop 或 Cursor，支持单步撤销、读取大纲图片，以及在「设置 → Agent」中填写自定义指令
+        - 让助手用 read 查找条目并附上直达链接。把多处修改合并到一次 write 中，就能一步撤销。

@@ -677,6 +677,151 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mcp_compact_read_projects_stable_links_and_pages_without_changing_the_outline(cx: &mut TestAppContext) {
+        use crate::config::AgentMode;
+        use flowie_core::{tree::virtual_id, Node};
+        use serde_json::{json, Value};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let mut reg = CommandRegistry::new();
+            register_builtins(&mut reg);
+            install_commands(reg, cx);
+        });
+        let mut tree = Tree::new();
+        let source = NodeId(0x3f9a1c2d_3e4f4567_89abcdef_01234567);
+        let mirror = NodeId(0x3f9aff2d_3e4f4567_89abcdef_01234567);
+        let mut bullet = Node::new(source, ROOT, tree.rank_at(ROOT, 0));
+        bullet.text = "Review outline".into();
+        bullet.note = "Private note".into();
+        tree.put(bullet);
+        let mut copy = Node::new(mirror, ROOT, tree.rank_at(ROOT, 1));
+        copy.mirror = source;
+        copy.collapsed = true;
+        tree.put(copy);
+        let child = NodeId(0x4abcde00_00004000_80000000_00000001);
+        let mut section = Node::new(child, source, tree.rank_at(source, 0));
+        section.text = "Section".into();
+        tree.put(section);
+        let leaf = NodeId(0x5abcde00_00004000_80000000_00000002);
+        tree.put(Node::new(leaf, child, tree.rank_at(child, 0)));
+        let projected = virtual_id(mirror, child);
+        tree.add_virtuals([(projected, child)]);
+        let deleted = NodeId(2);
+        let hidden = NodeId(3);
+        tree.put(Node::new(deleted, ROOT, tree.rank_at(ROOT, 2)));
+        tree.put(Node::new(hidden, deleted, tree.rank_at(deleted, 0)));
+        tree.trash(deleted);
+        tree.star_at(mirror, 0);
+        tree.take_journal();
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.agent = AgentMode::ReadOnly;
+        cfg.seen_version = Some(flowie_ui::build_info::running_version().into());
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let (shell, vcx) = cx.add_window_view(|window, cx| {
+            let mut s =
+                AppShell::new(Workspace::new(tree), None, Vec::new(), dir.path().join("settings.json"), cfg, None, Some(tx), rx, false, cx);
+            s.attach_window(window, cx);
+            s
+        });
+        vcx.run_until_parked();
+        shell.update(vcx, |s, cx| {
+            let revision = s.session.read(cx).ws.tree.revision();
+            let zoom = s.page_host.read(cx).current_zoom(cx);
+            let read = |s: &mut AppShell, p, cx: &mut Context<AppShell>| s.handle_agent("read", &p, None, cx);
+            let outline = read(s, json!({"ids":[source, mirror], "format":"outline"}), cx).unwrap();
+            assert!(outline.contains("[id:3f9a1c]") && outline.contains("Private note") && outline.contains("\n---\n\n"));
+            let page = |s: &mut AppShell, p, cx: &mut Context<AppShell>| -> Value {
+                let out = read(s, p, cx).unwrap();
+                assert!(out.len() <= 64 * 1024);
+                serde_json::from_str(&out).unwrap()
+            };
+            let default_page = page(s, json!({}), cx);
+            assert_eq!(default_page["rows"][0], json!({"id":"3f9a1","text":"Review outline"}));
+            s.session.update(cx, |sess, _| sess.saved_searches = vec!["is:todo".into()]);
+            let stars = page(s, json!({"starred":true, "fields":[]}), cx);
+            assert_eq!(stars["rows"], json!([{"id":"3f9af"}]));
+            assert_eq!(stars["saved_searches"], json!(["is:todo"]));
+            let home = page(s, json!({"fields": []}), cx);
+            let version = home["revision"].as_str().unwrap();
+            assert_eq!(home["rows"], json!([{"id":"3f9a1"}, {"id":"3f9af"}]));
+            assert_eq!(page(s, json!({"query":"Review"}), cx)["rows"], json!([{"id":"3f9a1","text":"Review outline"}]));
+            let urls = page(s, json!({"ids":["id:3F9A1C", "3f9af", source], "fields":["url"]}), cx);
+            assert_eq!(
+                urls["rows"],
+                json!([
+                    {"id":"3f9a1","url":format!("flowie://node/{source}")},
+                    {"id":"3f9af","url":format!("flowie://node/{mirror}")}
+                ])
+            );
+            let all = page(s, json!({"query":"Review", "fields":["url"], "expand":"all"}), cx);
+            assert_eq!(all["rows"][0]["url"], format!("flowie://node/{source}?expand=all"));
+            let fields = ["note", "kind", "children", "parent", "path", "completed", "collapsed", "url"];
+            let info = page(s, json!({"id":"3f9af", "fields":fields, "expand":"none"}), cx);
+            assert_eq!(
+                info["rows"],
+                json!([{
+                    "id":"3f9af", "url":format!("flowie://node/{mirror}?expand=none"), "note":"Private note",
+                    "kind":"bullet", "children":1, "parent":"home", "path":"Home", "completed":false, "collapsed":true
+                }])
+            );
+            // The later root needs more depth than the first encounter of its child.
+            let mut req = json!({"ids":[source, child], "fields":[], "depth":1, "limit":2});
+            let first = page(s, req.clone(), cx);
+            assert_eq!(first["rows"], json!([{"id":"3f9a1"}, {"id":"4abc"}]));
+            assert_eq!(first["next_offset"], 2);
+            req["offset"] = first["next_offset"].clone();
+            assert!(read(s, req.clone(), cx).is_err());
+            req["if_revision"] = json!(version);
+            let last = page(s, req.clone(), cx);
+            assert_eq!(last["rows"], json!([{"id":"5abc"}]));
+            assert!(last.get("next_offset").is_none());
+            let ambiguous = read(s, json!({"id":"3f9a","fields":[]}), cx).unwrap_err();
+            assert!(ambiguous.contains("ambiguous"), "{ambiguous}");
+            for id in [json!(projected), json!(deleted), json!(hidden), json!(NodeId(4)), json!(1), json!("2099-12-15"), json!("3f9a-1c")] {
+                assert!(read(s, json!({"id":id,"fields":["url"]}), cx).is_err(), "{id}");
+            }
+            for bad in [
+                json!({"fields":["note","note"]}),
+                json!({"fields":["bad"]}),
+                json!({"fields":null}),
+                json!({"starred":false}),
+                json!({"starred":true, "id":"current"}),
+                json!({"query":""}),
+                json!({"fields":[], "ids":[]}),
+                json!({"fields":[], "depth":21}),
+                json!({"fields":[], "limit":501}),
+                json!({"fields":[], "id":source, "query":"Review"}),
+                json!({"fields":[], "expand":"all"}),
+                json!({"fields":["url"], "expand":"full"}),
+                json!({"fields":["url"], "expand":null}),
+                json!({"fields":[], "format":"outline"}),
+            ] {
+                assert!(read(s, bad.clone(), cx).is_err(), "{bad}");
+            }
+            assert_eq!(s.session.read(cx).ws.tree.revision(), revision);
+            assert_eq!(s.page_host.read(cx).current_zoom(cx), zoom);
+            s.session.update(cx, |sess, _| sess.ws.tree.set_text(child, "Edited"));
+            let stale = read(s, req, cx).unwrap_err();
+            assert!(stale.contains("revision"), "{stale}");
+            // JSON escaping can push two otherwise short notes over the wire budget.
+            s.session.update(cx, |sess, _| sess.ws.tree.set_note(source, &"\"".repeat(18_000)));
+            let bounded = page(s, json!({"fields":["note"]}), cx);
+            assert_eq!(bounded["next_offset"], 1);
+            assert_eq!(bounded["rows"][0]["note"].as_str().unwrap().len(), 18_000);
+            s.session.update(cx, |sess, _| sess.ws.tree.set_note(source, &"\"".repeat(33_000)));
+            let large = read(s, json!({"id":source, "fields":["note"]}), cx).unwrap_err();
+            assert!(large.contains("3f9a1") && large.contains("outline"), "{large}");
+            assert_eq!(page(s, json!({"id":source, "fields":[]}), cx)["rows"], json!([{"id":"3f9a1"}]));
+            s.config.update(cx, |store, cx| store.update_mut(cx, |c| c.agent = AgentMode::Off));
+            let error = read(s, json!({"fields":["url"]}), cx).unwrap_err();
+            assert!(error.contains("turned off"), "{error}");
+        });
+    }
+
+    #[gpui::test]
     fn mcp_outline_md_creates_mirrors_anchors_and_applies_a_patch(cx: &mut TestAppContext) {
         use flowie_core::{BlockKind, ROOT};
 
@@ -935,10 +1080,11 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        // `read` annotates image bullets with dimensions in read format and `image:<name>` in outline format.
+        // A compact read discovers images without downloading them. Outline MD retains the stored names.
         shell.update(vcx, |s, cx| {
-            let out = s.handle_agent("read", &serde_json::json!({ "depth": 2 }), None, cx).unwrap();
-            assert!(out.contains("image 2×2"), "{out}");
+            let out = s.handle_agent("read", &serde_json::json!({ "fields": ["kind"] }), None, cx).unwrap();
+            let page: serde_json::Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(page["rows"].as_array().unwrap().iter().filter(|row| row["kind"] == "image").count(), 4);
             let outline = s.handle_agent("read", &serde_json::json!({ "depth": 2, "format": "outline" }), None, cx).unwrap();
             assert!(outline.contains("image:"), "{outline}");
         });

@@ -320,14 +320,15 @@ impl McpHttpClient {
             .map_err(|e| format!("could not spawn SSE client thread: {e}"))?;
 
         self.legacy = Some(LegacyState { post_url, pending, stop, reader_thread: Some(handle) });
-        let init = self.call_legacy(
+        let init = self.legacy_request(
             "initialize",
-            json!({
+            &json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "flowie", "version": env!("CARGO_PKG_VERSION")}
             }),
         )?;
+        let init = extract_jsonrpc_result(init)?;
         if let Some(pv) = init.get("protocolVersion").and_then(Value::as_str) {
             self.protocol_version = pv.to_string();
         }
@@ -366,14 +367,20 @@ impl McpHttpClient {
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.transport {
             ClientTransport::StreamableHttp => self.call_streamable_with_reconnect(method, params),
-            ClientTransport::LegacySse => match self.call_legacy(method, params.clone()) {
-                Ok(v) => Ok(v),
-                Err(_) => {
-                    // Re-establish legacy SSE stream once and retry.
-                    self.initialize_legacy_sse()?;
-                    self.call_legacy(method, params)
-                }
-            },
+            ClientTransport::LegacySse => {
+                // An arbitrary remote tool can have side effects, regardless of its name. Reconnect only
+                // for safe protocol operations, and never retry a received JSON-RPC error.
+                let rpc = match self.legacy_request(method, &params) {
+                    Ok(rpc) => rpc,
+                    Err(_) if method == "initialize" => return self.initialize_legacy_sse(),
+                    Err(_) if matches!(method, "ping" | "tools/list") => {
+                        self.initialize_legacy_sse()?;
+                        self.legacy_request(method, &params)?
+                    }
+                    Err(e) => return Err(format!("{e}; outcome unknown, check before retrying")),
+                };
+                extract_jsonrpc_result(rpc)
+            }
         }
     }
 
@@ -386,7 +393,8 @@ impl McpHttpClient {
                 .set("Content-Type", "application/json")
                 .set("Accept", "application/json, text/event-stream")
                 .set(HEADER_PROTOCOL_VERSION, &self.protocol_version);
-            if let Some(sid) = &self.session_id {
+            let session = self.session_id.as_deref().filter(|id| !id.is_empty());
+            if let Some(sid) = session {
                 req = req.set(HEADER_SESSION_ID, sid);
             }
             match req.send_string(&body.to_string()) {
@@ -397,8 +405,8 @@ impl McpHttpClient {
                     let rpc = self.decode_streamable_response(resp)?;
                     return extract_jsonrpc_result(rpc);
                 }
-                Err(ureq::Error::Status(404, _)) if attempt == 0 => {
-                    // Per MCP Streamable HTTP spec, 404 means the session expired: re-initialize and retry once.
+                Err(ureq::Error::Status(404, _)) if attempt == 0 && session.is_some() => {
+                    // A 404 signals session expiry only for a request that actually sent a session id.
                     self.session_id = None;
                     self.initialize_streamable()?;
                     continue;
@@ -409,7 +417,7 @@ impl McpHttpClient {
         Err("MCP HTTP request failed after reconnect".into())
     }
 
-    fn call_legacy(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    fn legacy_request(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let Some(legacy) = &self.legacy else {
             return Err("legacy SSE client is not connected".into());
         };
@@ -427,13 +435,12 @@ impl McpHttpClient {
             }
             return Err(describe_ureq_err(e));
         }
-        let val = rx.recv_timeout(Duration::from_secs(15)).map_err(|_| {
+        rx.recv_timeout(Duration::from_secs(15)).map_err(|_| {
             if let Ok(mut map) = legacy.pending.lock() {
                 map.remove(&id);
             }
             "timed out waiting for legacy SSE response".to_string()
-        })?;
-        extract_jsonrpc_result(val)
+        })
     }
 
     pub fn ping(&mut self) -> Result<Value, String> {
@@ -543,11 +550,35 @@ mod tests {
         std::fs::write(dir.join("settings.json"), r#"{"agent":"read-only"}"#).unwrap();
         let dispatch: ToolDispatch = Arc::new(|name, args| match name.as_str() {
             "current" => Ok(Reply::Plain("Page: Home".into())),
-            "echo" => Ok(Reply::Plain(args.to_string())),
+            "read" => Ok(Reply::Plain(args.to_string())),
+            "write" => Err("read-only".into()),
             other => Err(format!("unknown tool {other}")),
         });
         let srv = McpHttpServer::start(dir.join("flowie.sqlite"), cfg, dispatch, limits, Some(0)).unwrap();
         (srv, dir)
+    }
+
+    fn check_tool_contract(client: &mut McpHttpClient, init: &Value) {
+        assert!(init["instructions"].as_str().unwrap().contains("row.url"));
+        let tools = client.list_tools().unwrap();
+        let names = tools["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(names, ["current", "read", "write", "open", "read_image", "attach_image"]);
+        let args = json!({"ids": ["3f9a1", "2b567"], "fields": ["text", "url"], "expand": "none"});
+        let res = client.call_tool("read", args.clone()).unwrap();
+        assert_eq!(res["content"][0]["text"], args.to_string());
+        assert_eq!(res["isError"], false);
+        let next = client.next_id.load(Ordering::Relaxed);
+        for name in ["search", "batch", "app.activate"] {
+            assert_eq!(client.call_tool(name, json!({})).unwrap_err(), "unknown tool");
+        }
+        assert_eq!(client.call_tool("read", json!([])).unwrap_err(), "expected arguments object");
+        assert_eq!(client.next_id.load(Ordering::Relaxed), next + 4, "never replay a JSON-RPC error");
+        let write = json!({"ops": [{"op": "complete", "id": "3f9a1"}]});
+        let refused = client.call_tool("write", write).unwrap();
+        assert_eq!(refused["isError"], true);
+        assert_eq!(refused["content"][0]["text"], "read-only");
+        let res = client.call_tool("current", json!({})).unwrap();
+        assert_eq!(res["content"][0]["text"], "Page: Home");
     }
 
     #[test]
@@ -573,10 +604,7 @@ mod tests {
         assert!(!format!("{client:?}").contains(&token), "client Debug must redact token");
 
         assert_eq!(client.ping().unwrap(), json!({}));
-        let tools = client.list_tools().unwrap();
-        assert!(tools["tools"].as_array().unwrap().iter().any(|t| t["name"] == "read_image"));
-        let res = client.call_tool("current", json!({})).unwrap();
-        assert_eq!(res["content"][0]["text"], "Page: Home");
+        check_tool_contract(&mut client, &init);
 
         // Last-Event-ID replay over GET /mcp: push two server notifications and resume after the first.
         let id1 = srv
@@ -598,6 +626,17 @@ mod tests {
         assert_ne!(second_sid, first_sid);
         assert_eq!(srv.session_count(), 1);
 
+        // A 404 on a stateless request does not mean the session expired. Never replay it.
+        let endpoint = client.endpoint_url.clone();
+        client.endpoint_url.push_str("/missing");
+        let sid = client.session_id.take();
+        let next = client.next_id.load(Ordering::Relaxed);
+        let error = client.call_tool("write", json!({"ops": []})).unwrap_err();
+        assert!(error.contains("404"));
+        assert_eq!(client.next_id.load(Ordering::Relaxed), next + 1);
+        client.endpoint_url = endpoint;
+        client.session_id = sid;
+
         // Closing the client sends DELETE /mcp and removes the session cleanly.
         client.close();
         assert_eq!(srv.session_count(), 0);
@@ -616,8 +655,15 @@ mod tests {
         let (mut client, init) = McpHttpClient::connect_allowed(&allowlist, &srv.sse_url(), ClientTransport::LegacySse).unwrap();
         assert_eq!(init["protocolVersion"], "2024-11-05");
         assert_eq!(init["serverInfo"]["name"], "flowie");
-        let res = client.call_tool("current", json!({})).unwrap();
-        assert_eq!(res["content"][0]["text"], "Page: Home");
+        check_tool_contract(&mut client, &init);
+
+        // Simulate a stale POST endpoint. Even a remote tool named "read" is not known to be pure.
+        client.legacy.as_mut().unwrap().post_url.push_str("-expired");
+        let next = client.next_id.load(Ordering::Relaxed);
+        let error = client.call_tool("read", json!({})).unwrap_err();
+        assert!(error.contains("check before retrying"));
+        assert_eq!(client.next_id.load(Ordering::Relaxed), next + 1);
+        assert_eq!(client.ping().unwrap(), json!({}));
 
         client.close();
         srv.shutdown();

@@ -51,6 +51,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Heading fonts**: Page titles and H1–H3 headings default to a serif face on desktop. The web app uses the bundled IBM Plex Sans in bold instead of requesting an unavailable font. Your custom heading font still takes precedence.
   - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
 - **Agent**
+  - **Breaking change: six MCP tools**: Refresh the tool list and update saved prompts. Search and favorites now use `read`, which returns compact JSON and can include links to open a node in Flowie. Send edits together with `write` for one-step undo. The old tool names are no longer available.
   - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
 - **UI**
   - **Sunrise and moonrise**: When you switch between light and dark modes, the sun and moon take turns rising over the sidebar hills as birds and ripples drift gently.

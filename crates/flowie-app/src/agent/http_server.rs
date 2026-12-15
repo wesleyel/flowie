@@ -34,7 +34,7 @@ use tokio::sync::{broadcast, watch, Semaphore};
 
 use crate::config::{AgentMode, McpHttpConfig};
 
-use super::mcp::{initialize_result, list_tools, LATEST_PROTOCOL, SUPPORTED_PROTOCOLS};
+use super::mcp::{call_tool, initialize_result, is_public_tool, list_tools, LATEST_PROTOCOL, SUPPORTED_PROTOCOLS};
 use super::{Job, Reply, Request};
 
 /// Maximum HTTP request body size (10 MiB — covers base64 image calls while preventing OOM).
@@ -205,8 +205,8 @@ pub type ToolDispatch = Arc<dyn Fn(String, Value) -> Result<Reply, String> + Sen
 /// Create a [`ToolDispatch`] backed by Flowie's live UI-thread agent job queue.
 pub fn dispatch_via_agent_queue(tx: futures::channel::mpsc::UnboundedSender<Job>) -> ToolDispatch {
     Arc::new(move |method: String, params: Value| {
-        if method.starts_with("app.") {
-            return Err(format!("unknown tool {method}"));
+        if !is_public_tool(&method) {
+            return Err("unknown tool".into());
         }
         let req = Request { id: json!(0), method, params, file: None, prepared_reply: None };
         let (rtx, rrx) = std::sync::mpsc::channel();
@@ -406,14 +406,11 @@ fn execute_jsonrpc(state: &ServerState, msg: &Value) -> Option<(Value, Option<St
         "ping" => Some((json!({"jsonrpc": "2.0", "id": id, "result": {}}), None)),
         "tools/list" => Some((json!({"jsonrpc": "2.0", "id": id, "result": {"tools": list_tools()}}), None)),
         "tools/call" => {
-            let name = params.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let res = match (state.dispatch)(name, args) {
-                Ok(Reply::Plain(text)) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
-                Ok(Reply::Content(blocks)) => json!({"content": blocks, "isError": false}),
-                Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
+            let response = match call_tool(params, |name, args| (state.dispatch)(name.to_owned(), args)) {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                Err((code, message)) => json_rpc_error(id, code, message),
             };
-            Some((json!({"jsonrpc": "2.0", "id": id, "result": res}), None))
+            Some((response, None))
         }
         _ => Some((json_rpc_error(id, -32601, format!("method not found: {method}")), None)),
     }

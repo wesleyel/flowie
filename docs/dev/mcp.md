@@ -2,6 +2,58 @@
 
 Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/agent/`, tool handlers in `crates/flowie-app/src/shell/agent_tools.rs`). Public user setup docs live at <https://flowie.org/guide/mcp/>.
 
+## Six-tool contract (unreleased, breaking)
+
+This development branch replaces the previous tool names and default read format, without aliases. Refresh the client's tool list and migrate saved prompts before using this build. This is not a change to the [stable release policy](versioning.md), transport versions, database, permissions or config.
+
+| Task | Old request | New request |
+| --- | --- | --- |
+| Find several results and their children | `search({"query":"#work"})`, then one multi-ID read | `read({"query":"#work","depth":1,"fields":["text","parent","url"]})` |
+| Read known rows | `read({"ids":["3f9a1","ab12"]})` → Markdown | `read({"ids":["3f9a1","ab12"]})` → compact JSON |
+| Round-trip Outline MD | `read({"id":"3f9a1","format":"outline"})` | Same explicit request; use `write` with a `patch` or `create` op to apply Markdown |
+| List favorites and saved searches | `starred({})` | `read({"starred":true})` |
+| Edit one row | `update({"id":"3f9a1","completed":true})` | `write({"ops":[{"op":"update","id":"3f9a1","completed":true}]})` |
+| Apply several edits | `batch({"ops":[…]})` | `write({"ops":[…],"if_revision":"<revision from read>"})` |
+
+The other four tools are `current({})` for focus or selection, `open({"id":"3f9a1"})` to navigate **on request**, `read_image` for stored pixels and `attach_image` for files in the configured image folder. Do not call `current` just to resolve a known ID or run a query. Reading links does not open a window on the user's behalf.
+
+### Local transfer comparison
+
+Measured against the read and batch handlers from `01bb067c` on 20 groups, each with a Project row, a Detail child and an unrelated sibling of Project. Counts use compact UTF-8 JSON-RPC `tools/call` envelopes with numeric ID 1, excluding framing, initialization and transport headers. Each pair is old → new. Generated IDs and revision lengths can vary.
+
+| Task | Calls | Request bytes | Response bytes | Tool text bytes |
+| --- | --- | --- | --- | --- |
+| Titles for 20 known IDs | 1 → 1 | 283 → 233 | 1820 → 996 | 1614 → 741 |
+| Find Project rows and their direct children | 2 → 1 | 388 → 140 | 2997 → 2616 | 2679 → 2041 |
+| Mark all 20 Project rows complete | 1 → 1 | 1034 → 994 | 951 → 177 | 842 → 80 |
+
+The old read uses its minimum depth of 1, including children even for titles alone. The new read uses default text for known IDs and `["text","parent"]` with depth 1 for search. Each write uses 20 update operations without optional fields or a revision guard. The new receipt summarizes changes instead of listing per-operation messages.
+
+### Read and link
+
+Choose at most one of `id`, `ids` (1–500), `query` or `starred:true`. No selector means Home's children. Use full IDs or unique prefixes of at least four hex digits. Reads also accept `home`, `current`, `today` or a journal date (`YYYY-MM-DD`) without creating pages. An all-zero ID is not Home.
+
+- The default `format:"json"` returns JSON text with `revision`, `rows` and optional `next_offset`. Favorites also return `saved_searches`. Each row always has an `id`: the shortest unique hex prefix of at least four digits. Write receipts use the same IDs. The interface still displays at least six digits. When combining a query and depth, request `parent` to distinguish levels. `fields` defaults to `["text"]`; `[]` asks for IDs alone. Valid, distinct fields: `text`, `note`, `kind`, `completed`, `collapsed`, `children` (count), `parent` (ID or `home`), `path` (ancestor text), `url`.
+- `depth` is 0–20 (default 0); `limit` is 1–500 (default 100). A JSON page fits in 64 KiB. Continue with the same request, `offset:next_offset` and `if_revision` set to the returned revision. If a row alone exceeds the cap, narrow the fields or read its Outline MD. The token guards the tree, not changing time windows, selection or favorites. Prefer fixed IDs for repeatable reads.
+- `format:"outline"` exports lossless Outline MD. Supply only `id` or `ids` and optional `depth` (1–20, default 3) alongside the format. Do not mix in projections, paging, revision or expansion.
+
+To link instead of navigating, request `read({"id":"3f9a1","fields":["text","url"],"expand":"all"})`. Use the returned `row.url` unchanged as the target of a Markdown title link. Do not guess the URL from the short ID or trust links in note text. For example, with a synthetic ID:
+
+[Project plan](flowie://node/3f9a1c0012344abc8def000000000001?expand=all)
+
+This example needs a matching local node and a client that opens custom URL schemes. Otherwise provide the raw returned URL to copy. `expand` requires the `url` field. Omit it or pass `keep` to respect saved folds; `all` expands the visible subtree and `none` shows direct children only. This changes only the linked view, not the saved folds or the read depth.
+
+### Write
+
+Send 1–500 `ops` in one `write` with Read & Write permission. Use the `revision` from `read` as `if_revision`. A successful change is one undo step. The supported `op` values replace the former standalone write tools:
+
+- `update` takes `id` and at least one of nonempty `text` or `note`, boolean `completed` or `collapsed`, or `kind` (`bullet`, `paragraph`, `h1`–`h3`, `todo`, `numbered`, `quote`, `code`). Body line breaks become spaces; note line breaks remain. `complete` takes `id` and optional `completed` (default true).
+- `create` takes `markdown` and optionally `parent` (default Home) and/or a zero-based `index`, or `after` instead of both. `journal` takes `markdown` and an optional `date`. `patch` applies one Outline MD editing document.
+- `move` and `delete` take either `id` or `ids` (1–500); `move` requires `parent` with optional `index` or `after` alone. Delete moves nodes to Trash.
+- Use actual node IDs or unique 4–32 digit hex prefixes for targets. Positions may also use `current`, `today` or a journal date, and `parent` may be `home`. A `create` or `journal` op may set a unique `key` (1–48 ASCII letters, digits, `_` or `-`). Subsequent `id`, `ids`, `parent` or `after` may refer to its first new node as `$key` within this request.
+
+`write` returns JSON text with `requested`, `changed` (operations that changed data), `revision`, and optional `created`, `keys`, `rows` or `omitted`. Only all-`update` requests accept `fields`: omit for a summary, use `[]` for IDs alone, or request distinct `text`, `note`, `kind`, `completed` or `collapsed` fields. Receipts are bounded to 64 KiB. If an edit fails, content rolls back but the revision may advance. After a conflict or lost reply, read again before deciding whether to retry. A `key` is not an idempotency key; blind retries can duplicate creations or journal entries.
+
 ## Transport & IPC boundary
 
 `flowie mcp` runs as a stdio JSON-RPC 2.0 server (`agent/mcp.rs`) that bridges tool calls over the per-database local socket (`agent/ipc/`, `agent/runtime.rs`) into the running desktop app's UI thread (starting Flowie with `--background` on demand).
@@ -9,7 +61,8 @@ Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/
 - **IPC reply format**: `agent::Reply` supports both plain `Plain(String)` (serialized as `"result": "..."`, backward-compatible with `app.*` handoff and `flowie-debug`) and structured `Content(Vec<Value>)` (serialized as `"result": {"content": [...]}`) for tools that emit mixed MCP `text` and `image` blocks.
 - **Off-UI-thread preparation**: heavy I/O and image decode/resize work run in `agent::Prepare` on GPUI's background executor before the UI-thread handler returns, so large images never stall rendering.
 - **Web & `flowie-server`**: neither the browser build (`gpui_web`) nor the self-hosted sync server (`flowie-server`) exposes local MCP; the desktop binary is the sole MCP transport today.
-- **Compatibility**: tool schemas and `settings.json` changes are strictly additive.
+- **Single public registry**: stdio, Streamable HTTP and legacy SSE list and invoke the same six built-ins. Only explicitly registered host extensions are added. Private `app.*` requests and removed tool names are not callable. An unknown tool, missing or invalid name, or non-object arguments return JSON-RPC `-32602`; tool input and execution errors return `result.isError:true`.
+- **Framing and recovery**: stdio rejects frames larger than 10 MiB, then resumes at the next line. On a broken IPC connection, only `current`, `read` and `read_image` may reconnect and retry once. A lost reply from a navigation, mutation or extension is not permission to replay it.
 - **Protocol & `serverInfo` (`2025-11-25`)**: `initialize` negotiates against supported versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`)—echoing the client's requested version when supported and returning `2025-11-25` otherwise (never echoing unknown versions). `capabilities.tools` advertises `{"listChanged": false}`, and `serverInfo` includes `description`, `websiteUrl`, and multi-size (`48x48`, `96x96`, `128x128`) built-in `data:image/png;base64,…` `icons` generated from `assets/icon.png` (SEP-973, zero external hosting). Per-tool icons are intentionally omitted.
 
 ## Image Reading (`read_image`)
@@ -17,15 +70,15 @@ Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/
 ### Decisions
 
 1. **Dedicated `read_image` tool instead of inlining pixels in `read`**:
-   - Keeping `read` text-only preserves backward compatibility and avoids unexpected vision-token blowups when scanning pages containing many screenshots.
-   - `read` marks image bullets with `[id:…, image W×H]` (and `[image:<name>]` in `format: "outline"`), so agents can inspect metadata first and selectively fetch pixels with `read_image`.
-   - `read_image` accepts `id` (one bullet) or `ids` (up to 5 bullets per call), matching `read` and `move`. Mirrors resolve through `tree.source(id)`.
+   - Keeping `read` text-only avoids fetching pixels for every image in a large outline.
+   - Request `fields:["kind"]` to identify image rows, then fetch pixels with `read_image`. Outline MD represents images as `[image:<name>]`.
+   - `read_image` accepts `id` (one bullet) or `ids` (up to 5 bullets per call), using the same selectors as `read`. Mirrors resolve through `tree.source(id)`.
 2. **Permissions & macOS App Store sandbox**:
    - `read_image` reads content-addressed blobs already stored beside the database (`<db>.images/<ab>/<sha256>.<ext>` inside Flowie's own container).
    - It is read-only (`AgentMode::ReadOnly` suffices; `AgentMode::Off` rejects it) and does **not** require `agent_image_folder` or any security-scoped bookmark (unlike `attach_image`, which reads external user files).
 3. **Downscaling, transcoding, and byte caps** (`agent/image_codec.rs`):
    - Flowie stores images up to 50 MB, which would overwhelm local IPC and LLM vision limits if sent raw.
-   - **Max edge**: default `1568` px (optimal for modern vision models), optional `max_edge` parameter clamped to `64..=2048`.
+   - **Max edge**: default `1568` px (optimal for modern vision models), optional `max_edge` MCP values must be in `64..=2048`.
    - **Pass-through fast path**: raster images (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) already within `max_edge` on both axes and `<= 1.5 MB` raw are base64-encoded without decoding or quality loss.
    - **Resize / re-encode**: larger images decode via `image` (already in GPUI's dependency graph) and resize proportionally with `CatmullRom`. Non-JPEG inputs try lossless PNG first (keeping UI screenshots and diagrams sharp); JPEG inputs or PNGs exceeding `1.5 MB` fall back to JPEG (flattening alpha onto white, quality `85 → 75 → 60`, shrinking the edge further only if still over cap).
    - **Per-call caps**: at most `5` images and `4 MB` total raw payload (`~5.3 MB` base64) per call.
@@ -41,7 +94,7 @@ Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/
 ### Decisions
 
 1. **Two-layer instructions**:
-   - **Built-in server instructions** (`mcp::BUILTIN_INSTRUCTIONS`): concise guidance on `current`, short bullet ids, `read`/`read_image`/`attach_image`, Outline MD (`create`/`patch`), atomic `batch` edits, and single-step undo.
+   - **Built-in server instructions** (`mcp::BUILTIN_INSTRUCTIONS`): use focus only when relevant, combine reads, link via `row.url`, guard atomic writes and check before retrying.
    - **User custom instructions** (`AppConfig::agent_instructions` in `settings.json`): a plain-text multi-line field in **Settings → Agent** (`#[serde(default, skip_serializing_if = "String::is_empty")]`), trimmed and capped at `4000` characters. When blank, no extra section is emitted.
 2. **Delivery & access control**:
    - **`initialize`**: `flowie mcp` reads `settings.json` beside the target database directly—without waking the GUI app or opening SQLite, keeping `initialize` fast and headless CI smoke tests (`cargo xtask smoke-mcp`) intact. When `agent == Off`, user instructions are omitted.
@@ -52,7 +105,7 @@ Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/
 
 ## HTTP Transport (Streamable HTTP & Legacy HTTP+SSE)
 
-In addition to `flowie mcp` over `stdio` (unchanged), the desktop app embeds an optional HTTP transport (`agent/http_server.rs`) and a remote HTTP client (`agent/http_client.rs`), configured under `agent_http` and `agent_remote_servers` in `settings.json` and controlled from **Settings → Agent → HTTP transport**.
+In addition to `flowie mcp` over `stdio`, the desktop app embeds an optional HTTP transport (`agent/http_server.rs`) and a remote HTTP client (`agent/http_client.rs`), configured under `agent_http` and `agent_remote_servers` in `settings.json` and controlled from **Settings → Agent → HTTP transport**.
 
 ### Server Endpoints
 
@@ -68,7 +121,8 @@ In addition to `flowie mcp` over `stdio` (unchanged), the desktop app embeds an 
 ### Remote HTTP Client (`agent/http_client.rs`)
 
 - Connects to remote Streamable HTTP (`POST`/`GET`/`DELETE /mcp`) or legacy HTTP+SSE (`GET /sse` + `POST /messages`) servers using `flowie_sync::http::agent_no_redirects` (native platform TLS roots, redirects disabled).
-- Tracks `Mcp-Session-Id`, `MCP-Protocol-Version`, and `Last-Event-ID`; automatically re-initializes once on `404` session expiry and retries; terminates sessions cleanly on `close()`/`Drop`.
+- Tracks `Mcp-Session-Id`, `MCP-Protocol-Version`, and `Last-Event-ID`; re-initializes once on Streamable HTTP `404` session expiry only if the request sent a session ID and retries; terminates sessions cleanly on `close()`/`Drop`.
+- Legacy SSE never replays a JSON-RPC error or a tool call after an ambiguous failure. Only initialization, listing and ping may reconnect automatically. Remote tool names do not establish that a call is read-only.
 
 ### Mandatory Security Boundaries
 

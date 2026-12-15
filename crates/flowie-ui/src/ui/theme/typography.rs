@@ -173,8 +173,8 @@ mod tests {
     fn platform_heading_is_a_default_not_an_override() {
         let original = Fonts::system();
         assert_eq!(original.with_heading("  ").heading, crate::platform::HEADING_FONT);
-        let themed = original.with_heading("  Author Serif  ").with("New UI", "Body", "Code");
-        assert_eq!(themed.heading, "Author Serif");
+        let themed = original.with_heading("  Paper Serif  ").with("New UI", "Body", "Code");
+        assert_eq!(themed.heading, "Paper Serif");
         assert_eq!(themed.content, "Body");
     }
 

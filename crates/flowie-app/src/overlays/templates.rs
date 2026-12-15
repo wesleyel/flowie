@@ -85,10 +85,8 @@ impl TemplatesModal {
         let entity = cx.weak_entity();
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
-            TextField::new(cx)
+            TextField::palette_query(cx)
                 .with_placeholder_fn(|| t!("templates.placeholder").into())
-                .with_embedded(true)
-                .with_placeholder_when_focused(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
                 .on_key_intercept(move |ev, window, cx| {
                     let ks = &ev.keystroke;

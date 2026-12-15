@@ -2297,6 +2297,118 @@ fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut Test
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("see bold and docs end\nnote detail\n\tshown child\n".to_string()));
 }
 
+#[test]
+fn input_read_converts_a_caret_once_and_distinct_endpoints_independently() {
+    for (a, b, expected) in [(3, 3, 1), (1, 3, 2), (3, 1, 2)] {
+        let mut calls = 0;
+        let range = super::editor_view::map_input_range(&(a..b), |i| {
+            calls += 1;
+            2 * i
+        });
+        assert_eq!(range, 2 * a..2 * b);
+        assert_eq!(calls, expected);
+    }
+}
+
+#[gpui::test]
+fn input_read_ranges_match_scalar_utf16_for_every_endpoint(cx: &mut TestAppContext) {
+    use flowie_doc::utf16::{from_utf16, to_utf16};
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let raw = "a😀中$x$e\u{301}b";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), 0..0);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                // Include reversed, overlong and half-surrogate ranges. In "a😀",
+                // UTF-16 endpoints 2 and 3 both resolve to the end of the emoji.
+                let units = raw.encode_utf16().count();
+                let offsets = (0..=units + 2).chain([usize::MAX]);
+                for i in offsets.clone() {
+                    for j in offsets.clone() {
+                        let start = from_utf16(raw, i);
+                        let end = from_utf16(raw, j).max(start);
+                        let mut actual = None;
+                        let got = p.text_for_range(i..j, &mut actual, window, cx);
+                        assert_eq!(got.as_deref(), Some(&raw[start..end]), "{i}..{j}");
+                        assert_eq!(actual, Some(to_utf16(raw, start)..to_utf16(raw, end)), "{i}..{j}");
+                    }
+                }
+                // Byte offsets are clamped independently, even inside a multibyte character.
+                let offsets = (0..=raw.len() + 2).chain([usize::MAX]);
+                for i in offsets.clone() {
+                    for j in offsets.clone() {
+                        let edit = p.edit.as_mut().unwrap();
+                        edit.sel = i..j;
+                        edit.reversed = i > j;
+                        let got = p.selected_text_range(false, window, cx).unwrap();
+                        assert_eq!(got.range, to_utf16(raw, i)..to_utf16(raw, j), "{i}..{j}");
+                        assert_eq!(got.reversed, i > j);
+                    }
+                }
+                p.set_edit_only(None, cx);
+                assert!(p.selected_text_range(false, window, cx).is_none());
+                let mut actual = None;
+                assert!(p.text_for_range(0..1, &mut actual, window, cx).is_none());
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn input_read_view_reuses_long_text_notes_and_mirrored_preedit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let text = "长行正文。**标题** 与 $x^2$。".repeat(512);
+    let note = "镜像备注😀。".repeat(512);
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, &text);
+        s.ws.tree.set_note(h.a, &note);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    let mut reused = Vec::new();
+    let mut check_buffer = |p: &NodePage, cx: &gpui::App, source: &str| {
+        let view = p.input_text(cx);
+        assert_eq!(view, source);
+        reused.push(view.as_ptr() == source.as_ptr());
+    };
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let revision = h.session.read(cx).ws.tree.revision();
+                for (target, raw) in [(Target::Text(h.a), &text), (Target::Text(mirror), &text), (Target::Note(mirror), &note)] {
+                    p.set_edit_only(Some(Edit::new(target, raw.len())), cx);
+                    let source = h.session.read(cx).ws.tree.node(h.a);
+                    check_buffer(p, cx, if matches!(target, Target::Note(_)) { &source.note } else { &source.text });
+                    let base = raw.encode_utf16().count();
+                    assert_eq!(p.selected_text_range(false, window, cx).unwrap().range, base..base);
+                    p.replace_and_mark_text_in_range(None, "拼😀yin", Some(2..4), window, cx);
+                    let preedit = p.edit.as_ref().unwrap().preedit.as_ref().unwrap();
+                    check_buffer(p, cx, &preedit.text);
+                    assert_eq!(p.marked_text_range(window, cx), Some(base..base + 6));
+                    assert_eq!(p.selected_text_range(false, window, cx).unwrap().range, base + 3..base + 4);
+                    let mut actual = None;
+                    assert_eq!(p.text_for_range(base + 2..base + 4, &mut actual, window, cx).as_deref(), Some("y"));
+                    assert_eq!(actual, Some(base + 3..base + 4));
+                    p.cancel_composition(Some(window), cx);
+                    assert_eq!(p.edit_text(cx), *raw);
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), revision);
+                }
+            });
+        })
+        .unwrap();
+    assert_eq!(reused, [true; 6], "each read view should point at the active buffer");
+}
+
 #[gpui::test]
 fn math_stays_rendered_with_atomic_cursor_selection_utf16_and_two_stage_delete(cx: &mut TestAppContext) {
     use flowie_ui::text::editor::EditLayout;
@@ -8771,6 +8883,103 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
         let during_b = p.bounds_for_range(0..2, Bounds::default(), window, cx).unwrap();
         assert_eq!(during_b.origin.x, origin_b.origin.x, "empty row bounds_for_range must not jump past placeholder space");
     });
+}
+
+#[gpui::test]
+fn input_bounds_use_the_painted_map_until_the_next_frame(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler, Pixels};
+
+    fn caret(p: &mut NodePage, at: usize, window: &mut Window, cx: &mut Context<NodePage>) -> Bounds<Pixels> {
+        p.bounds_for_range(at..at, Bounds::default(), window, cx).unwrap()
+    }
+
+    let measure = std::env::var_os("FLOWIE_MEASURE_INPUT_BOUNDS").is_some();
+    let extra = " **标记**".repeat(if measure { 128 } else { 0 });
+    let mut tree = Tree::new();
+    let empty = tree.create_at(ROOT, 0, "");
+    let plain = tree.create_at(ROOT, 1, &format!("**ABCD**中文{extra}\nאבג 结尾"));
+    let math = tree.create_at(ROOT, 2, &format!("**ABCD**中文 $x^2$ {extra}\nאבג 结尾"));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(empty), 0, window, cx);
+        assert!(p.bounds_for_range(0..0, Bounds::default(), window, cx).is_none());
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let origin = caret(p, 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        assert_eq!(p.edit.as_ref().unwrap().layout_raw_len, 0);
+        assert_eq!(caret(p, 2, window, cx), origin, "do not advance past the placeholder space");
+        p.cancel_composition(Some(window), cx);
+    });
+
+    for (row, segmented) in [(plain, false), (math, true)] {
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(matches!(e.layout, Some(EditLayout::Segmented(_))), segmented);
+            assert_eq!(e.layout_map.as_ref().unwrap().to_display(4), 2);
+            let old = caret(p, 4, window, cx);
+            assert!(old.left() > caret(p, 2, window, cx).left());
+            let tail = caret(p, usize::MAX, window, cx);
+            assert!(tail.top() > old.top());
+            let across = p.bounds_for_range(4..usize::MAX, Bounds::default(), window, cx).unwrap();
+            assert_eq!(across, old, "a multiline candidate rect stays at the first character");
+            let han = p.bounds_for_range(9..10, Bounds::default(), window, cx).unwrap();
+            assert_eq!(p.character_index_for_point(point(han.left() + px(0.5), han.center().y), window, cx), Some(9));
+
+            let rtl = p.edit_text(cx).split_once('\n').unwrap().0.encode_utf16().count() + 1;
+            let start = caret(p, rtl, window, cx);
+            let end = caret(p, rtl + 3, window, cx);
+            let rect = p.bounds_for_range(rtl..rtl + 3, Bounds::default(), window, cx).unwrap();
+            assert_eq!(rect.origin, start.origin);
+            assert_eq!(rect.right(), end.left().max(start.left() + px(1.)));
+
+            if measure {
+                use std::hint::black_box;
+                let mut samples = [std::time::Duration::ZERO; 5];
+                for sample in &mut samples {
+                    let start = flowie_ui::platform::Instant::now();
+                    for _ in 0..32 {
+                        black_box(caret(p, 0, window, cx));
+                    }
+                    *sample = start.elapsed();
+                }
+                samples.sort_unstable();
+                eprintln!("input bounds segmented={segmented}, median of five batches of 32: {:?}", samples[2]);
+            }
+
+            // A layout without a stored map still recovers it from the unchanged buffer.
+            let e = p.edit.as_mut().unwrap();
+            let painted = e.layout_map.take().unwrap();
+            e.cached_map = None;
+            assert_eq!(caret(p, 4, window, cx), old);
+            assert!(p.edit.as_ref().unwrap().cached_map.is_some());
+            p.edit.as_mut().unwrap().layout_map = Some(painted);
+
+            // Without another frame, UTF-16 2 now means byte 4 in the live buffer.
+            // The painted layout still hides **, so it must use display byte 2, not 4.
+            p.replace_and_mark_text_in_range(None, "😀", Some(2..2), window, cx);
+            assert_eq!(p.edit_map(cx).to_display(4), 4);
+            assert_eq!(caret(p, 1, window, cx), old);
+            assert_eq!(caret(p, 2, window, cx), old);
+            assert_eq!(caret(p, usize::MAX, window, cx), tail);
+            assert!(p.edit.as_ref().unwrap().cached_map.is_none());
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.layout_raw_len, p.edit_text(cx).len());
+            assert_eq!(e.layout_map.as_ref().unwrap().to_display(4), 4);
+            assert_eq!(caret(p, 1, window, cx), caret(p, 2, window, cx));
+            p.cancel_composition(Some(window), cx);
+        });
+    }
 }
 
 #[gpui::test]

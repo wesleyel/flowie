@@ -16,7 +16,9 @@ use gpui::{
 };
 
 use super::PAD_X;
-use crate::components::page_chrome::{chrome_drag_handlers, chrome_height, in_content_column, render_auxiliary_title};
+use crate::components::page_chrome::{
+    chrome_drag_handlers, chrome_height, in_content_column, render_auxiliary_title, CONTENT_BAR_GAP, CRUMB_TEXT_PAD,
+};
 use crate::components::{IconButton, PaperRow};
 use crate::ui::icons::{icon, Icon, SM};
 use crate::ui::styled::{v_flex, StyledExt, Surface};
@@ -72,10 +74,10 @@ impl HeaderTrack {
         let cells = actions + usize::from(reading) + usize::from(digits > 0);
         let compact = column < 480. * scale;
         let ideal = if compact { row.min(32.) } else { row };
-        let crowded = column - PAD_X * 2. - (cells + 1) as f32 * (ideal + 4.) < 100.;
+        let crowded = column - PAD_X * 2. - (cells + 1) as f32 * (ideal + CONTENT_BAR_GAP) < 100.;
         let inset = (if crowded { 12. } else { PAD_X }).min(column.max(0.) * 0.25);
         let inner = (column - 2. * inset).max(0.);
-        let gap = if crowded { 2. } else { 4. };
+        let gap = if crowded { 2. } else { CONTENT_BAR_GAP };
         let tool = if crowded { ideal.min(28.) } else { ideal };
         let slot = tool + gap;
         let mut free = (inner - cells as f32 * slot).max(0.);
@@ -127,8 +129,8 @@ impl HeaderTrack {
         let compact = column < 480. * scale;
         let ideal = if compact { row.min(32.) } else { row };
         let inner = (column - left_pad - right_pad).max(0.);
-        let crowded = inner - leading_nav_width - cells as f32 * (ideal + 4.) < 100.;
-        let gap = if crowded { 2. } else { 4. };
+        let crowded = inner - leading_nav_width - cells as f32 * (ideal + CONTENT_BAR_GAP) < 100.;
+        let gap = if crowded { 2. } else { CONTENT_BAR_GAP };
         let tool = if crowded { ideal.min(28.) } else { ideal };
         let slot = tool + gap;
         let leading = if leading_nav_width > 0. { leading_nav_width + gap } else { 0. };
@@ -544,7 +546,7 @@ impl BreadcrumbBar<'_> {
                     strikethrough: None,
                 };
                 let ink = window.text_system().shape_line(label.clone(), self.text_size, &[run], None).width;
-                (f32::from(ink).ceil() + 8.).max(hit)
+                (f32::from(ink).ceil() + 2. * CRUMB_TEXT_PAD).max(hit)
             })
             .collect();
 
@@ -590,7 +592,7 @@ impl BreadcrumbBar<'_> {
                         crumb = crumb.flex().items_center().justify_center().child(Icon::new("house").size(SM));
                     } else {
                         crumb = crumb
-                            .px(px(4.))
+                            .px(px(CRUMB_TEXT_PAD))
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .when(self.primary && i + 1 == self.labels.len(), |d| {

@@ -22,6 +22,11 @@ pub const TRAFFIC_RESERVE_MAC: f32 = 76.0;
 pub const CHROME_PAD_NON_MAC: f32 = 12.0;
 pub const WINDOW_DRAG_THRESHOLD_PX: f32 = 4.0;
 
+pub(super) const CONTENT_BAR_GAP: f32 = 4.;
+pub(super) const CRUMB_TEXT_PAD: f32 = 4.;
+const AUX_HOME_PAD: f32 = 6.;
+const AUX_NAV_GAP: f32 = 6.;
+
 thread_local! {
     static CHROME_DRAG_ORIGIN: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
 }
@@ -355,6 +360,7 @@ pub fn render_auxiliary_header_with_nav(
     let on_intent: Rc<dyn Fn(&AuxiliaryHeaderIntent, &mut Window, &mut App)> = Rc::new(on_intent);
     let on_home = Rc::clone(&on_intent);
 
+    let shared_rail = nav.as_ref().is_none_or(|(props, _)| props.show_sidebar_toggle);
     let leading_nav = nav.and_then(|(mut nav_props, opacity)| {
         let opacity = opacity.clamp(0.0, 1.0);
         if opacity <= 0.001 {
@@ -370,6 +376,11 @@ pub fn render_auxiliary_header_with_nav(
         Some(if opacity < 1.0 { div().opacity(opacity).child(cluster).into_any_element() } else { cluster })
     });
 
+    // Keep the Home hit area and drag boundaries fixed. The standalone
+    // two-button header has no outline counterpart, so keep its original inset.
+    let gap = (AUX_NAV_GAP * k).round();
+    let (home_left, home_right) =
+        if shared_rail { auxiliary_home_padding(leading_nav.is_some().then_some(gap)) } else { (AUX_HOME_PAD, AUX_HOME_PAD) };
     let crumbs = h_flex()
         .flex_1()
         .min_w_0()
@@ -381,7 +392,8 @@ pub fn render_auxiliary_header_with_nav(
                 .id("aux-home-crumb")
                 .flex_none()
                 .h(row_h)
-                .px(px(6.))
+                .pl(px(home_left))
+                .pr(px(home_right))
                 .rounded_sm()
                 .text_color(theme.colors.muted)
                 .cursor_pointer()
@@ -419,11 +431,22 @@ pub fn render_auxiliary_header_with_nav(
             .h(px(bar_h))
             .pl(px(props.left_pad))
             .pr(px(props.right_pad))
-            .gap(px((6.0 * k).round()))
+            .gap(px(gap))
             .children(leading_nav)
             .child(crumbs),
     )
     .into_any_element()
+}
+
+fn auxiliary_home_padding(nav_gap: Option<f32>) -> (f32, f32) {
+    let left = CRUMB_TEXT_PAD + nav_gap.map_or(0., |gap| CONTENT_BAR_GAP - gap);
+    let total = 2. * AUX_HOME_PAD;
+    // Outside the supported type scale prefer the original target to clipping.
+    if (0.0..=total).contains(&left) {
+        (left, total - left)
+    } else {
+        (AUX_HOME_PAD, AUX_HOME_PAD)
+    }
 }
 
 pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> Div {
@@ -443,6 +466,22 @@ pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_ink_tracks_the_outline_without_changing_hit_width() {
+        use crate::ui::theme::{DEFAULT_UI_SIZE, UI_SIZES};
+
+        for size in UI_SIZES {
+            let gap = (AUX_NAV_GAP * (f32::from(size) / DEFAULT_UI_SIZE)).round();
+            for nav in [None, Some(gap)] {
+                let (left, right) = auxiliary_home_padding(nav);
+                assert!(left >= 0. && right >= 0.);
+                assert_eq!(left + right, 2. * AUX_HOME_PAD);
+                assert_eq!(left + nav.unwrap_or(0.), CRUMB_TEXT_PAD + nav.map_or(0., |_| CONTENT_BAR_GAP));
+            }
+        }
+        assert_eq!(auxiliary_home_padding(Some(CONTENT_BAR_GAP + CRUMB_TEXT_PAD + 1.)), (AUX_HOME_PAD, AUX_HOME_PAD));
+    }
 
     #[test]
     fn header_side_pad_tracks_outer_column_gap() {

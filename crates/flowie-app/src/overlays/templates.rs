@@ -9,8 +9,9 @@ use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
 use gpui::{prelude::*, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, SharedString, Window};
 
 use crate::services::session::{DocumentSession, SessionEvent};
+use flowie_ui::components::search::result_label;
 use flowie_ui::components::templates_modal::{
-    TemplateEditorConflict, TemplateEditorView, TemplateIntent, TemplateItemView, TemplateLayout, TemplatesSheet,
+    template_query, TemplateEditorConflict, TemplateEditorView, TemplateIntent, TemplateItemView, TemplateLayout, TemplatesSheet,
 };
 use flowie_ui::components::{EscapePolicy, TextField, TextFieldEvent};
 use flowie_ui::i18n::t;
@@ -50,6 +51,8 @@ pub struct TemplatesModal {
     name_fallback_placeholder: Rc<RefCell<Option<String>>>,
     pub selected: usize,
     pub items: Vec<TemplateRowItem>,
+    // Only while filtering. A long source line is scanned once per refresh, not on every paint.
+    previews: HashMap<NodeId, (SharedString, SharedString)>,
     pub total_count: usize,
     pub editing_id: Option<NodeId>,
     pub scroll: ScrollHandle,
@@ -214,6 +217,7 @@ impl TemplatesModal {
             name_fallback_placeholder,
             selected: 0,
             items: Vec::new(),
+            previews: HashMap::new(),
             total_count: 0,
             editing_id: None,
             scroll: ScrollHandle::new(),
@@ -260,7 +264,7 @@ impl TemplatesModal {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let q = self.query_field.read(cx).text().trim().trim_start_matches(['/', '、']).to_lowercase();
+        let q = template_query(self.query_field.read(cx).text());
         let all_entries = {
             let s = self.session.read(cx);
             let entries = s.active_template_entries();
@@ -281,6 +285,7 @@ impl TemplatesModal {
                 self.editing_id = None;
             }
         }
+        self.previews.clear();
         self.items = if q.is_empty() {
             all_entries
         } else {
@@ -291,6 +296,17 @@ impl TemplatesModal {
                         || it.abbr.to_lowercase().contains(&q)
                         || it.node_label.to_lowercase().contains(&q)
                         || it.path.to_lowercase().contains(&q)
+                })
+                .inspect(|it| {
+                    let terms = std::slice::from_ref(&q);
+                    let title = result_label(it.display_title(), terms);
+                    // Search includes the entire path, even when the resting row shows only the last parent.
+                    let source = if it.custom_name.is_empty() {
+                        result_label(&it.path, terms)
+                    } else {
+                        result_label(&format!("{} · {}", it.node_label, it.path), terms)
+                    };
+                    self.previews.insert(it.id, (title.into(), source.into()));
                 })
                 .collect()
         };
@@ -482,16 +498,13 @@ impl Render for TemplatesModal {
                     editing =
                         Some(TemplateEditorView { index: ix, source: format!("{} · {}", item.node_label, item.path).into(), conflict });
                 }
-                let path = if layout.stacked { item.path.rsplit(" › ").next().unwrap_or(&item.path) } else { &item.path };
-                let source = if item.custom_name.is_empty() { path.to_owned() } else { format!("{} · {path}", item.node_label) };
+                let (title, source) = self.previews.get(&item.id).cloned().unwrap_or_else(|| {
+                    let path = if layout.stacked { item.path.rsplit(" › ").next().unwrap_or(&item.path) } else { &item.path };
+                    let source = if item.custom_name.is_empty() { path.to_owned() } else { format!("{} · {path}", item.node_label) };
+                    (item.display_title().to_owned().into(), source.into())
+                });
                 let duplicate = !item.abbr.is_empty() && duplicates.contains(&item.abbr.to_lowercase());
-                TemplateItemView {
-                    key: item.id.as_usize(),
-                    title: item.display_title().to_owned().into(),
-                    source: source.into(),
-                    abbr: item.abbr.clone().into(),
-                    duplicate,
-                }
+                TemplateItemView { key: item.id.as_usize(), title, source, abbr: item.abbr.clone().into(), duplicate }
             })
             .collect();
 
@@ -657,6 +670,37 @@ mod tests {
         cx.simulate_keystrokes("pageup");
         cx.run_until_parked();
         assert_selection_visible(&modal, cx, 2);
+    }
+
+    #[gpui::test]
+    fn template_filter_keeps_deep_source_hits_and_identity_after_rename(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let root = tree.create_at(ROOT, 0, "冬季计划");
+        let shelf = tree.create_at(root, 0, "橘灯书屋");
+        let parent = tree.create_at(shelf, 0, "周三校读");
+        let source = format!("{}帆影", "雨落在檐下".repeat(100));
+        let leaf = tree.create_at(parent, 0, &source);
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, cx| {
+            s.toggle_template(leaf, cx);
+            s.set_template_meta(leaf, "本周纪要", "weekly", cx);
+        });
+        let (modal, cx) = cx.add_window_view(|window, cx| TemplatesModal::new(session.clone(), None, window, cx));
+        modal.update(cx, |m, cx| {
+            for query in ["帆影", "橘灯", "冬季", "、WEEKLY", "纪要"] {
+                m.set_query(query.into(), cx);
+                assert_eq!(m.items.len(), 1);
+                assert_eq!(m.items[0].id, leaf);
+                assert_eq!(m.items[0].node_label, source);
+                assert_eq!(m.items[0].display_title(), "本周纪要");
+                let (_, detail) = &m.previews[&leaf];
+                if ["帆影", "橘灯", "冬季"].contains(&query) {
+                    assert!(detail.contains(query), "{query}: {detail}");
+                }
+            }
+            m.set_query(String::new(), cx);
+            assert!(m.previews.is_empty());
+        });
     }
 
     #[gpui::test]

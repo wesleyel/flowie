@@ -458,7 +458,7 @@ pub fn result_label(plain: &str, terms: &[String]) -> String {
 
 /// Keep the first hit inside the actual title lane, not just somewhere in
 /// the 120-grapheme shaping cap. Wide glyphs consume two display columns.
-fn title_excerpt(label: &str, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
+pub(super) fn title_excerpt(label: &str, terms: &[String], columns: usize) -> (String, Vec<Range<usize>>) {
     let mut text = result_label(label, terms);
     let mut hits = find_match_ranges(&text, terms);
     if let Some(hit) = hits.first() {

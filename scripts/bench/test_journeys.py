@@ -28,10 +28,36 @@ def fixture(focus="edit"):
 
 class Journeys(unittest.TestCase):
     def read(self, rows, focus="edit"):
+        return self.read_jsonl("".join(json.dumps(r) + "\n" for r in rows), focus)
+
+    def read_jsonl(self, text, focus="edit"):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "trace.jsonl"
-            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            path.write_text(text)
             return journeys.read_trace(path, focus, 315, 1, 2)[2]
+
+    def test_reject_duplicate_keys_even_when_last_value_is_valid(self):
+        lines = [json.dumps(row) for row in fixture()]
+        for index, key in [(0, "nodes"), (1, "action"), (2, "apply"), (3, "total_ns")]:
+            with self.subTest(key=key):
+                bad = lines.copy()
+                token = f'"{key}":'
+                bad[index] = bad[index].replace(token, f"{token} null, {token}", 1)
+                with self.assertRaises(ValueError):
+                    self.read_jsonl("\n".join(bad))
+
+    def test_reject_invalid_trace_metadata(self):
+        for key, value in [("articles", 315.0), ("nodes", 4096.0), ("depth", 4.0),
+                           ("utf8_bytes", 2048.5), ("codepoints", True), ("utf8_bytes", 4097)]:
+            with self.subTest(key=key, value=value):
+                rows = fixture()
+                rows[0]["fixture"][key] = value
+                with self.assertRaises(ValueError):
+                    self.read(rows)
+        rows = fixture()
+        rows[0]["debug_assertions"] = 0  # 0 == False, but this is not a build flag.
+        with self.assertRaises(ValueError):
+            self.read(rows)
 
     def test_discard_first_and_warmup_nearest_rank(self):
         self.assertEqual(journeys.stats([777, 666, *range(1, 21)], 1),

@@ -636,6 +636,7 @@ impl CompatWindowShared {
 
 struct CompatWebWindow {
     shared: Rc<CompatWindowShared>,
+    pending_content_sync: Cell<bool>,
     _listeners: Vec<DomListenerGuard>,
 }
 
@@ -679,7 +680,7 @@ impl CompatWebWindow {
         });
 
         let listeners = register_dom_compat_listeners(&shared);
-        Self { shared, _listeners: listeners }
+        Self { shared, pending_content_sync: Cell::new(false), _listeners: listeners }
     }
 }
 
@@ -1076,7 +1077,8 @@ impl PlatformWindow for CompatWebWindow {
         self.shared.saw_input_handler_in_frame.set(true);
         self.shared.stashed_input_handler.borrow_mut().take();
         self.shared.inner.borrow_mut().set_input_handler(input_handler);
-        if self.shared.pending_async_paste_sync.replace(false) {
+        let sync_content = self.pending_content_sync.replace(false) && !self.shared.is_composing.get();
+        if self.shared.pending_async_paste_sync.replace(false) || sync_content {
             self.shared.request_ime_mirror_sync();
         }
         self.shared.schedule_position_sync();
@@ -1439,6 +1441,11 @@ impl PlatformWindow for CompatWebWindow {
     fn text_input_state_changed(&self, change: TextInputStateChange) {
         if matches!(change, TextInputStateChange::FocusLost) {
             self.shared.pending_pre_paint_edits.borrow_mut().clear();
+            self.pending_content_sync.set(false);
+        } else if matches!(change, TextInputStateChange::ContentChanged) {
+            // GPUI Web ignores this notification. Wait for the painted handler
+            // rather than dispatching a sync probe inside the edit callback.
+            self.pending_content_sync.set(!self.shared.is_composing.get());
         }
         self.shared.inner.borrow().text_input_state_changed(change);
     }

@@ -204,33 +204,6 @@ impl NodePage {
         }
     }
 
-    pub(super) fn picker_row_source(&self, id: NodeId, tree: &Tree) -> Option<NodeId> {
-        if !tree.contains(id) {
-            return None;
-        }
-        if id.is_virtual() && id != self.model.zoom {
-            // Virtual IDs stay resolvable after their mirror disappears. Also
-            // check the projected path if the page has not refreshed yet.
-            let ix = self.model.row_index(id)?;
-            let mut depth = self.model.rows[ix].depth;
-            let mut rows = self.model.rows[..ix].iter().rev();
-            let mut child = id;
-            while child.is_virtual() && child != self.model.zoom {
-                let parent = if depth == 0 {
-                    self.model.zoom
-                } else {
-                    depth -= 1;
-                    rows.find(|r| r.depth == depth)?.id
-                };
-                if !tree.contains(parent) || tree.parent(child) != tree.source(parent) {
-                    return None;
-                }
-                child = parent;
-            }
-        }
-        Some(tree.source(id))
-    }
-
     // The picker can take focus. Compare the row and its actual insertion
     // position instead, including the empty bullet that would be reused.
     fn image_pick_target(&self, requested: Option<(NodeId, usize)>, cx: &App) -> Option<ImagePickTarget> {
@@ -242,10 +215,10 @@ impl NodePage {
             return None;
         }
         let row = edit.map(Target::node).or_else(|| block.map(|b| b.head)).unwrap_or(zoom);
-        let source = self.picker_row_source(row, tree)?;
+        let source = self.live_row_source(row, tree)?;
         // A backward block selection inserts after its anchor, not its head.
         let anchor_source = match block {
-            Some(b) if b.anchor != row => Some(self.picker_row_source(b.anchor, tree)?),
+            Some(b) if b.anchor != row => Some(self.live_row_source(b.anchor, tree)?),
             Some(_) => Some(source),
             None => None,
         };

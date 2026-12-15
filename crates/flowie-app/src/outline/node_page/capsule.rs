@@ -1040,7 +1040,7 @@ impl NodePage {
         if self.reading_mode {
             return None;
         }
-        let node = tree.get(self.picker_row_source(id, tree)?)?;
+        let node = tree.get(self.live_row_source(id, tree)?)?;
         (node.kind == BlockKind::Image && !node.image.is_empty()).then_some((tree.instance_id(), node.id, node.image.as_str()))
     }
 

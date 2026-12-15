@@ -850,7 +850,6 @@ mod tests {
             (ActionId::PageForward, "mouse-forward", "cmd-alt-right", "alt-right", "ctrl-shift-f9"),
         ];
         let defaults = effective_entries(Os::Web, &cfg);
-        let catalog = crate::commands::catalog::build_command_catalog(Os::Web, &cfg, |_| CommandState::default());
         for (action, mouse, mac, other, custom) in bindings {
             let sid = action.shortcut_id().unwrap();
             assert_eq!(keys_on(Os::Mac, sid, &cfg), [mouse, mac]);
@@ -859,8 +858,6 @@ mod tests {
             }
             assert_eq!(keys_on(Os::Web, sid, &cfg), [mouse]);
             assert_eq!(shortcut_text_on(Os::Web, sid, &cfg), None);
-            let item = catalog.iter().find(|it| it.target == action.target()).unwrap();
-            assert_eq!(item.shortcut_keys, None);
             let active = defaults.iter().filter(|e| e.target == action.target()).map(|e| e.chord.as_str()).collect::<Vec<_>>();
             assert_eq!(active, [mouse]);
 

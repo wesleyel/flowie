@@ -186,7 +186,7 @@ impl PaletteModal {
         let commands_only = matches!(mode, PaletteMode::Commands);
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
-            TextField::new(cx)
+            TextField::palette_query(cx)
                 .with_placeholder_fn(move || {
                     if commands_only {
                         t!("palette.placeholder_commands").into()
@@ -194,9 +194,7 @@ impl PaletteModal {
                         t!("palette.placeholder").into()
                     }
                 })
-                .with_embedded(true)
                 .with_single_line_viewport(true)
-                .with_placeholder_when_focused(true)
                 .with_clear_button(true)
                 .on_key_intercept(move |ev, _window, cx| {
                     let ks = &ev.keystroke;

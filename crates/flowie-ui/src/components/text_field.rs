@@ -73,6 +73,7 @@ pub struct TextField {
     pub id: SharedString,
     pub placeholder: SharedString,
     placeholder_fn: Option<PlaceholderCallback>,
+    palette_prompt: bool,
     pub secret: bool,
     pub wrap: bool,
     /// Follow the active caret horizontally in a single-line field.
@@ -115,6 +116,7 @@ impl TextField {
             id: SharedString::from("text-field"),
             placeholder: SharedString::default(),
             placeholder_fn: None,
+            palette_prompt: false,
             secret: false,
             wrap: false,
             single_line_viewport: false,
@@ -135,6 +137,21 @@ impl TextField {
             on_tab: None,
             on_key: None,
             on_empty_backspace: None,
+        }
+    }
+
+    /// A palette's query is embedded in the sheet and keeps its prompt on focus.
+    pub fn palette_query(cx: &mut Context<Self>) -> Self {
+        Self { embedded: true, placeholder_when_focused: true, palette_prompt: true, ..Self::new(cx) }
+    }
+
+    fn placeholder_ink(&self, theme: &Theme) -> Hsla {
+        // The prompt is the palette's only search instruction. High-contrast
+        // themes already keep the quieter tier above the text contrast floor.
+        if self.palette_prompt && !theme.id.starts_with("high-contrast") {
+            theme.colors.muted
+        } else {
+            theme.colors.faint
         }
     }
 
@@ -775,7 +792,7 @@ impl TextField {
     fn render_editor_content(&self, theme: Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = self.focus.is_focused(window);
         if !focused && self.text.is_empty() {
-            let base = div().text_color(theme.colors.faint).child(self.resolved_placeholder());
+            let base = div().text_color(self.placeholder_ink(&theme)).child(self.resolved_placeholder());
             return if self.wrap {
                 base.into_any_element()
             } else {
@@ -846,7 +863,7 @@ impl TextField {
             .w_full()
             .when(single, |d| d.whitespace_nowrap())
             .when_some(focused_placeholder, |d, ph_text| {
-                let ph = div().absolute().top_0().left_0().right_0().text_color(theme.colors.faint).child(ph_text);
+                let ph = div().absolute().top_0().left_0().right_0().text_color(self.placeholder_ink(&theme)).child(ph_text);
                 d.child(if self.wrap { ph } else { ph.overflow_hidden().whitespace_nowrap().text_ellipsis() })
             })
             .child(if single { self.single_line(styled, window) } else { styled.into_any_element() })
@@ -1247,6 +1264,26 @@ mod tests {
     impl Render for FocusPairHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.field.clone()).child(div().id("other-focus-target").track_focus(&self.other))
+        }
+    }
+
+    #[gpui::test]
+    fn palette_prompts_use_hint_ink_without_restyling_ordinary_fields(cx: &mut TestAppContext) {
+        use crate::ui::theme::{ThemeOptions, ThemeRegistry};
+
+        let query = cx.new(TextField::palette_query);
+        let ordinary = cx.new(|cx| TextField::new(cx).with_embedded(true).with_placeholder_when_focused(true));
+        let registry = ThemeRegistry::builtin();
+        for entry in registry.themes() {
+            let theme = registry.resolve(&ThemeOptions { theme: entry.id, dark: entry.dark, ..Default::default() });
+            let c = theme.colors;
+            let prompt = query.read_with(cx, |field, _| {
+                assert!(field.embedded && field.placeholder_when_focused);
+                field.placeholder_ink(&theme)
+            });
+            let expected = if entry.id.starts_with("high-contrast") { c.faint } else { c.muted };
+            assert_eq!(prompt, expected, "{}", entry.id);
+            assert_eq!(ordinary.read_with(cx, |field, _| field.placeholder_ink(&theme)), c.faint);
         }
     }
 

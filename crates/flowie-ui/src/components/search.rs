@@ -254,29 +254,25 @@ pub(crate) fn display_columns(text: &str) -> usize {
     text.graphemes(true).map(grapheme_columns).sum()
 }
 
-fn clip_columns(text: &str, max_cols: usize) -> String {
+pub(super) fn clip_columns(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
     }
-    if display_columns(text) <= max_cols {
-        return text.to_owned();
-    }
-    if max_cols <= ELLIPSIS_COLS {
-        return ELLIPSIS.to_owned();
-    }
-    let limit = max_cols - ELLIPSIS_COLS;
+    // Keep the last cut that leaves room for an ellipsis. Exact fits stay
+    // untouched; oversized titles need only the first overflowing cluster.
     let mut used = 0;
     let mut cut = 0;
     for (idx, g) in text.grapheme_indices(true) {
-        let w = grapheme_columns(g);
-        if used + w > limit {
-            break;
+        used += grapheme_columns(g);
+        if used > max_cols {
+            let trimmed = text[..cut].trim_end();
+            return format!("{trimmed}{ELLIPSIS}");
         }
-        used += w;
-        cut = idx + g.len();
+        if used <= max_cols - ELLIPSIS_COLS {
+            cut = idx + g.len();
+        }
     }
-    let trimmed = text[..cut].trim_end();
-    format!("{trimmed}{ELLIPSIS}")
+    text.to_owned()
 }
 
 fn build_compact_path(parts: &[String], elided_index: Option<usize>) -> CompactPath {
@@ -705,6 +701,26 @@ mod tests {
         assert_eq!(compact.separators.len(), 3);
         for sep in &compact.separators {
             assert_eq!(&compact.text[sep.clone()], " › ");
+        }
+    }
+
+    #[test]
+    fn template_notice_shares_the_search_column_boundaries() {
+        for (text, limit, expected) in [
+            ("", 0, ""),
+            ("A", 0, ""),
+            ("A", 1, "A"),
+            ("AB", 1, "…"),
+            ("文", 1, "…"),
+            ("文", 2, "文"),
+            ("，。", 3, "，…"),
+            ("，。", 4, "，。"),
+            ("a  ", 3, "a  "),
+            ("a  文", 4, "a…"),
+            ("e\u{301}甲", 2, "e\u{301}…"),
+            ("👨‍👩‍👧‍👦甲", 3, "👨‍👩‍👧‍👦…"),
+        ] {
+            assert_eq!(clip_columns(text, limit), expected, "{text:?} at {limit}");
         }
     }
 

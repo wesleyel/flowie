@@ -1049,13 +1049,36 @@ impl Tree {
     /// are random, so their own order means nothing).
     fn in_outline_order(&self, mut ids: Vec<NodeId>) -> Vec<NodeId> {
         if ids.len() > 1 {
+            // Reuse one wide ancestor's edge only within this immutable sort.
+            let mut last_wide = (ROOT, ROOT, usize::MAX);
             ids.sort_by_cached_key(|&id| {
                 let mut path = Vec::new();
                 let mut n = id;
                 while n != ROOT {
+                    if n == last_wide.0 {
+                        path.push(last_wide.2);
+                        n = last_wide.1;
+                        continue;
+                    }
                     let Some(node) = self.nodes.get(&n) else { break };
                     let parent = self.view_parent(node);
-                    path.push(self.children(parent).iter().position(|c| *c == n).unwrap_or(usize::MAX));
+                    let siblings = self.children(parent);
+                    let linear = || siblings.iter().position(|c| *c == n);
+                    // Scanning nearby IDs is cheaper than following ranks. For a wide list
+                    // use its 1024th offset as a pivot, breaking equal ranks by ID.
+                    let pos = if siblings.len() >= 2048 && {
+                        let pivot = siblings[1024];
+                        (node.rank.as_str(), n) >= (self.nodes[&pivot].rank.as_str(), pivot)
+                    } {
+                        sibling_pos(&self.nodes, siblings, &node.rank, n).ok().or_else(linear)
+                    } else {
+                        linear()
+                    };
+                    let pos = pos.unwrap_or(usize::MAX);
+                    if siblings.len() >= 2048 {
+                        last_wide = (n, parent, pos);
+                    }
+                    path.push(pos);
                     n = parent;
                 }
                 path.reverse();
@@ -3070,5 +3093,72 @@ mod tests {
         assert_eq!(t.parent(c), b);
         assert_derived(&t);
         let _ = a;
+    }
+
+    // Exact pre-optimization path keys, including the missing-sibling sentinel.
+    fn linear_order(tree: &Tree, mut ids: Vec<NodeId>) -> Vec<NodeId> {
+        if ids.len() > 1 {
+            ids.sort_by_cached_key(|&id| {
+                let mut path = Vec::new();
+                let mut n = id;
+                while n != ROOT {
+                    let Some(node) = tree.nodes.get(&n) else { break };
+                    let parent = tree.view_parent(node);
+                    path.push(tree.children(parent).iter().position(|c| *c == n).unwrap_or(usize::MAX));
+                    n = parent;
+                }
+                path.reverse();
+                path
+            });
+        }
+        ids
+    }
+
+    #[test]
+    fn wide_reference_order_keeps_ties_ancestors_and_virtuals() {
+        let (target, source, leaf, missing) = (NodeId(1), NodeId(2), NodeId(3), NodeId(4));
+        let link = format!("[Target](flowie:{target})");
+        let mut records = vec![Node::new(target, ROOT, "a0".into()), Node::new(source, ROOT, "a1".into())];
+        let mut child = Node::new(leaf, source, "a0".into());
+        child.text = link.clone();
+        records.push(child);
+        let mut ids: Vec<NodeId> = (100..=2150).map(NodeId).collect();
+        for (i, &id) in ids.iter().enumerate().rev() {
+            let mut node = Node::new(id, target, "a0".into());
+            if i % 11 == 0 {
+                node.mirror = source;
+            } else if i % 2 == 0 {
+                node.text = link.clone();
+            } else {
+                node.note = link.clone();
+            }
+            records.push(node);
+        }
+        let mut tree = Tree::from_nodes(records);
+        assert_eq!(tree.children(target), ids);
+        let other = tree.create_mirror(source, ROOT, 2).unwrap();
+        let virtual_leaf = virtual_id(ids[0], leaf);
+        tree.add_virtuals([(virtual_leaf, leaf)]);
+        assert_eq!(tree.resolve(virtual_leaf), leaf);
+        let (moved, hidden) = (ids[1538], ids[1981]);
+        ids.extend([target, source, leaf, other, missing, virtual_leaf, ROOT, hidden]);
+        ids.reverse();
+        let check = |t: &Tree| {
+            assert_eq!(linear_order(t, ids.clone()), t.in_outline_order(ids.clone()));
+            let links = t.linkers(target).collect();
+            assert_eq!(linear_order(t, links), t.backlinks(target));
+            let mirrors = t.mirrors_of(source);
+            assert_eq!(linear_order(t, mirrors.iter().rev().copied().collect()), mirrors);
+        };
+        check(&tree);
+        let mark = tree.journal_mark();
+        assert!(tree.move_to(moved, source, 0));
+        tree.trash(hidden);
+        assert!(!tree.contains(hidden));
+        check(&tree);
+        tree.rollback_to(mark);
+        assert!(tree.contains(hidden));
+        assert_eq!(tree.parent(moved), target);
+        check(&tree);
     }
 }

@@ -1,8 +1,9 @@
 //! Backlink grouping and the link-centered snippets shown for references.
 
+use std::collections::hash_map::Entry;
 use std::ops::Range;
 
-use flowie_core::{markup, NodeId, Tree};
+use flowie_core::{markup, NodeId, NodeIdMap, Tree};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BacklinkGroup {
@@ -12,13 +13,35 @@ pub struct BacklinkGroup {
 
 /// Group `ids` by `tree.parent(id)` while preserving first-seen outline order.
 pub fn group_by_parent(tree: &Tree, ids: &[NodeId]) -> Vec<BacklinkGroup> {
+    // A short footer or a handful of parents needs no index. Pay for one only
+    // when both the distinct prefix and the remaining workload are substantial.
+    const WIDE: usize = 64;
     let mut groups: Vec<BacklinkGroup> = Vec::new();
-    for &id in ids {
+    let mut rest = ids.iter();
+    while let Some(&id) = rest.next() {
         let parent = tree.parent(id);
         if let Some(group) = groups.iter_mut().find(|g| g.parent == parent) {
             group.items.push(id);
         } else {
             groups.push(BacklinkGroup { parent, items: vec![id] });
+            if groups.len() == WIDE && rest.len() >= WIDE {
+                break;
+            }
+        }
+    }
+    if rest.as_slice().is_empty() {
+        return groups;
+    }
+    // The map points into the output; its iteration order never affects either level.
+    let mut slots: NodeIdMap<usize> = groups.iter().enumerate().map(|(i, g)| (g.parent, i)).collect();
+    for &id in rest {
+        let parent = tree.parent(id);
+        match slots.entry(parent) {
+            Entry::Occupied(slot) => groups[*slot.get()].items.push(id),
+            Entry::Vacant(slot) => {
+                slot.insert(groups.len());
+                groups.push(BacklinkGroup { parent, items: vec![id] });
+            }
         }
     }
     groups
@@ -184,6 +207,58 @@ mod tests {
         assert_eq!(groups[0], BacklinkGroup { parent: p1, items: vec![a1, a2] });
         assert_eq!(groups[1], BacklinkGroup { parent: p2, items: vec![b1] });
         assert_eq!(groups[2], BacklinkGroup { parent: ROOT, items: vec![top] });
+    }
+
+    // Original linear scan, used as an order and membership oracle across the index threshold.
+    fn linear_groups(tree: &Tree, ids: &[NodeId]) -> Vec<BacklinkGroup> {
+        let mut groups: Vec<BacklinkGroup> = Vec::new();
+        for &id in ids {
+            let parent = tree.parent(id);
+            if let Some(group) = groups.iter_mut().find(|g| g.parent == parent) {
+                group.items.push(id);
+            } else {
+                groups.push(BacklinkGroup { parent, items: vec![id] });
+            }
+        }
+        groups
+    }
+
+    #[test]
+    fn group_by_parent_preserves_revisited_parents_mirrors_and_duplicate_ids() {
+        let mut tree = Tree::new();
+        let source = tree.create_at(ROOT, 0, "Source");
+        let parents: Vec<_> = (1..=96).map(|i| tree.create_at(ROOT, i, "Folder")).collect();
+        let mut ids = vec![source];
+        for round in 0..3 {
+            for &parent in &parents {
+                ids.push(tree.create_at(parent, round, "Link"));
+            }
+        }
+        let mirror = tree.create_mirror(source, parents[0], 3).unwrap();
+        ids.extend([mirror, source, ids[129], ids[32], ids[129]]);
+        let check = |tree: &Tree| {
+            for n in [0, 1, 50, 63, 64, 127, 128, 129, ids.len()] {
+                assert_eq!(group_by_parent(tree, &ids[..n]), linear_groups(tree, &ids[..n]), "prefix {n}");
+            }
+        };
+        check(&tree);
+        assert!(tree.move_to(ids[260], parents[1], 0));
+        check(&tree);
+    }
+
+    #[test]
+    fn group_by_parent_matches_linear_on_clustered_rows() {
+        for (parents, rows) in [(12, 10), (64, 4), (128, 2)] {
+            let mut tree = Tree::new();
+            let mut ids = Vec::new();
+            for i in 0..parents {
+                let parent = tree.create_at(ROOT, i, "Folder");
+                for j in 0..rows {
+                    ids.push(tree.create_at(parent, j, "Link"));
+                }
+            }
+            assert_eq!(group_by_parent(&tree, &ids), linear_groups(&tree, &ids), "{parents} x {rows}");
+        }
     }
 
     #[test]

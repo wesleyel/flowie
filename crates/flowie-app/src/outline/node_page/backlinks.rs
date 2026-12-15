@@ -159,12 +159,19 @@ impl NodePage {
             let node = s.ws.tree.node(id);
             let src_id = s.ws.tree.source(id);
             let src = s.ws.tree.node(src_id);
-            let source_raw = backlink_source_raw(&src.text, &src.note, opts.target).to_string();
-            let snippet = if opts.in_popover {
-                extract_snippet(&src.text, &src.note, opts.target, opts.max_chars)
+            #[cfg(test)]
+            use tests::read_raw as backlink_source_raw;
+            // Only the rich footer needs the whole source. The snippet already resolves note-only links.
+            let (source_raw, snippet) = if opts.in_popover {
+                (String::new(), extract_snippet(&src.text, &src.note, opts.target, opts.max_chars))
             } else {
-                Snippet { text: String::new(), highlight: None }
+                let raw = backlink_source_raw(&src.text, &src.note, opts.target);
+                (raw.to_string(), Snippet { text: String::new(), highlight: None })
             };
+            #[cfg(test)]
+            if opts.in_popover {
+                tests::record_row(id, depth, &snippet);
+            }
             let has_kids = s.ws.tree.has_children(src_id);
             let folded_kids = node.collapsed && has_kids;
             let can_expand = can_disclose(has_kids, depth, visited.contains(&src_id));
@@ -262,5 +269,118 @@ impl NodePage {
                 }
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::{NodeId, NodePage, PopoverKind, Snippet, ROOT};
+    use crate::config::AppConfig;
+    use crate::services::config_store::ConfigStore;
+    use crate::services::session::DocumentSession;
+    use flowie_core::Tree;
+    use flowie_doc::Workspace;
+    use flowie_editor::Target;
+    use gpui::{point, px, size, AppContext as _, Context, TestAppContext};
+
+    #[derive(Default)]
+    struct Projection {
+        raw_reads: usize,
+        raw_bytes: usize,
+        rows: Vec<(NodeId, usize, String)>,
+    }
+
+    thread_local! {
+        static TRACE: RefCell<Option<Projection>> = const { RefCell::new(None) };
+    }
+
+    // Count the full source reads that feed .to_string(), independently of the snippet parser.
+    pub(super) fn read_raw<'a>(text: &'a str, note: &'a str, target: Option<NodeId>) -> &'a str {
+        let raw = super::backlink_source_raw(text, note, target);
+        TRACE.with_borrow_mut(|trace| {
+            if let Some(trace) = trace {
+                trace.raw_reads += 1;
+                trace.raw_bytes += raw.len();
+            }
+        });
+        raw
+    }
+
+    pub(super) fn record_row(id: NodeId, depth: usize, snippet: &Snippet) {
+        TRACE.with_borrow_mut(|trace| {
+            if let Some(trace) = trace {
+                let label = snippet.highlight.clone().map_or(snippet.text.as_str(), |span| &snippet.text[span]);
+                trace.rows.push((id, depth, label.to_owned()));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn reference_popover_projects_live_snippets_without_copying_footer_sources(cx: &mut TestAppContext) {
+        cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+        let mut tree = Tree::new();
+        let page_id = tree.create_at(ROOT, 0, "Page");
+        let draft = "保留中文选区";
+        let editor = tree.create_at(page_id, 0, draft);
+        let target = tree.create_at(page_id, 1, "Target");
+        let mut expected = Vec::new();
+        let mut group = ROOT;
+        let long = "复习要点，".repeat(64);
+        for i in 0..120 {
+            if i % 10 == 0 {
+                group = tree.create_at(ROOT, 1 + i / 10, &format!("Group {}", i / 10));
+            }
+            let label = format!("命中{i}");
+            let raw = format!("{long}[{label}](flowie:{target}){long}");
+            let id = tree.create_at(group, i % 10, if i % 2 == 0 { &raw } else { "正文" });
+            if i % 2 != 0 {
+                tree.set_note(id, &raw);
+            }
+            expected.push((id, 0, label));
+        }
+        let extra = tree.create_at(group, 10, "Replacement");
+        let first = expected[0].0;
+        let child = tree.create_at(first, 0, "子项");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, page_id, Default::default(), cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(editor), draft.len(), window, cx);
+            p.move_caret("保留".len(), true, cx);
+            p.popover.shot_open(PopoverKind::References(target), point(px(250.), px(160.)));
+            let mut paint = |p: &mut NodePage, cx: &mut Context<NodePage>, rows: &[(NodeId, usize, String)]| {
+                TRACE.set(Some(Projection::default()));
+                let shown = p.render_popover(window, cx).is_some();
+                let trace = TRACE.take().unwrap();
+                assert!(shown && p.popover.is_open(&PopoverKind::References(target)));
+                assert_eq!(trace.rows, rows);
+                assert!(p.focus.is_focused(window));
+                let edit = p.edit.as_ref().unwrap();
+                assert!(edit.reversed && edit.sel == ("保留".len()..draft.len()));
+                assert_eq!(p.edit_text(cx), draft);
+                (trace.raw_reads, trace.raw_bytes)
+            };
+            let cold = paint(p, cx, &expected);
+            let repeated = paint(p, cx, &expected);
+            p.toggle_backlink_expanded(first, cx);
+            expected.insert(1, (child, 1, "子项".to_string()));
+            let expanded = paint(p, cx, &expected);
+            p.toggle_backlink_expanded(first, cx);
+            expected.remove(1);
+            let last = expected.pop().unwrap().0;
+            session.update(cx, |s, _| {
+                s.ws.tree.set_text(first, &format!("[新标题](flowie:{target})"));
+                s.ws.tree.set_note(last, "");
+                s.ws.tree.set_note(extra, &format!("[替换](flowie:{target})"));
+            });
+            expected[0].2 = "新标题".to_string();
+            expected.push((extra, 0, "替换".to_string()));
+            let replaced = paint(p, cx, &expected);
+            assert_eq!([cold, repeated, expanded, replaced], [(0, 0); 4]);
+        });
     }
 }

@@ -31,11 +31,25 @@ pub(crate) const FOOTER_PAGE: usize = 50;
 pub(crate) struct FooterPages {
     links: usize,
     mirrors: usize,
+    /// The title and collapsed bar share one count without evicting the hot rows or sorting the footer.
+    title_count: Option<(FooterKey, usize)>,
+    #[cfg(test)]
+    pub(super) title_walks: Cell<usize>,
+    #[cfg(test)]
+    pub(super) bar: (Option<usize>, bool),
 }
 
 impl Default for FooterPages {
     fn default() -> Self {
-        Self { links: FOOTER_PAGE, mirrors: FOOTER_PAGE }
+        Self {
+            links: FOOTER_PAGE,
+            mirrors: FOOTER_PAGE,
+            title_count: None,
+            #[cfg(test)]
+            title_walks: Cell::default(),
+            #[cfg(test)]
+            bar: Default::default(),
+        }
     }
 }
 
@@ -210,19 +224,25 @@ impl NodePage {
         ))
     }
 
-    pub(super) fn render_reference_count(&self, id: NodeId, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (src_id, count) = {
-            let s = self.session.read(cx);
-            let src = s.ws.tree.source(id);
-            (src, s.ws.tree.link_count(src))
+    pub(super) fn title_references(&mut self, cx: &gpui::App) -> Option<(NodeId, usize)> {
+        let tree = &self.session.read(cx).ws.tree;
+        let src = tree.source(self.model.zoom);
+        let key = FooterKey::new(tree, src);
+        let count = if let Some((_, refs)) = self.footer_refs.as_ref().filter(|(cached, _)| *cached == key) {
+            refs.links.len()
+        } else if let Some((_, n)) = self.footer_shown.title_count.filter(|(cached, _)| *cached == key) {
+            n
+        } else {
+            #[cfg(test)]
+            self.footer_shown.title_walks.set(self.footer_shown.title_walks.get() + 1);
+            let n = tree.link_count(src);
+            self.footer_shown.title_count = Some((key, n));
+            n
         };
-        if count == 0 {
-            return None;
-        }
-        Some(self.reference_badge(src_id, count, None, cx))
+        (count > 0).then_some((src, count))
     }
 
-    fn reference_badge(&self, src_id: NodeId, count: usize, layout: Option<MarkLayout>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn reference_badge(&self, src_id: NodeId, count: usize, layout: Option<MarkLayout>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let kind = PopoverKind::References(src_id);
         let open = self.popover.is_open(&kind);
@@ -412,6 +432,77 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             gpui::Empty
         }
+    }
+
+    #[gpui::test]
+    fn header_reference_walks_follow_membership_not_frames(cx: &mut TestAppContext) {
+        use gpui::{px, size, ListOffset};
+
+        cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+        let walks = [1440., 320.].map(|width| {
+            let mut tree = Tree::new();
+            let target = tree.create_at(ROOT, 0, "Target");
+            let group = tree.create_at(ROOT, 1, "Backlinks");
+            let link = format!("[Target](flowie:{target})");
+            for i in 0..99 {
+                tree.create_at(target, i, "Body");
+                tree.create_at(group, i, &link);
+            }
+            let extra = tree.create_at(group, 99, "Note");
+            let hot = [tree.children(target)[0], tree.children(target)[1]];
+            tree.create_at(ROOT, 2, &format!("[A](flowie:{}) [B](flowie:{})", hot[0], hot[1]));
+            let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+            let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+            let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, target, Default::default(), cx));
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            page.update(cx, |p, cx| {
+                p.list.scroll_to(ListOffset { item_ix: 21, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            page.update_in(cx, |p, window, cx| {
+                assert!(p.title_collapse(cx) >= 0.5);
+                p.footer_shown = Default::default();
+                p.footer_refs = None;
+                // The shell and list ask for these separately; count actual walks, not the time a test machine takes.
+                let mut paint = |p: &mut NodePage, cx: &mut Context<NodePage>, n| {
+                    let _ = p.render_outline_top_bar_with_history(Some((true, false)), window, cx);
+                    assert_eq!(p.footer_shown.bar, ((n > 0).then_some(n), n > 0 && width == 1440.));
+                    let top = p.footer_shown.title_walks.replace(0);
+                    assert!(p.render_title(window, cx).is_some());
+                    (top, p.footer_shown.title_walks.replace(0))
+                };
+                for id in hot {
+                    assert_eq!(p.row_marks(id, cx).references, 1);
+                }
+                let first = paint(p, cx, 99);
+                let again = paint(p, cx, 99);
+                session.update(cx, |s, _| s.ws.tree.set_text(group, "Renamed"));
+                let renamed = paint(p, cx, 99);
+                for id in hot {
+                    let key = FooterKey::new(&session.read(cx).ws.tree, id);
+                    p.heights.link_counts.get_or_count(key, || panic!("header evicted a hot row"));
+                }
+                session.update(cx, |s, _| s.ws.tree.set_note(extra, &link));
+                let added = paint(p, cx, 100);
+                let undo = session.update(cx, |s, _| {
+                    s.ws.tree.take_journal();
+                    s.ws.tree.trash(group);
+                    s.ws.tree.take_journal()
+                });
+                let empty = paint(p, cx, 0);
+                let still_empty = paint(p, cx, 0);
+                session.update(cx, |s, _| s.ws.tree.revert(&undo));
+                let restored = paint(p, cx, 100);
+                assert!(p.footer_refs.is_none(), "a header must not sort its offscreen footer");
+                session.update(cx, |s, _| s.ws.tree.set_note(extra, ""));
+                assert_eq!(p.footer_listed(cx).2.links.len(), 99);
+                let listed = paint(p, cx, 99);
+                [first, again, renamed, added, empty, still_empty, restored, listed]
+            })
+        });
+        assert_eq!(walks, [[(1, 0), (0, 0), (0, 0), (1, 0), (1, 0), (0, 0), (1, 0), (0, 0)]; 2]);
     }
 
     #[gpui::test]

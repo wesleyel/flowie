@@ -1,9 +1,10 @@
 //! Clipboard copy/cut/paste operations for bullets, subtrees, rich items, and images.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use flowie_core::{io, BlockKind, Item, NodeId, ROOT};
-use gpui::{App, ClipboardItem, Context};
+use gpui::{App, ClipboardItem, Context, Window};
 
 use crate::page::PageEvent;
 use flowie_ui::i18n::t;
@@ -12,6 +13,16 @@ use flowie_ui::platform;
 use flowie_editor::clipboard::{inside_math_span, is_structured_outline_text, items_to_plain_text};
 
 use super::{BlockSel, Edit, NodePage, Target};
+
+#[derive(PartialEq)]
+struct PasteTarget {
+    tree_id: u64,
+    zoom: NodeId,
+    block: Option<BlockSel>,
+    edit: Option<(Target, Range<usize>)>,
+    source: NodeId,
+    kind: BlockKind,
+}
 
 /// Fallback cache of the last copied [`Item`] subtree keyed by its markdown text.
 ///
@@ -131,12 +142,58 @@ impl NodePage {
         }
     }
 
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
+    // Capture the destination, not the revision of the entire outline. An edit
+    // to a different field should not cancel the paste. Borrow on recheck.
+    fn paste_target<'a>(&self, cx: &'a App) -> Option<(PasteTarget, &'a str)> {
+        if self.reading_mode || self.is_composing() || self.math_bar.is_some() || self.capsule_panel.is_some() {
+            return None;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        let zoom = self.model.zoom;
+        let block = self.model.block;
+        if !tree.contains(zoom) || block.is_some_and(|b| !tree.contains(b.anchor)) {
+            return None;
+        }
+        let field = self.edit_target();
+        let id = field.map(Target::node).or_else(|| block.map(|b| b.head)).unwrap_or(zoom);
+        let node = tree.get(tree.source(id))?;
+        let text = match field {
+            Some(Target::Text(_)) => node.text.as_str(),
+            Some(Target::Note(_)) => node.note.as_str(),
+            None => "",
+        };
+        let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
+        let target = PasteTarget { tree_id: tree.instance_id(), zoom, block, edit, source: node.id, kind: node.kind };
+        Some((target, text))
+    }
+
+    pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, text)) = self.paste_target(cx) else { return };
+        let text = text.to_owned();
+        let was_active = window.is_window_active();
+        let focus = window.focused(cx).map(|h| h.downgrade());
         let task = platform::host(cx).read_clipboard(cx);
+        #[cfg(test)]
+        let task = super::tests::hold_paste(task, cx);
+        // The page may be nested under a shell rather than the window's root.
+        let origin = window.window_handle();
         cx.spawn(async move |page, cx| {
-            if let Some(item) = task.await {
-                let _ = page.update(cx, |this, cx| this.paste_clipboard_item(&item, cx));
-            }
+            let Some(item) = task.await else { return };
+            let _ = origin.update(cx, |_, window, cx| {
+                if was_active && !window.is_window_active() {
+                    return;
+                }
+                // A menu may hand focus back to the page after dispatch.
+                let same_focus = match focus {
+                    Some(handle) => handle.upgrade().is_some_and(|h| h.is_focused(window)),
+                    None => window.focused(cx).is_none(),
+                };
+                let _ = page.update(cx, |this, cx| {
+                    if (same_focus || this.focus.is_focused(window)) && this.paste_target(cx) == Some((target, text.as_str())) {
+                        this.paste_clipboard_item(&item, cx);
+                    }
+                });
+            });
         })
         .detach();
     }

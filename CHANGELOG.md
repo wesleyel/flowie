@@ -110,6 +110,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
   - **Dollar signs in prices and links**: Pasting a list after a price or URL containing `$` now creates separate bullets as usual. Selecting text after such a URL also brings up the format bar.
+  - **Delayed pastes**: If you change the selection, start composing text, or switch to another field while Flowie reads the clipboard, the paste is canceled. It also stops if the original text or mirror source changes.
   - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
 - **UI**
   - **Template list paging**: Page Up and Page Down now move by the number of templates that fit on screen. Resizing keeps your selection visible, and filtering brings the first match back into view.

@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
+use toml_span::Value;
+
 use crate::notes::extract_section;
 use crate::{git_checked, git_output, strip_toml_comment, SemVer};
 
@@ -15,19 +17,55 @@ pub const ALL_CRATES: &[&str] = &["midrank", "mathglyph", "outlinemd", "scrollma
 const REQUIRED_FILES: &[&str] = &["README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"];
 const REQUIRED_PACKAGE_FILES: &[&str] = &["Cargo.toml", "README.md", "LICENSE-MIT", "LICENSE-APACHE"];
 
+/// Printed when `cargo xtask crate` runs without a subcommand.
+pub const HELP: &str = "\
+Usage: cargo xtask crate <subcommand> [args...]
+
+Subcommands:
+  status                        Show version, latest <crate>-v* tag, and changed files per crate
+  check [--quick] [<crate>...]  Verify metadata, packaging, tests, doctests, wasm, and docs
+  bump <crate> <version>        Bump crate Cargo.toml, root Cargo.toml, CHANGELOG.md, and Cargo.lock
+  notes <crate> [<version>]     Print release notes for <version> (default: crate Cargo.toml version)
+  version <crate>               Print <crate> version from crates/<crate>/Cargo.toml
+  tag <crate>                   Verify clean tree & checks, then create <crate>-v<version> tag
+  publish <crate> [--dry-run]   Run cargo publish --locked -p <crate> [--dry-run]
+";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CrateCommand {
+    /// Print [`HELP`].
+    Help,
     Status,
-    Check { quick: bool, crates: Vec<String> },
-    Bump { crate_name: String, version: String },
-    Notes { crate_name: String, version: Option<String> },
-    Version { crate_name: String },
-    Tag { crate_name: String },
-    Publish { crate_name: String, dry_run: bool },
+    Check {
+        quick: bool,
+        crates: Vec<String>,
+    },
+    Bump {
+        crate_name: String,
+        version: String,
+    },
+    Notes {
+        crate_name: String,
+        version: Option<String>,
+    },
+    Version {
+        crate_name: String,
+    },
+    Tag {
+        crate_name: String,
+    },
+    Publish {
+        crate_name: String,
+        dry_run: bool,
+    },
 }
 
 pub fn run(root: &Path, cmd: CrateCommand) -> Result<()> {
     match cmd {
+        CrateCommand::Help => {
+            print!("{HELP}");
+            Ok(())
+        }
         CrateCommand::Status => cmd_status(root),
         CrateCommand::Check { quick, crates } => cmd_check(root, quick, &crates),
         CrateCommand::Bump { crate_name, version } => cmd_bump(root, &crate_name, &version),
@@ -51,14 +89,23 @@ pub fn require_crate(name: &str) -> Result<()> {
 
 fn read_crate_version(root: &Path, crate_name: &str) -> Result<String> {
     let manifest_path = root.join("crates").join(crate_name).join("Cargo.toml");
-    let raw = fs::read_to_string(&manifest_path).with_context(|| format!("reading {}", manifest_path.display()))?;
-    let pkg = parse_package_table(&raw);
-    let version = pkg
-        .get("version")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .with_context(|| format!("missing package.version in {}", manifest_path.display()))?;
-    Ok(version.to_owned())
+    package_version(&manifest_path)
+}
+
+/// `package.version` from a manifest.
+fn package_version(manifest_path: &Path) -> Result<String> {
+    let raw = fs::read_to_string(manifest_path).with_context(|| format!("reading {}", manifest_path.display()))?;
+    let doc = parse_manifest(&raw, manifest_path)?;
+    doc.pointer("/package/version")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(str::to_owned)
+        .with_context(|| format!("missing package.version in {}", manifest_path.display()))
+}
+
+/// Parse a manifest, naming the file in the error.
+fn parse_manifest<'a>(raw: &'a str, path: &Path) -> Result<Value<'a>> {
+    toml_span::parse(raw).map_err(|err| anyhow::anyhow!("parsing {}: {err}", path.display()))
 }
 
 fn cmd_status(root: &Path) -> Result<()> {
@@ -118,7 +165,16 @@ fn cmd_check(root: &Path, quick: bool, requested: &[String]) -> Result<()> {
             &["doc", "--locked", "--no-deps", "--all-features", "-p", crate_name],
             &[("RUSTDOCFLAGS", "-D warnings --cfg docsrs")],
         )?;
-        run_cargo(root, &["package", "--locked", "--allow-dirty", "-p", crate_name], &[])?;
+        let patched = patched_direct_deps(root, crate_name)?;
+        if patched.is_empty() {
+            run_cargo(root, &["package", "--locked", "--allow-dirty", "-p", crate_name], &[])?;
+        } else {
+            eprintln!(
+                "warning: running `cargo package --no-verify` for {crate_name}; direct dependencies overridden in root [patch.crates-io]: {}",
+                patched.join(", ")
+            );
+            run_cargo(root, &["package", "--locked", "--allow-dirty", "--no-verify", "-p", crate_name], &[])?;
+        }
     }
 
     println!("check-crates: all checks passed ({})", crates.join(" "));
@@ -129,7 +185,7 @@ fn verify_crate_metadata_and_packages(root: &Path, crates: &[&str]) -> Result<()
     let mut errors = Vec::new();
     let root_manifest_path = root.join("Cargo.toml");
     let root_text = fs::read_to_string(&root_manifest_path).with_context(|| format!("reading {}", root_manifest_path.display()))?;
-    let ws_deps = parse_workspace_dep_versions(&root_text);
+    let ws_deps = parse_workspace_dep_versions(&root_text, &root_manifest_path)?;
 
     let col0_count = count_col0_versions(&root_text);
     if col0_count != 1 {
@@ -144,42 +200,41 @@ fn verify_crate_metadata_and_packages(root: &Path, crates: &[&str]) -> Result<()
             continue;
         }
         let manifest_raw = fs::read_to_string(&manifest_path).with_context(|| format!("reading {}", manifest_path.display()))?;
-        let pkg = parse_package_table(&manifest_raw);
+        let doc = parse_manifest(&manifest_raw, &manifest_path)?;
+        let pkg = doc.pointer("/package").and_then(Value::as_table);
+        let field = |key: &str| pkg.and_then(|table| table.get(key));
         let rel_manifest = format!("crates/{crate_name}/Cargo.toml");
 
-        if pkg.get("name").and_then(|v| v.as_str()) != Some(crate_name) {
+        if field("name").and_then(Value::as_str) != Some(crate_name) {
             errors.push(format!("{rel_manifest}: package.name must be '{crate_name}'"));
         }
-        if pkg.get("publish").and_then(|v| v.as_bool()) != Some(true) {
+        if field("publish").and_then(Value::as_bool) != Some(true) {
             errors.push(format!("{rel_manifest}: package.publish must be true"));
         }
-        let version = pkg.get("version").and_then(|v| v.as_str());
+        let version = field("version").and_then(Value::as_str);
         if !version.is_some_and(is_valid_crate_semver) {
             errors.push(format!("{rel_manifest}: package.version must match X.Y.Z or X.Y.Z-rc.N"));
         }
-        if pkg.get("license").and_then(|v| v.as_str()) != Some("MIT OR Apache-2.0") {
+        if field("license").and_then(Value::as_str) != Some("MIT OR Apache-2.0") {
             errors.push(format!("{rel_manifest}: package.license must be 'MIT OR Apache-2.0'"));
         }
-        if pkg.get("authors").and_then(|v| v.as_list()) != Some(&["Wesley Yang".to_owned()][..]) {
+        if string_list(field("authors")) != Some(vec!["Wesley Yang"]) {
             errors.push(format!("{rel_manifest}: package.authors must be ['Wesley Yang']"));
         }
-        if pkg.get("homepage").and_then(|v| v.as_str()) != Some("https://flowie.org") {
+        if field("homepage").and_then(Value::as_str) != Some("https://flowie.org") {
             errors.push(format!("{rel_manifest}: package.homepage must be 'https://flowie.org'"));
         }
-        if pkg.get("repository").and_then(|v| v.as_str()) != Some("https://github.com/wesleyel/flowie") {
+        if field("repository").and_then(Value::as_str) != Some("https://github.com/wesleyel/flowie") {
             errors.push(format!("{rel_manifest}: package.repository must be 'https://github.com/wesleyel/flowie'"));
         }
-        if !pkg.get("description").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+        if !field("description").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
             errors.push(format!("{rel_manifest}: package.description must be a non-empty string"));
         }
-        if pkg.get("readme").and_then(|v| v.as_str()) != Some("README.md") {
+        if field("readme").and_then(Value::as_str) != Some("README.md") {
             errors.push(format!("{rel_manifest}: package.readme must be 'README.md'"));
         }
         for key in ["keywords", "categories"] {
-            let ok = pkg
-                .get(key)
-                .and_then(|v| v.as_list())
-                .is_some_and(|list| (1..=5).contains(&list.len()) && list.iter().all(|s| !s.trim().is_empty()));
+            let ok = string_list(field(key)).is_some_and(|list| (1..=5).contains(&list.len()) && list.iter().all(|s| !s.trim().is_empty()));
             if !ok {
                 errors.push(format!("{rel_manifest}: package.{key} must contain 1..=5 non-empty strings"));
             }
@@ -305,6 +360,7 @@ fn cmd_notes(root: &Path, crate_name: &str, version_arg: Option<&str>) -> Result
 
 fn cmd_tag(root: &Path, crate_name: &str) -> Result<()> {
     require_crate(crate_name)?;
+    reject_if_patched(root, crate_name, "tag")?;
     let dirty = git_checked(root, &["status", "--porcelain"])?;
     if !dirty.is_empty() {
         bail!("working tree is not clean; commit or stash changes before tagging");
@@ -331,6 +387,7 @@ fn cmd_tag(root: &Path, crate_name: &str) -> Result<()> {
 
 fn cmd_publish(root: &Path, crate_name: &str, dry_run: bool) -> Result<()> {
     require_crate(crate_name)?;
+    reject_if_patched(root, crate_name, "publish")?;
     let mut extra_env: Vec<(&str, String)> = Vec::new();
     if std::env::var("CARGO_REGISTRY_TOKEN").ok().filter(|s| !s.is_empty()).is_none() {
         if let Some(tok) = std::env::var("CRATES_IO_TOKEN").ok().filter(|s| !s.is_empty()) {
@@ -368,176 +425,85 @@ fn count_col0_versions(manifest: &str) -> usize {
         .count()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TomlVal {
-    Str(String),
-    Bool(bool),
-    List(Vec<String>),
+/// The strings of a TOML array of strings.
+fn string_list<'a>(value: Option<&'a Value<'a>>) -> Option<Vec<&'a str>> {
+    value?.as_array()?.iter().map(Value::as_str).collect()
 }
 
-impl TomlVal {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    fn as_list(&self) -> Option<&[String]> {
-        match self {
-            Self::List(items) => Some(items),
-            _ => None,
-        }
-    }
-}
-
-fn parse_package_table(manifest: &str) -> std::collections::HashMap<String, TomlVal> {
+/// `[workspace.dependencies]` versions, whether written as `"0.1.0"` or `{ version = "0.1.0" }`.
+fn parse_workspace_dep_versions(root_manifest: &str, path: &Path) -> Result<std::collections::HashMap<String, String>> {
+    let doc = parse_manifest(root_manifest, path)?;
     let mut out = std::collections::HashMap::new();
-    let mut in_package = false;
-    let mut lines = manifest.lines().peekable();
-    while let Some(raw) = lines.next() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
+    let Some(table) = doc.pointer("/workspace/dependencies").and_then(Value::as_table) else { return Ok(out) };
+    for (name, value) in table {
+        let version = value.pointer("/version").and_then(Value::as_str).or_else(|| value.as_str());
+        if let Some(version) = version {
+            out.insert(name.name.to_string(), version.to_owned());
         }
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
-            in_package = strip_toml_comment(trimmed).trim() == "[package]";
-            continue;
+    }
+    Ok(out)
+}
+
+fn reject_if_patched(root: &Path, crate_name: &str, action: &str) -> Result<()> {
+    let patched = patched_direct_deps(root, crate_name)?;
+    if !patched.is_empty() {
+        bail!(
+            "cannot {action} '{crate_name}' while direct dependencies are overridden in root [patch.crates-io]: {}; remove the patch after upstream releases",
+            patched.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn patched_direct_deps(root: &Path, crate_name: &str) -> Result<Vec<String>> {
+    let root_path = root.join("Cargo.toml");
+    let root_text = fs::read_to_string(&root_path).with_context(|| format!("reading {}", root_path.display()))?;
+    let patched = parse_patched_crates_io(&root_text, &root_path)?;
+    if patched.is_empty() {
+        return Ok(Vec::new());
+    }
+    let crate_path = root.join("crates").join(crate_name).join("Cargo.toml");
+    let crate_text = fs::read_to_string(&crate_path).with_context(|| format!("reading {}", crate_path.display()))?;
+    let mut found = Vec::new();
+    for pkg in parse_direct_dep_packages(&crate_text, &crate_path)? {
+        if patched.contains(&pkg) && !found.contains(&pkg) {
+            found.push(pkg);
         }
-        if !in_package {
-            continue;
+    }
+    Ok(found)
+}
+
+fn parse_patched_crates_io(root_manifest: &str, path: &Path) -> Result<HashSet<String>> {
+    let doc = parse_manifest(root_manifest, path)?;
+    let table = doc.pointer("/patch/crates-io").and_then(Value::as_table);
+    Ok(table.map(|table| table.keys().map(|key| key.name.to_string()).collect()).unwrap_or_default())
+}
+
+fn parse_direct_dep_packages(crate_manifest: &str, path: &Path) -> Result<Vec<String>> {
+    const TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let doc = parse_manifest(crate_manifest, path)?;
+    let mut deps = Vec::new();
+    let mut collect = |table: &toml_span::value::Table<'_>| {
+        for (name, value) in table {
+            let package = value.pointer("/package").and_then(Value::as_str).unwrap_or(&name.name);
+            deps.push(package.to_owned());
         }
-        let code = strip_toml_comment(trimmed).trim().to_owned();
-        let Some((k, v)) = code.split_once('=') else {
-            continue;
-        };
-        let key = k.trim().to_owned();
-        let mut val_buf = v.trim().to_owned();
-        if val_buf.starts_with('[') && !val_buf.ends_with(']') {
-            for next_line in lines.by_ref() {
-                let piece = strip_toml_comment(next_line).trim();
-                val_buf.push(' ');
-                val_buf.push_str(piece);
-                if piece.ends_with(']') {
-                    break;
+    };
+    for name in TABLES {
+        if let Some(table) = doc.pointer(&format!("/{name}")).and_then(Value::as_table) {
+            collect(table);
+        }
+    }
+    if let Some(targets) = doc.pointer("/target").and_then(Value::as_table) {
+        for value in targets.values() {
+            for name in TABLES {
+                if let Some(table) = value.pointer(&format!("/{name}")).and_then(Value::as_table) {
+                    collect(table);
                 }
             }
         }
-        if let Some(parsed) = parse_toml_scalar_or_list(&val_buf) {
-            out.insert(key, parsed);
-        }
     }
-    out
-}
-
-fn parse_toml_scalar_or_list(raw: &str) -> Option<TomlVal> {
-    let v = raw.trim();
-    if v == "true" {
-        return Some(TomlVal::Bool(true));
-    }
-    if v == "false" {
-        return Some(TomlVal::Bool(false));
-    }
-    if let Some(s) = unquote_toml_string(v) {
-        return Some(TomlVal::Str(s));
-    }
-    if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        let mut items = Vec::new();
-        for part in split_toml_list(inner) {
-            let item = part.trim();
-            if item.is_empty() {
-                continue;
-            }
-            items.push(unquote_toml_string(item)?);
-        }
-        return Some(TomlVal::List(items));
-    }
-    None
-}
-
-fn split_toml_list(inner: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut in_quote = false;
-    let mut escaped = false;
-    for (idx, ch) in inner.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' && in_quote {
-            escaped = true;
-        } else if ch == '"' {
-            in_quote = !in_quote;
-        } else if ch == ',' && !in_quote {
-            parts.push(&inner[start..idx]);
-            start = idx + 1;
-        }
-    }
-    parts.push(&inner[start..]);
-    parts
-}
-
-fn unquote_toml_string(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return Some(inner.to_owned());
-    }
-    if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return Some(inner.to_owned());
-    }
-    None
-}
-
-fn parse_workspace_dep_versions(root_manifest: &str) -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
-    let mut in_ws_deps = false;
-    for raw in root_manifest.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
-            in_ws_deps = strip_toml_comment(trimmed).trim() == "[workspace.dependencies]";
-            continue;
-        }
-        if !in_ws_deps {
-            continue;
-        }
-        let code = strip_toml_comment(trimmed).trim();
-        let Some((name, rhs)) = code.split_once('=') else {
-            continue;
-        };
-        let rhs = rhs.trim();
-        if let Some(inner) = rhs.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            if let Some(ver) = extract_inline_table_version(inner) {
-                map.insert(name.trim().to_owned(), ver.to_owned());
-            }
-        }
-    }
-    map
-}
-
-fn extract_inline_table_version(inner: &str) -> Option<&str> {
-    for part in inner.split(',') {
-        let Some((k, v)) = part.split_once('=') else {
-            continue;
-        };
-        if k.trim() == "version" {
-            let v = v.trim();
-            if let Some(s) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-                return Some(s);
-            }
-        }
-    }
-    None
+    Ok(deps)
 }
 
 pub fn replace_package_version(manifest: &str, new_version: &str) -> Result<String> {
@@ -790,5 +756,35 @@ mod tests {
 
         let empty_cl = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0]\n\n- Initial.\n";
         assert!(promote_crate_changelog(empty_cl, "0.2.0", "2026-12-10", "midrank").is_err());
+    }
+
+    #[test]
+    fn detects_patched_direct_dependencies_only() {
+        let root_toml = "\
+[patch.crates-io]
+gpui-pre-macos = { path = \"third_party/gpui-pre-macos\" }
+ratex-parser = { git = \"https://github.com/wesleyel/RaTeX.git\", branch = \"feat/throw-on-error\" }
+";
+        let patched = parse_patched_crates_io(root_toml, Path::new("Cargo.toml")).unwrap();
+        assert!(patched.contains("gpui-pre-macos"));
+        assert!(patched.contains("ratex-parser"));
+
+        let scrollmap_toml = "\
+[dependencies]
+gpui = { package = \"gpui-pre\", version = \"=0.3.14\" }
+[target.'cfg(target_family = \"wasm\")'.dependencies]
+web-time = \"1\"
+";
+        let scrollmap_deps = parse_direct_dep_packages(scrollmap_toml, Path::new("Cargo.toml")).unwrap();
+        assert_eq!(scrollmap_deps, vec!["gpui-pre", "web-time"]);
+        assert!(scrollmap_deps.iter().all(|d| !patched.contains(d)));
+
+        let mathglyph_toml = "\
+[dependencies]
+ratex-parser = { version = \"0.1.16\", default-features = false }
+ttf-parser = \"0.25\"
+";
+        let mathglyph_deps = parse_direct_dep_packages(mathglyph_toml, Path::new("Cargo.toml")).unwrap();
+        assert!(mathglyph_deps.iter().any(|d| patched.contains(d)));
     }
 }

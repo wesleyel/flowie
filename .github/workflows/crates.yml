@@ -125,6 +125,8 @@ jobs:
     needs: verify
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && inputs.crate != 'all')
     runs-on: ubuntu-22.04
+    # The crates.io token lives in this environment; each publish waits for the maintainer's approval.
+    environment: release
     permissions:
       contents: write
       id-token: write

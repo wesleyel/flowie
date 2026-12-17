@@ -23,6 +23,14 @@ fn f(p: &Value, k: &str) -> Result<f32, String> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32).ok_or_else(|| format!("missing `{k}`"))
 }
 
+/// A parameter that may be absent, but must be a number when present.
+fn opt_f64(p: &Value, k: &str) -> Result<Option<f64>, String> {
+    match p.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("`{k}` must be a number")),
+    }
+}
+
 fn resolve_trashed_id(trashed: &[NodeId], raw: &str) -> Result<NodeId, String> {
     let trimmed = raw.trim().trim_start_matches("id:");
     if let Ok(full) = trimmed.parse::<NodeId>() {
@@ -50,6 +58,55 @@ fn resolve_trashed_id(trashed: &[NodeId], raw: &str) -> Result<NodeId, String> {
 pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Context<AppShell>) -> Result<String, String> {
     match method {
         "idle" => Ok(if idle() { "idle" } else { "busy" }.into()),
+        "state" => {
+            let sess = shell.session.read(cx);
+            let cfg = shell.config.read(cx).config();
+            let ph = shell.page_host.read(cx);
+            let np = ph.node_page.read(cx);
+            let route = match ph.active_route(cx) {
+                PageRoute::Node(_) => "node".to_string(),
+                PageRoute::Trash => "trash".to_string(),
+                PageRoute::WhatsNew => "whats_new".to_string(),
+                PageRoute::Settings(tab) => format!("settings:{}", tab.as_str()),
+            };
+            let zoom = if np.model.zoom == ROOT { "home".to_string() } else { np.model.zoom.to_string() };
+            Ok(json!({
+                "nodes": sess.ws.tree.len(),
+                "roots": sess.ws.tree.children(ROOT).len(),
+                "saved_searches": sess.saved_searches.len(),
+                "templates": sess.templates.len(),
+                "hide_completed": sess.hide_completed,
+                "route": route,
+                "zoom": zoom,
+                "display_rows": np.model.display.len(),
+                "query": np.model.query,
+                "sidebar_open": cfg.sidebar_open,
+                "sidebar_width": cfg.sidebar_width,
+                "reading_mode": np.reading_mode,
+                "toast": shell.toast,
+            })
+            .to_string())
+        }
+        "shortcuts" => {
+            let cfg = shell.config.read(cx).config();
+            let list: Vec<Value> = flowie_app::actions::keymap::rows()
+                .into_iter()
+                .filter_map(|spec| {
+                    let id = spec.shortcut_id?;
+                    let keys = flowie_app::actions::keymap::keys_for(id, cfg);
+                    let display: Vec<String> = keys.iter().map(|k| flowie_ui::platform::key_text(k)).collect();
+                    Some(json!({
+                        "id": id,
+                        "group": spec.group.id(),
+                        "label": spec.label(),
+                        "target": (spec.target)(),
+                        "keys": keys,
+                        "display": display,
+                    }))
+                })
+                .collect();
+            serde_json::to_string(&list).map_err(|e| e.to_string())
+        }
         "wipe" => {
             shell.shot_clear_overlays_and_toasts(cx);
             shell.config.update(cx, |store, cx| {
@@ -208,6 +265,19 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             Ok("zoomed".into())
         }
         "scroll" => {
+            if p.get("px").is_some() || p.get("ratio").is_some() {
+                let top_px = opt_f64(p, "px")?;
+                let ratio = opt_f64(p, "ratio")?;
+                let drag = p.get("drag").and_then(Value::as_bool);
+                shell.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| match (top_px, ratio) {
+                        (Some(top), _) => np.scroll_to_px(top, drag, cx),
+                        (_, Some(r)) => np.scroll_to_ratio(r, drag, cx),
+                        _ => np.scroll_to_px(0.0, drag, cx),
+                    });
+                });
+                return Ok("scrolled".into());
+            }
             let id = shell.agent_node(p, "id", cx)?;
             let ok = shell.page_host.update(cx, |ph, cx| {
                 ph.node_page.update(cx, |np, cx| {
@@ -223,6 +293,45 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
                 return Err("that bullet isn't on this page".into());
             }
             Ok("scrolled".into())
+        }
+        "sidebar_scroll" => {
+            if !shell.config.read(cx).config().sidebar_open {
+                return Err("the sidebar is closed".into());
+            }
+            let ratio = f(p, "ratio")?.clamp(0.0, 1.0);
+            shell.page_host.update(cx, |ph, cx| {
+                let handle = ph.sidebar.scroll_handle().0.borrow().base_handle.clone();
+                let max_y = f32::from(handle.max_offset().y).max(0.0);
+                handle.set_offset(point(handle.offset().x, px(-(max_y * ratio))));
+                cx.notify();
+            });
+            Ok("sidebar_scrolled".into())
+        }
+        "inline_query" => {
+            let id = shell.agent_node(p, "id", cx)?;
+            let req_page = p.get("page").and_then(Value::as_u64).map(|n| n as usize);
+            let expr = {
+                let sess = shell.session.read(cx);
+                // Code blocks never render query results, so pages set for them would be invisible.
+                if sess.ws.tree.kind(id) == BlockKind::Code {
+                    return Err("code blocks do not show inline queries".into());
+                }
+                let src = sess.ws.tree.node(sess.ws.tree.source(id));
+                markup::parse_inline_query(&src.text).ok_or("bullet is not an inline query")?.to_string()
+            };
+            let eval = |shell: &AppShell, cx: &gpui::App| shell.page_host.read(cx).node_page.read(cx).eval_inline_query_page(id, &expr, cx);
+            let mut view = eval(shell, cx);
+            if let Some(page) = req_page {
+                // Store only a page that exists, like the footer's own buttons do.
+                let page = page.min(view.page_count - 1);
+                shell.page_host.update(cx, |ph, cx| {
+                    ph.node_page.update(cx, |np, cx| {
+                        np.set_inline_query_page(id, page, cx);
+                    });
+                });
+                view = eval(shell, cx);
+            }
+            Ok(json!({ "page": view.page, "page_count": view.page_count, "total": view.all.len() }).to_string())
         }
         "caret" => {
             let id = shell.agent_node(p, "id", cx)?;

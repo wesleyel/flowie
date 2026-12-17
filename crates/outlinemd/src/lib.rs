@@ -62,7 +62,8 @@ pub mod markdown;
 pub mod opml;
 
 pub use markdown::{
-    image_path, is_fenced_display_math_block, parse_text, strip_inline_markup, to_markdown, to_plain_text, to_plain_text_with,
+    image_path, is_fenced_display_math_block, parse_document, parse_text, strip_inline_markup, to_markdown, to_plain_text,
+    to_plain_text_with,
 };
 #[cfg(feature = "opml")]
 pub use opml::{parse_opml, parse_opml_with_namespace, to_opml, to_opml_with_namespace, OpmlNamespace};
@@ -162,6 +163,80 @@ impl BlockKind {
     }
 }
 
+/// Per-bullet metadata written as a trailing `[…]` tag block (Outline MD v1).
+///
+/// ```text
+/// - 正文  [id:q5, star, collapsed, mirror:3f9a1c]
+/// - [at:3f9a1c] 改后的正文
+/// ```
+///
+/// Values stay strings: resolving a reference to a concrete [`Item::id`] is the application's
+/// job (short ids, labels, and defaults like `home` all live there).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Tags {
+    /// `id:label` — name this new bullet so later bullets in the same document can refer to it.
+    pub label: Option<String>,
+    /// `at:ref` — this line addresses an existing bullet (anchor in insert mode, target in patch mode).
+    pub at: Option<String>,
+    /// `after:ref` — insert or move right after that bullet.
+    pub after: Option<String>,
+    /// `parent:ref` — move under that bullet.
+    pub parent: Option<String>,
+    /// `index:n` — position under `parent`.
+    pub index: Option<usize>,
+    /// `mirror:ref` — make this a live mirror of `ref`.
+    pub mirror: Option<String>,
+    /// `unmirror` — turn a mirror back into an ordinary bullet holding its shown content.
+    pub unmirror: bool,
+    /// `kind:name` — force the block kind (`h1`, `todo`, `quote`, `code`, …).
+    pub kind: Option<BlockKind>,
+    /// `image:path` — image caption bullet reading `path`.
+    pub image: Option<String>,
+    /// `star` — add to the starred list.
+    pub star: bool,
+    /// `unstar` — remove from the starred list.
+    pub unstar: bool,
+    /// `collapsed` (`Some(true)`) / `expanded` (`Some(false)`).
+    pub collapsed: Option<bool>,
+    /// `done` — mark completed.
+    pub done: bool,
+    /// `open` — reopen a completed bullet.
+    pub open: bool,
+    /// `delete` — delete this bullet (patch mode).
+    pub delete: bool,
+}
+
+impl Tags {
+    /// Whether no tag is set.
+    pub fn is_empty(&self) -> bool {
+        self == &Tags::default()
+    }
+}
+
+/// Which grammar of Outline MD a document uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Mode {
+    /// Plain outline: every line becomes a bullet (anchors only place their children).
+    #[default]
+    Insert,
+    /// Edit list: every line addresses an existing bullet and changes only the fields it names.
+    Patch,
+}
+
+/// A parsed Outline MD document: its [`Mode`] and its top-level items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(bound = ""))]
+pub struct Document<Id = String> {
+    /// Insert or patch grammar.
+    pub mode: Mode,
+    /// Top-level items.
+    pub items: Vec<Item<Id>>,
+}
+
 /// A detached outline node and its subtree, generic over an optional node identifier `Id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -193,6 +268,9 @@ pub struct Item<Id = String> {
     /// Stored image filename or relative/URL path when `kind == BlockKind::Image`.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "String::is_empty"))]
     pub image: String,
+    /// Trailing `[…]` tag block metadata (Outline MD v1).
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Tags::is_empty"))]
+    pub tags: Tags,
 }
 
 impl<Id> Default for Item<Id> {
@@ -207,6 +285,7 @@ impl<Id> Default for Item<Id> {
             collapsed: false,
             children: Vec::new(),
             image: String::new(),
+            tags: Tags::default(),
         }
     }
 }

@@ -11,8 +11,9 @@ cargo xtask <command> [options]
 ## Architecture
 
 - [`src/lib.rs`](src/lib.rs): shared library core (`repo_root`, `workspace_version`, `SemVer`, `git_output` / `git_checked`, `TempDirGuard`, `command_exists`, `find_in_path`, `set_mode`) and public module exports.
-- [`src/main.rs`](src/main.rs): zero-dependency `std::env::args()` CLI parser and dispatcher.
-- Direct dependencies in [`Cargo.toml`](Cargo.toml): `anyhow`, `hex`, `sha2` (no proc-macros, no `clap`/`toml`/`serde_json`).
+- [`src/main.rs`](src/main.rs): `lexopt` CLI parsing and dispatch (no derive macros; `--flag=value` and non-UTF-8 paths just work).
+- `src/smoke.rs`: MCP replies are parsed with `tinyjson`; `src/crates_release.rs`: manifests are read with `toml-span` (span-tracking, no serde) while version bumps edit the original bytes so comments and layout survive.
+- Direct dependencies in [`Cargo.toml`](Cargo.toml): `anyhow`, `hex`, `sha2`, `lexopt`, `tinyjson`, `toml-span` — all proc-macro-free, so `cargo xtask` keeps its near-instant cold build.
 
 ---
 

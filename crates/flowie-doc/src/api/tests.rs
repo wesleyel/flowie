@@ -1301,7 +1301,7 @@ fn tutorial_seeding_runs_once_and_never_reseeds_after_deletion() {
     let mut outline = Outline::open(&db).unwrap();
     assert!(outline.should_seed_tutorial());
 
-    let md = "- Welcome {{#root}} {{star}}\n  - Tap a bullet\n";
+    let md = "- Welcome  [id:root, star]\n  - Tap a bullet\n";
     let root = outline.insert_tutorial(md, None, true);
     assert!(!outline.should_seed_tutorial());
     assert!(!outline.can_undo(), "seeding is not an undo step");

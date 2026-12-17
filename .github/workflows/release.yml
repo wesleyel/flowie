@@ -15,6 +15,11 @@ on:
           - macos
           - windows
           - linux
+      sign:
+        description: 'Sign and notarize macOS test packages (waits for the maintainer to approve the release environment)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,6 +75,10 @@ jobs:
     name: Package (macOS ${{ matrix.arch }})
     needs: prepare
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    # Signing and notarization secrets live in the release environment, which waits for the maintainer's
+    # approval. Tag releases always use it; manual test packages only when `sign` is ticked, so anyone with
+    # write access can build ad-hoc signed test packages and download them from the run's artifacts.
+    environment: ${{ (github.event_name == 'push' || inputs.sign) && 'release' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -251,6 +260,8 @@ jobs:
     name: Update Homebrew for the newest release
     needs: [prepare, publish]
     runs-on: ubuntu-latest
+    # The tap token lives in this environment, which only release tags can use.
+    environment: homebrew
     concurrency:
       group: flowie-homebrew
       cancel-in-progress: false

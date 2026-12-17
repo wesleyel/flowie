@@ -30,6 +30,12 @@ use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, ControlSize, ThemeRegi
 pub const PANEL_W: f32 = 540.;
 pub const PANEL_H: f32 = 320.;
 const PICKER_ROW_H: f32 = 30.;
+const SHADOW_BLUR_RADIUS: f32 = 3.;
+const SHADOW_OFFSET_X: f32 = 0.;
+const SHADOW_OFFSET_Y: f32 = 2.;
+
+// GPUI reserves three blur radii around the shadow shape.
+pub const PANEL_INSET: f32 = SHADOW_BLUR_RADIUS * 3. + SHADOW_OFFSET_Y;
 
 /// In-memory draft shared across Quick Capture open/dismiss cycles so pressing `Esc` or
 /// clicking another app preserves unsubmitted thoughts until saved or explicitly cleared.
@@ -1002,6 +1008,7 @@ impl QuickCapturePanel {
             .py(px(9. * k))
             .gap_2()
             .divider_t(&theme)
+            .rounded_b(theme.radius.xl - px(1.))
             .bg(theme.colors.elevated.opacity(0.55))
             .child(div().flex_1().min_w_0().truncate_line().text_size(theme.font_size.xs).text_color(theme.colors.faint).child(hint_text))
             .child(
@@ -1051,24 +1058,9 @@ impl Render for QuickCapturePanel {
         }
 
         if self.standalone_window {
-            if platform::OS == Os::Linux && matches!(window.window_decorations(), Decorations::Client { .. }) {
-                const INSET: f32 = 10.;
-                window.set_client_inset(px(INSET));
-                let shadow = BoxShadow {
-                    color: gpui::black().opacity(0.28),
-                    offset: point(px(0.), px(3.)),
-                    blur_radius: px(INSET - 2.),
-                    spread_radius: px(0.),
-                    inset: false,
-                };
-                return div()
-                    .key_context(key_ctx)
-                    .capture_key_down(cx.listener(Self::on_capture_key_down))
-                    .on_action(cx.listener(Self::on_dispatch_action))
-                    .size_full()
-                    .p(px(INSET))
-                    .child(div().size_full().rounded(theme.radius.lg).shadow(vec![shadow]).overflow_hidden().child(card))
-                    .into_any_element();
+            let linux_csd = platform::OS == Os::Linux && matches!(window.window_decorations(), Decorations::Client { .. });
+            if linux_csd {
+                window.set_client_inset(px(PANEL_INSET));
             }
             // Windows draws no edge around the window (see `hide_popup_border`), and macOS
             // draws its shadow and edge itself.
@@ -1077,10 +1069,19 @@ impl Render for QuickCapturePanel {
                 .capture_key_down(cx.listener(Self::on_capture_key_down))
                 .on_action(cx.listener(Self::on_dispatch_action))
                 .size_full()
-                .rounded(theme.radius.lg)
-                .when(platform::OS == Os::Windows, |d| d.border_1().border_color(theme.colors.border))
+                .rounded(theme.radius.xl)
                 .overflow_hidden()
                 .child(card)
+                .when(linux_csd || platform::OS == Os::Windows, |panel| {
+                    let shadow = BoxShadow {
+                        color: gpui::black().opacity(0.18),
+                        offset: point(px(SHADOW_OFFSET_X), px(SHADOW_OFFSET_Y)),
+                        blur_radius: px(SHADOW_BLUR_RADIUS),
+                        spread_radius: px(0.),
+                        inset: false,
+                    };
+                    div().size_full().p(px(PANEL_INSET)).child(panel.shadow(vec![shadow]))
+                })
                 .into_any_element();
         }
 

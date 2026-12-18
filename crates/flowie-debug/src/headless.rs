@@ -1348,6 +1348,111 @@ mod tests {
     }
 
     #[test]
+    fn headless_shot_toast_sets_and_clears() {
+        let (mut hcx, state) = open_test_headless(Workspace::new(Tree::new()), AppConfig::default(), 800.0, 600.0, 1.0, false);
+
+        let call_shot = |hcx: &mut HeadlessAppContext, method: &str, params: Value| -> String {
+            hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, method, &params, cx))).unwrap()
+        };
+
+        let (_, base_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+
+        assert_eq!(call_shot(&mut hcx, "toast", json!({ "text": "Ctrl+K · Quick Jump" })), "toast");
+        let (_, shown_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(shown_quads > base_quads, "expected toast to paint extra quads ({shown_quads} > {base_quads})");
+        let st_shown: Value = serde_json::from_str(&call_shot(&mut hcx, "state", json!({}))).unwrap();
+        assert_eq!(st_shown["toast"], "Ctrl+K · Quick Jump");
+
+        assert_eq!(call_shot(&mut hcx, "toast", json!({})), "cleared");
+        let (_, cleared_quads) = settle_window(&mut hcx, state.any_win, &state.shell);
+        assert!(cleared_quads < shown_quads, "expected fewer quads after clearing toast ({cleared_quads} < {shown_quads})");
+        let st_cleared: Value = serde_json::from_str(&call_shot(&mut hcx, "state", json!({}))).unwrap();
+        assert!(st_cleared["toast"].is_null());
+    }
+
+    fn run_shot(hcx: &mut HeadlessAppContext, state: &HeadlessWindowState, method: &str, params: Value) -> Result<String, String> {
+        let result = hcx.update(|cx| state.shell.update(cx, |s, cx| crate::shots::handle_shot(s, method, &params, cx)));
+        settle_window(hcx, state.any_win, &state.shell);
+        result
+    }
+
+    #[test]
+    fn headless_shot_capsule_opens_edits_and_renames_tag() {
+        let mut tree = Tree::new();
+        let first = tree.create_at(ROOT, 0, "Review #launch");
+        let second = tree.create_at(ROOT, 1, "Publish #launch");
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        run_shot(&mut hcx, &state, "caret", json!({ "id": second.to_string() })).unwrap();
+
+        let mut capsule = |params| run_shot(&mut hcx, &state, "capsule", params);
+        assert!(capsule(json!({ "confirm": true })).is_err());
+        capsule(json!({ "open": true })).unwrap();
+        let err = capsule(json!({ "text": "two words", "confirm": true })).unwrap_err();
+        assert!(err.contains("InvalidTag"), "{err}");
+        capsule(json!({ "text": "#ship" })).unwrap();
+        assert_eq!(capsule(json!({ "confirm": true })).unwrap(), "confirmed");
+
+        hcx.update(|cx| {
+            let page = state.shell.read(cx).page_host.read(cx).node_page.read(cx);
+            assert!(page.capsule_panel.is_none());
+            let tree = &state.shell.read(cx).session.read(cx).ws.tree;
+            assert_eq!(tree.node(first).text, "Review #ship");
+            assert_eq!(tree.node(second).text, "Publish #ship");
+        });
+    }
+
+    #[test]
+    fn headless_shot_capsule_rejects_invalid_requests_before_editing() {
+        let mut tree = Tree::new();
+        let id = tree.create_at(ROOT, 0, "See [Site](https://example.com)");
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        run_shot(&mut hcx, &state, "caret", json!({ "id": id.to_string(), "offset": 6 })).unwrap();
+        let mut capsule = |params| run_shot(&mut hcx, &state, "capsule", params);
+        assert!(capsule(json!({ "close": true })).is_err());
+        capsule(json!({ "open": true })).unwrap();
+
+        // An invalid field must never fall back to the link label.
+        for field in [json!(-1), json!("1"), json!(0.5), json!(2)] {
+            let err = capsule(json!({ "field": field, "text": "wrong" })).unwrap_err();
+            assert!(err.contains("field"), "{err}");
+        }
+        assert!(capsule(json!({ "close": true, "confirm": true })).is_err());
+        capsule(json!({ "field": 1, "text": "https://example.org", "confirm": true })).unwrap();
+        hcx.update(|cx| {
+            let tree = &state.shell.read(cx).session.read(cx).ws.tree;
+            assert_eq!(tree.node(id).text, "See [Site](https://example.org)");
+        });
+    }
+
+    #[test]
+    fn headless_shot_capsule_updates_calendar_and_restores_focus_on_close() {
+        let mut tree = Tree::new();
+        let id = tree.create_at(ROOT, 0, "Due 2026-01-15");
+        let (mut hcx, state) = open_test_headless(Workspace::new(tree), AppConfig::default(), 800.0, 600.0, 1.0, false);
+        run_shot(&mut hcx, &state, "caret", json!({ "id": id.to_string() })).unwrap();
+        run_shot(&mut hcx, &state, "capsule", json!({ "open": true })).unwrap();
+        let page = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.clone());
+
+        assert!(run_shot(&mut hcx, &state, "capsule", json!({ "text": "2026-02-30", "confirm": true })).is_err());
+        hcx.update(|cx| assert!(page.read(cx).capsule_panel.as_ref().unwrap().error.is_some()));
+        run_shot(&mut hcx, &state, "capsule", json!({ "text": "2026-03-15" })).unwrap();
+        hcx.update(|cx| {
+            let panel = page.read(cx).capsule_panel.as_ref().unwrap();
+            assert!(panel.error.is_none());
+            assert_eq!(panel.month, Some((2026, 3)));
+            let input = panel.fields[0].1.read(cx);
+            assert_eq!(input.selection(), input.text().len()..input.text().len());
+        });
+
+        assert_eq!(run_shot(&mut hcx, &state, "capsule", json!({ "close": true })).unwrap(), "closed");
+        hcx.update_window(state.any_win, |_, window, cx| {
+            assert!(page.read(cx).capsule_panel.is_none());
+            assert!(page.read(cx).focus.is_focused(window));
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn headless_shot_state_returns_flat_o1_fields() {
         let mut tree = Tree::new();
         let r1 = tree.create_at(ROOT, 0, "Root one");

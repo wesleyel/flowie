@@ -17,7 +17,7 @@ use crate::actions::keymap::KeymapEngine;
 use crate::agent;
 use crate::commands::{builtin::register_builtins, install_commands, CommandRegistry};
 use crate::debug_hooks::{self, HeadlessStart};
-use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_W};
+use crate::overlays::quick_capture::{QuickCaptureEvent, QuickCapturePanel, PANEL_H, PANEL_INSET, PANEL_W};
 use crate::services::file_service::FileService;
 use crate::share::{is_package, path_from_url};
 use crate::shell::agent_tools::start_agent;
@@ -221,7 +221,10 @@ impl CaptureWindowHost {
         *self.origin.borrow_mut() = CaptureOrigin::snapshot(main_active);
 
         let k = cx.theme().ui_scale;
-        let inset = if platform::OS == Os::Linux { 20.0 } else { 0.0 };
+        let inset = match platform::OS {
+            Os::Linux | Os::Windows => PANEL_INSET * 2.,
+            _ => 0.,
+        };
         let win_size = size(px((PANEL_W * k).round() + inset), px((PANEL_H * k).round() + inset));
         let display_id = active_display_id(cx);
         let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());

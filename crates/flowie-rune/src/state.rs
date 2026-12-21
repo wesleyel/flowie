@@ -1,0 +1,513 @@
+use crate::{
+    overlays::{Overlay, Panel},
+    sidebar::SidebarState,
+    storage::{self, Storage},
+};
+use flowie_core::{NodeId, ROOT, markup::plain_text};
+use flowie_doc::api::{BulletView, Outline, RowView, TrashView};
+use rune::{TextEdit, Tx};
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Prefs {
+    pub navigation: Option<crate::sidebar::SidebarPrefs>,
+    pub dark: bool,
+    pub zh: bool,
+    pub hide_completed: bool,
+    pub compact: bool,
+    pub sidebar: bool,
+    pub font_size: f32,
+    pub accent: usize,
+    pub recent: Vec<String>,
+    pub last: Option<String>,
+}
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            navigation: None,
+            dark: false,
+            zh: storage::chinese(),
+            hide_completed: false,
+            compact: false,
+            sidebar: true,
+            font_size: 17.,
+            accent: 1,
+            recent: Vec::new(),
+            last: None,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub(crate) struct NavItem {
+    pub id: String,
+    pub title: String,
+    pub depth: usize,
+    pub has_children: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Location {
+    root: Option<String>,
+    trash: bool,
+    filter: String,
+    scroll: f32,
+}
+
+pub struct State {
+    pub(crate) app_handle: Option<rune::AppHandle<State>>,
+    pub(crate) formulas: crate::formula::Cache,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) images: crate::picture::Cache,
+    pub(crate) doc: Outline,
+    pub(crate) store: Storage,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) sync: crate::sync::Sync,
+    pub(crate) prefs: Prefs,
+    pub(crate) root: Option<String>,
+    pub(crate) page: Option<BulletView>,
+    pub(crate) rows: Vec<RowView>,
+    pub(crate) branches: Vec<crate::outline::BranchInfo>,
+    pub(crate) tree: Vec<NavItem>,
+    pub(crate) recent: Vec<String>,
+    pub(crate) sidebar: SidebarState,
+    pub(crate) overlay: Overlay,
+    pub(crate) trash: bool,
+    pub(crate) trashed: Vec<TrashView>,
+    pub(crate) filter: String,
+    pub(crate) find: Option<crate::find::Find>,
+    pub(crate) editing: Option<String>,
+    pub(crate) field_key: Option<String>,
+    pub(crate) pressed_markup: Option<String>,
+    pub(crate) fields: HashMap<String, TextEdit>,
+    pub(crate) note_mode: bool,
+    pub(crate) hover: Option<String>,
+    pub(crate) lifting: Option<String>,
+    pub(crate) guide: Option<crate::reorder::Guide>,
+    pub(crate) drawer: bool,
+    pub(crate) narrow: Cell<bool>,
+    pub(crate) back: Vec<Location>,
+    pub(crate) forward: Vec<Location>,
+    pub(crate) selected: HashSet<String>,
+    pub(crate) selection_anchor: Option<String>,
+    pub(crate) touch_more: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) blocked: bool,
+    pub(crate) toast: Option<crate::chrome::Toast>,
+    pub(crate) revision: u64,
+    pub(crate) layout_revision: u64,
+    pub(crate) page_scroll: f32,
+    pub(crate) row_by_id: HashMap<String, usize>,
+    pub(crate) nav_by_id: HashMap<String, usize>,
+    long_page: bool,
+    pub(crate) slash: Option<usize>,
+}
+
+impl State {
+    pub(crate) fn load() -> Self {
+        if storage::preview() {
+            return Self::demo();
+        }
+        match Storage::open() {
+            Ok((store, doc)) => Self::new(store, doc, true),
+            Err(reason) => {
+                let mut s = Self::new(Storage::default(), Outline::in_memory(), false);
+                s.blocked = true;
+                s.error = Some(reason);
+                s
+            }
+        }
+    }
+
+    pub(crate) fn demo() -> Self {
+        Self::new(Storage::default(), Outline::in_memory(), true)
+    }
+
+    /// Exercise the actual importer and sidebar using a portable notebook.
+    /// No frame or script fixture may change an on-disk workspace.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
+    pub(crate) fn show_example(&mut self, dark: bool) {
+        if !storage::preview() {
+            return;
+        }
+        let mut doc = Outline::in_memory();
+        if doc.import_text(include_str!("../examples/river.md"), None).is_err() {
+            return;
+        }
+        let Some(id) = doc.ws.tree.children(ROOT).get(1).map(ToString::to_string) else { return };
+        let _ = doc.set_starred(&id, true);
+        let mut sample = Self::new(Storage::default(), doc, false);
+        sample.prefs.zh = true;
+        sample.prefs.dark = dark;
+        sample.root = Some(id.clone());
+        sample.sidebar.expand(&id);
+        sample.refresh(true);
+        sample.app_handle = self.app_handle.take();
+        *self = sample;
+    }
+
+    pub(crate) fn new(store: Storage, mut doc: Outline, seed: bool) -> Self {
+        let mut prefs = store.prefs();
+        prefs.hide_completed = doc.hide_completed();
+        let fresh = seed && doc.should_seed_tutorial();
+        let root = if fresh {
+            let welcome = if prefs.zh { include_str!("../tutorial/zh-CN.md") } else { include_str!("../tutorial/en.md") };
+            let text = if cfg!(any(target_os = "macos", target_os = "ios")) { welcome.replace("Ctrl +", "⌘ +") } else { welcome.into() };
+            Some(doc.insert_tutorial(&text, None, true))
+        } else {
+            prefs.last.clone().filter(|id| doc.bullet(id).is_ok())
+        };
+        let recent = prefs.recent.iter().filter(|id| doc.bullet(id).is_ok()).cloned().collect();
+        let mut state = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            sync: Default::default(),
+            app_handle: None,
+            formulas: Default::default(),
+            #[cfg(not(target_family = "wasm"))]
+            images: Default::default(),
+            doc,
+            store,
+            prefs,
+            root,
+            page: None,
+            rows: Vec::new(),
+            branches: Vec::new(),
+            tree: Vec::new(),
+            recent,
+            sidebar: SidebarState::default(),
+            overlay: Overlay::default(),
+            trash: false,
+            trashed: Vec::new(),
+            filter: String::new(),
+            find: None,
+            editing: None,
+            field_key: None,
+            pressed_markup: None,
+            fields: HashMap::new(),
+            note_mode: false,
+            hover: None,
+            lifting: None,
+            guide: None,
+            drawer: false,
+            narrow: Cell::new(false),
+            back: Vec::new(),
+            forward: Vec::new(),
+            layout_revision: 0,
+            page_scroll: 0.,
+            row_by_id: HashMap::new(),
+            nav_by_id: HashMap::new(),
+            long_page: false,
+            selected: HashSet::new(),
+            selection_anchor: None,
+            touch_more: false,
+            error: None,
+            blocked: false,
+            toast: None,
+            revision: 0,
+            slash: None,
+        };
+        state.refresh(true);
+        if !fresh && let Some(prefs) = &state.prefs.navigation {
+            state.sidebar.restore(prefs, &state.tree);
+        }
+        if fresh && let Some(id) = &state.root {
+            state.sidebar.expand(id);
+        }
+        if fresh {
+            state.persist();
+            state.save_local();
+        }
+        state
+    }
+
+    pub(crate) fn tr(&self, en: &'static str, zh: &'static str) -> &'static str {
+        if self.prefs.zh { zh } else { en }
+    }
+
+    pub(crate) fn title(&self) -> String {
+        if self.trash {
+            return self.tr("Trash", "回收站").into();
+        }
+        match self.page.as_ref() {
+            None => self.tr("Home", "首页").into(),
+            Some(v) => v.text.lines().find(|l| !l.trim().is_empty()).unwrap_or(self.tr("Untitled", "未命名")).to_string(),
+        }
+    }
+
+    pub(crate) fn persist(&mut self) {
+        if self.blocked {
+            return;
+        }
+        if let Err(e) = self.store.changed() {
+            self.error = Some(e)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::sync::pump(self);
+    }
+
+    pub(crate) fn flush(&mut self) {
+        if !self.blocked && self.flush_document() {
+            self.save_local()
+        }
+    }
+
+    // An interactive close can still be cancelled here. on_close / on_quit
+    // also flush for forced shutdowns but cannot keep a failed writer alive.
+    pub(crate) fn close_request(&mut self) -> rune::CloseResponse {
+        if self.flush_document() { rune::CloseResponse::Close } else { rune::CloseResponse::Defer }
+    }
+
+    pub(crate) fn quit_request(&mut self) -> rune::QuitResponse {
+        if self.flush_document() { rune::QuitResponse::Quit } else { rune::QuitResponse::Defer }
+    }
+
+    fn flush_document(&mut self) -> bool {
+        if self.blocked {
+            return true;
+        }
+        // Do not pump sync after the final SQLite barrier. Edits and sync
+        // callbacks already pump it, and a pull can enqueue new writes.
+        let warning = self.tr("Unsaved changes. Retry saving before closing.", "有更改未保存，请重试保存后再关闭。");
+        if let Err(e) = self.doc.flush().map_err(|e| e.to_string()).and_then(|()| self.store.changed()) {
+            self.error = Some(format!("{warning} {e}"));
+            return false;
+        }
+        if self.error.as_deref().is_some_and(|e| e.starts_with(warning)) {
+            self.error = None
+        }
+        true
+    }
+
+    fn save_local(&mut self) {
+        if self.blocked {
+            return;
+        }
+        self.prefs.recent.clone_from(&self.recent);
+        self.prefs.last.clone_from(&self.root);
+        self.prefs.navigation = Some(self.sidebar.snapshot());
+        if let Err(e) = self.store.save_prefs(&self.prefs) {
+            self.error = Some(e)
+        }
+    }
+    pub(crate) fn save_preferences(&mut self) {
+        if self.prefs.hide_completed != self.doc.hide_completed() {
+            self.doc.set_hide_completed(self.prefs.hide_completed);
+            self.refresh(false);
+            self.persist();
+        }
+        self.save_local();
+    }
+
+    fn nav_tree(&mut self) {
+        // Use document order, not the expanded outline. A closed page still has
+        // navigable children. Mirrors lead to their own page, never a recursive copy.
+        let tree = &self.doc.ws.tree;
+        let mut stack: Vec<_> = tree.children(ROOT).iter().rev().map(|&id| (id, 0usize)).collect();
+        self.sidebar.invalidate();
+        self.tree.clear();
+        self.nav_by_id.clear();
+        while let Some((id, depth)) = stack.pop() {
+            let node = tree.node(tree.source(id));
+            let children = tree.children(id);
+            let title = plain_text(node.text.lines().next().unwrap_or(""));
+            let key = id.to_string();
+            self.nav_by_id.insert(key.clone(), self.tree.len());
+            self.tree.push(NavItem { id: key, title, depth, has_children: !children.is_empty() });
+            stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+        }
+        if let Some(id) = self.root.as_deref() {
+            self.sidebar.reveal(&self.tree, id);
+        }
+        self.recent.retain(|id| self.doc.bullet(id).is_ok());
+    }
+
+    pub(crate) fn virtualized(&self) -> bool {
+        self.long_page
+    }
+
+    pub(crate) fn refresh(&mut self, structure: bool) {
+        let keep = if self.filter.is_empty() { None } else { self.editing.clone() };
+        self.refresh_for_edit(structure, keep.as_deref());
+    }
+
+    pub(crate) fn refresh_for_edit(&mut self, structure: bool, keep: Option<&str>) {
+        self.page = self.root.as_deref().and_then(|id| self.doc.bullet(id).ok());
+        if self.page.is_none() {
+            self.root = None
+        }
+        if structure {
+            self.nav_tree();
+        }
+        if self.trash {
+            self.rows.clear();
+            self.trashed = self.doc.trashed();
+        } else {
+            self.trashed.clear();
+            let query = (!self.filter.trim().is_empty()).then_some(self.filter.as_str());
+            match self.doc.page_matching_keeping(self.root.as_deref(), query, keep) {
+                Ok(rows) => self.rows = rows,
+                Err(e) => {
+                    self.rows.clear();
+                    self.error = Some(e.to_string())
+                }
+            }
+        }
+        self.branches = crate::outline::branches(&self.rows);
+        self.long_page = self.rows.len() > 96 || self.rows.iter().filter(|r| r.image.is_some()).take(9).count() > 8;
+        self.row_by_id.clear();
+        self.row_by_id.extend(self.rows.iter().enumerate().map(|(i, r)| (r.id.clone(), i)));
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        self.revision = self.revision.wrapping_add(1);
+        if !self.selected.is_empty() {
+            let ids: HashSet<_> = self.rows.iter().map(|r| r.id.as_str()).collect();
+            self.selected.retain(|id| ids.contains(id.as_str()));
+        }
+        // A preference or remote update can reflow the page while the IME owns
+        // the active field. Reuse it only while that exact text is still shown.
+        if let Some(id) = self.editing.as_deref() {
+            match self.raw(id, self.note_mode) {
+                None => self.settle(),
+                Some(raw) => {
+                    if let Some(k) = self.field_key.as_ref()
+                        && self.fields.get(k).is_none_or(|edit| edit.text != raw)
+                    {
+                        let e = TextEdit::new(raw);
+                        self.fields.insert(k.clone(), e);
+                        self.slash = None;
+                    }
+                }
+            }
+        } else {
+            self.fields.clear();
+        }
+        self.hover = None;
+    }
+
+    pub(crate) fn title_raw(&self) -> &str {
+        self.page_text(false)
+    }
+    pub(crate) fn page_text(&self, note: bool) -> &str {
+        self.root
+            .as_ref()
+            .and_then(|s| s.parse::<NodeId>().ok())
+            .map(|id| {
+                let node = self.doc.ws.tree.node(self.doc.ws.tree.source(id));
+                if note { node.note.as_str() } else { node.text.as_str() }
+            })
+            .unwrap_or("")
+    }
+
+    fn here(&self) -> Location {
+        Location { root: self.root.clone(), trash: self.trash, filter: self.filter.clone(), scroll: self.page_scroll }
+    }
+    fn navigate(&mut self, dest: Location, tx: &mut Tx, record: bool) {
+        if !dest.trash && dest.root.as_ref().is_some_and(|id| self.doc.bullet(id).is_err()) {
+            self.hint(self.tr("This page is no longer available", "此页面已不可用"));
+            return;
+        }
+        self.settle();
+        self.find = None;
+        self.drawer = false;
+        self.overlay.close();
+        self.selected.clear();
+        self.selection_anchor = None;
+        self.toast = None;
+        tx.blur();
+        if record && (self.root != dest.root || self.trash != dest.trash || self.filter != dest.filter) {
+            self.back.push(self.here());
+            if self.back.len() > 100 {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.root = dest.root;
+        self.trash = dest.trash;
+        self.filter = dest.filter;
+        if let Some(id) = self.root.as_deref() {
+            self.recent.retain(|x| x != id);
+            self.recent.insert(0, id.to_owned());
+            self.recent.truncate(12);
+            self.sidebar.reveal(&self.tree, id);
+        }
+        self.refresh(false);
+        self.save_local();
+        self.page_scroll = dest.scroll;
+        tx.scroll_to_instant("page-scroll", 0., dest.scroll);
+    }
+    pub(crate) fn go(&mut self, root: Option<String>, tx: &mut Tx) {
+        self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0. }, tx, true);
+    }
+    pub(crate) fn move_history(&mut self, back: bool, tx: &mut Tx) {
+        while let Some(loc) = if back { self.back.pop() } else { self.forward.pop() } {
+            if loc.root.as_deref().is_some_and(|id| self.doc.bullet(id).is_err()) {
+                continue;
+            }
+            if back {
+                self.forward.push(self.here())
+            } else {
+                self.back.push(self.here())
+            }
+            self.navigate(loc, tx, false);
+            break;
+        }
+    }
+    pub(crate) fn today(&mut self, tx: &mut Tx) {
+        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        self.open_journal(&day, tx);
+    }
+    pub(crate) fn open_journal(&mut self, day: &str, tx: &mut Tx) {
+        match self.doc.open_day(day).and_then(|_| self.doc.journal_day(day)) {
+            Ok(Some(id)) => {
+                self.refresh(true);
+                self.persist();
+                self.go(Some(id), tx);
+            }
+            Ok(None) => {}
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+    pub(crate) fn show_trash(&mut self, tx: &mut Tx) {
+        self.navigate(Location { root: None, trash: true, filter: String::new(), scroll: 0. }, tx, true)
+    }
+    pub(crate) fn apply_filter(&mut self, query: String, tx: &mut Tx) {
+        tx.instant();
+        self.navigate(Location { root: self.root.clone(), trash: false, filter: query, scroll: 0. }, tx, true)
+    }
+    pub(crate) fn toggle_sidebar(&mut self) {
+        if self.narrow.get() {
+            self.drawer = !self.drawer
+        } else {
+            self.prefs.sidebar = !self.prefs.sidebar;
+            self.save_local()
+        }
+    }
+    pub(crate) fn open(&mut self, panel: Panel, tx: &mut Tx) {
+        self.find = None;
+        self.drawer = false;
+        self.slash = None;
+        self.toast = None;
+        self.overlay.open(panel, tx);
+    }
+    pub(crate) fn close_panel(&mut self, tx: &mut Tx) {
+        self.overlay.close();
+        self.restore_focus(tx);
+    }
+    pub(crate) fn restore_focus(&self, tx: &mut Tx) {
+        if let Some(key) = &self.field_key {
+            tx.focus(key.clone(), false);
+        } else {
+            tx.blur();
+        }
+    }
+    pub(crate) fn toggle_star(&mut self, id: &str) {
+        match self.doc.bullet(id).and_then(|v| self.doc.set_starred(id, !v.starred)) {
+            Ok(()) => {
+                self.page = self.root.as_deref().and_then(|root| self.doc.bullet(root).ok());
+                self.persist();
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+}

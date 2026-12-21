@@ -1,0 +1,236 @@
+//! The native Flowie server session is opt-in. Only the server's normalized URL and
+//! the document engine's usual sync metadata go to SQLite. Credentials do not.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use flowie_doc::SyncDriver;
+use flowie_sync::http::HttpBackend;
+use rune::{TextEdit, Tx};
+use url::Url;
+
+use crate::State;
+
+#[cfg(target_os = "android")]
+mod android;
+mod backend;
+mod dialog;
+#[cfg(test)]
+mod tests;
+mod tutorial;
+
+pub(crate) use dialog::view;
+
+const ZONE: &str = "outline";
+
+pub(crate) struct Sync {
+    visible: bool,
+    server: TextEdit,
+    token: TextEdit,
+    issue: Option<Issue>,
+    session: Option<Session>,
+}
+
+impl Default for Sync {
+    fn default() -> Self {
+        Self { visible: false, server: TextEdit::default(), token: TextEdit::default().secure(), issue: None, session: None }
+    }
+}
+
+impl Sync {
+    pub(crate) fn visible(&self) -> bool {
+        self.visible
+    }
+
+    fn clear_token(&mut self) {
+        // Replacing the edit also discards its selection, composition and undo state.
+        self.token = TextEdit::default().secure();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Issue {
+    Address,
+    Token,
+    Storage,
+    Unavailable,
+    #[cfg(target_os = "android")]
+    Trust,
+}
+
+struct Session {
+    driver: SyncDriver,
+    live: Arc<AtomicBool>,
+    initial_pull: bool,
+    tutorial: Option<String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // A worker may still be in retry backoff. Prevent any new requests after Stop.
+        self.live.store(false, Ordering::Release);
+    }
+}
+
+fn endpoint(input: &str) -> Option<String> {
+    let raw = input.trim_matches(' ');
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\\') {
+        return None;
+    }
+    let (scheme, rest) = raw.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() || authority.contains('@') || authority.ends_with(':') {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if !scheme.eq_ignore_ascii_case(url.scheme())
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    // Reject shortened, numeric and encoded aliases that a URL parser can turn into loopback.
+    let literal = authority.eq_ignore_ascii_case(host)
+        || authority.rsplit_once(':').is_some_and(|(name, port)| name.eq_ignore_ascii_case(host) && port.parse::<u16>().is_ok());
+    let local = literal && matches!(host, "127.0.0.1" | "[::1]" | "localhost");
+    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+        return None;
+    }
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub(crate) fn open(s: &mut State, tx: &mut Tx) {
+    if s.blocked || s.sync.visible {
+        return;
+    }
+    s.drawer = false;
+    s.overlay.close();
+    s.slash = None;
+    s.toast = None;
+    s.sync.visible = true;
+    s.sync.issue = None;
+    // Do not summon a mobile keyboard before the user has read the consent text.
+    tx.focus("sync-close", false);
+}
+
+fn close(s: &mut State, tx: &mut Tx) {
+    s.sync.visible = false;
+    s.sync.issue = None;
+    s.sync.clear_token();
+    s.restore_focus(tx);
+}
+
+fn stop(s: &mut State, tx: &mut Tx) {
+    s.sync.session = None;
+    s.sync.clear_token();
+    s.sync.issue = None;
+    tx.focus("sync-close", false);
+}
+
+fn start(s: &mut State, tx: &mut Tx) {
+    if !s.sync.visible || s.blocked || s.sync.session.is_some() || s.sync.server.is_composing() || s.sync.token.is_composing() {
+        return;
+    }
+    let Some(server) = endpoint(&s.sync.server.text) else {
+        s.sync.issue = Some(Issue::Address);
+        tx.focus("sync-server", false);
+        return;
+    };
+    let token = s.sync.token.text.trim_matches(' ');
+    if !valid_token(token) {
+        s.sync.issue = Some(Issue::Token);
+        tx.focus("sync-token", false);
+        return;
+    }
+    let Some(handle) = s.app_handle.clone() else {
+        s.sync.issue = Some(Issue::Unavailable);
+        return;
+    };
+    if s.doc.flush().is_err() {
+        s.sync.issue = Some(Issue::Storage);
+        return;
+    }
+
+    #[cfg(target_os = "android")]
+    let client = if server.starts_with("https://") {
+        let Some(client) = android::issuers().and_then(|roots| HttpBackend::new_android_no_redirects(&server, ZONE, token, roots)) else {
+            s.sync.issue = Some(Issue::Trust);
+            return;
+        };
+        client
+    } else {
+        // Only the explicit loopback URLs accepted by endpoint() can reach this branch.
+        HttpBackend::new_no_redirects(&server, ZONE, token)
+    };
+    #[cfg(target_os = "android")]
+    let connect = || client.clone();
+    #[cfg(not(target_os = "android"))]
+    let connect = || HttpBackend::new_no_redirects(&server, ZONE, token);
+
+    s.doc.ws.use_remote(&format!("{server}#{ZONE}"));
+    let live = Arc::new(AtomicBool::new(true));
+    let wake = live.clone();
+    let driver = SyncDriver::start(
+        &s.doc.ws,
+        || Box::new(backend::Guarded::new(connect(), live.clone())),
+        move || {
+            let wake = wake.clone();
+            handle.update(move |s, _| {
+                if wake.load(Ordering::Acquire) {
+                    pump(s);
+                }
+            });
+        },
+    );
+    s.sync.clear_token();
+    s.sync.issue = None;
+    s.sync.server = TextEdit::new(server);
+    tx.focus("sync-stop", false);
+    attach(s, driver, live);
+}
+
+fn attach(s: &mut State, mut driver: SyncDriver, live: Arc<AtomicBool>) {
+    let tutorial = if s.doc.ws.cursor().is_none() { s.doc.untouched_tutorial() } else { None };
+    // Require a successful first read before posting any local notes or image data.
+    driver.hold_saves();
+    s.sync.session = Some(Session { driver, live, initial_pull: true, tutorial });
+    pump(s);
+}
+
+/// Called on the application thread after local writes and by the two driver's wake callbacks.
+pub(crate) fn pump(s: &mut State) {
+    let Some(session) = s.sync.session.as_mut() else { return };
+    let before = s.doc.ws.sync.prefs_revision();
+    let mut changed = session.driver.pump(&mut s.doc.ws);
+    if session.initial_pull && session.driver.caught_up() {
+        // The document engine checks again that the tutorial is still untouched. Avoid
+        // removing a row under a live composition that has not reached the document yet.
+        if session.tutorial.is_none() || !s.fields.values().any(TextEdit::is_composing) {
+            if let Some(id) = session.tutorial.take()
+                && session.driver.received() != 0
+                && tutorial::matches_seed(&s.doc, s.prefs.zh, &id)
+            {
+                changed |= s.doc.discard_tutorial(&id);
+            }
+            session.initial_pull = false;
+            session.driver.release_saves();
+            changed |= session.driver.pump(&mut s.doc.ws);
+        }
+    }
+    if changed || before != s.doc.ws.sync.prefs_revision() {
+        refresh(s);
+    }
+}
+
+/// Incoming edits to the actively edited record are held by Workspace::begin_edit.
+/// Keep its Rune buffer so unrelated remote changes cannot reset composition or the caret.
+pub(crate) fn refresh(s: &mut State) {
+    s.refresh(true);
+}

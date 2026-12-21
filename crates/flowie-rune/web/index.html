@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf7f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#202023" media="(prefers-color-scheme: dark)">
+  <title>Flowie</title>
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="preload" href="./fonts/FlowieSymbols.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="modulepreload" href="./flowie.js">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #faf7f6;
+      --text: #28282c;
+      --muted: #646468;
+      --accent: #2864cb;
+      --rune-sans: system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font: 15px/1.55 var(--rune-sans);
+      color: var(--text);
+      background: var(--paper);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --paper: #202023; --text: #f6f5f4; --muted: #b9b8bd; --accent: #92baff; }
+    }
+    body { margin: 0; }
+    #startup, #warning { position: fixed; z-index: 2147483647; background: var(--paper); }
+    #startup:not([hidden]) { inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; }
+    #status { color: var(--muted); max-width: 32em; overflow-wrap: anywhere; }
+    #warning:not([hidden]) {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 14px;
+      left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 64px);
+      top: calc(12px + env(safe-area-inset-top)); padding: 10px 16px; border-radius: 14px;
+      box-shadow: 0 2px 20px rgb(0 0 0 / 18%);
+    }
+    button { font: inherit; color: var(--accent); background: transparent; border: 0; padding: 10px; cursor: pointer; }
+    button:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div id="startup">
+    <strong>Flowie</strong>
+    <p id="status" role="status"></p>
+    <button id="reload" hidden></button>
+    <noscript>Enable JavaScript to open Flowie. 请启用 JavaScript 以打开 Flowie。</noscript>
+  </div>
+  <div id="warning" role="alert" hidden>
+    <span id="message"></span>
+    <button id="retry"></button>
+    <button id="download"></button>
+  </div>
+  <script type="module" src="./loader.js"></script>
+</body>
+</html>

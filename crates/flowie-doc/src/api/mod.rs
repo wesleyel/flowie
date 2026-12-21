@@ -100,8 +100,9 @@ impl Outline {
         ViewOptions { hide_completed: self.hide_completed, query, ..Default::default() }
     }
 
-    fn page_rows(&mut self, root: NodeId, query: Option<Query>) -> Vec<Row> {
-        let (rows, virtuals) = flatten_mapped(&self.ws.tree, root, &self.view(query));
+    fn page_rows(&mut self, root: NodeId, query: Option<Query>, keep_visible: Option<NodeId>) -> Vec<Row> {
+        let view = ViewOptions { keep_visible, ..self.view(query) };
+        let (rows, virtuals) = flatten_mapped(&self.ws.tree, root, &view);
         self.ws.tree.add_virtuals(virtuals);
         rows
     }
@@ -138,12 +139,19 @@ impl Outline {
     /// [`page`](Self::page), with a search `query` (the desktop's syntax: words, "phrases",
     /// #tags, is:todo…): the rows that match and the bullets above them. A blank query is none.
     pub fn page_matching(&mut self, root: Option<&str>, query: Option<&str>) -> Result<Vec<RowView>, Error> {
+        self.page_matching_keeping(root, query, None)
+    }
+
+    /// Keep the active row (for example the empty second half of a split) in a filtered
+    /// outline until focus changes. The filter and document are otherwise unchanged.
+    pub fn page_matching_keeping(&mut self, root: Option<&str>, query: Option<&str>, active: Option<&str>) -> Result<Vec<RowView>, Error> {
         let root = self.page_root(root)?;
         let query = query.filter(|q| !q.trim().is_empty()).map(|q| self.parse_query(q));
+        let keep = query.as_ref().and(active).map(parse).transpose()?;
         let hide_completed = self.hide_completed;
         let mut numbering = Numbering::default();
         Ok(self
-            .page_rows(root, query)
+            .page_rows(root, query, keep)
             .into_iter()
             .filter_map(|row| rows::row_view(&self.ws, &mut numbering, row.id, row.depth, hide_completed))
             .collect())
@@ -186,7 +194,7 @@ impl Outline {
                 Some(depth) => Some(depth),
                 None => {
                     if page.is_none() {
-                        page = Some(self.page_rows(root, None));
+                        page = Some(self.page_rows(root, None, None));
                     }
                     page.as_ref().and_then(|rows| rows.iter().find(|row| row.id == id)).map(|row| row.depth)
                 }
@@ -351,9 +359,10 @@ impl Outline {
         })
     }
 
-    /// Move a bullet and what is under it to the Trash. An undo step.
+    /// Move a bullet and what is under it to the Trash. Deleting a mirror removes
+    /// the mirror itself, just like deleting it in a multi-row selection. An undo step.
     pub fn delete(&mut self, id: &str) -> Result<EditOutcome, Error> {
-        self.edit(id, |ws, id| {
+        self.edit_row(id, |ws, id| {
             ws.tree.trash(id);
             ws.commit_with_imports(None, None, None);
             None

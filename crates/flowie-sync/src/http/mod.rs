@@ -60,6 +60,7 @@ pub fn agent_no_redirects(connect_timeout: Duration, read_timeout: Duration) -> 
 }
 
 /// One outline (zone) on a self-hosted server.
+#[cfg_attr(target_os = "android", derive(Clone))]
 pub struct HttpBackend {
     base: String,
     zone: String,
@@ -73,11 +74,30 @@ impl HttpBackend {
     /// `base` is the server's URL (`https://sync.example.com`), `zone` the outline's name on
     /// it, `token` this device's token.
     pub fn new(base: &str, zone: &str, token: &str) -> Self {
+        Self::with_agent(base, zone, token, agent(Duration::from_secs(10), Duration::from_secs(90)))
+    }
+
+    /// Send data only to the origin the user has configured. A redirect
+    /// should never cause a second request containing outline content.
+    pub fn new_no_redirects(base: &str, zone: &str, token: &str) -> Self {
+        Self::with_agent(base, zone, token, agent_no_redirects(Duration::from_secs(10), Duration::from_secs(90)))
+    }
+
+    /// Android's TrustManagerFactory provides this app's accepted system issuers as DER.
+    /// Keep that trust store scoped to this session. No certificates means no connection.
+    #[cfg(target_os = "android")]
+    pub fn new_android_no_redirects(base: &str, zone: &str, token: &str, issuers: Vec<Vec<u8>>) -> Option<Self> {
+        let connector = tls::android_connector(issuers)?;
         let agent = ureq::AgentBuilder::new()
-            .tls_connector(Arc::new(SharedTls(tls::connector())))
+            .tls_connector(Arc::new(SharedTls(connector)))
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(90))
+            .redirects(0)
             .build();
+        Some(Self::with_agent(base, zone, token, agent))
+    }
+
+    fn with_agent(base: &str, zone: &str, token: &str, agent: ureq::Agent) -> Self {
         HttpBackend {
             base: base.trim_end_matches('/').to_string(),
             zone: zone.to_string(),

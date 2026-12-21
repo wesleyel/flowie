@@ -12,6 +12,10 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **Rune preview**
+  - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
+  - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.
+  - **Day and night** — The sidebar keeps its four shortcuts and animated landscape. A quieter header leaves room for the current page and its parents.
 - **Outline**
   - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.

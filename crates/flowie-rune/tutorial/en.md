@@ -1,0 +1,22 @@
+- Start with a line  [id:welcome, star]
+  Click a line to write. Drag a dot to move it.
+  - ## Follow an idea  [id:ideas]
+    - Catch the sunrise this weekend  #ideas
+      - Find a hill with an open view
+      - Record the sounds of the city at five in the morning
+    - Try moving this line up
+      Drag the dot to change the order. Move right to nest it under another line.
+  - ## Today's list  [id:tasks]
+    - [x] Open my first outline
+    - [ ] Write down one thing I want to do today
+    - [ ] Break it down into two small steps
+  - ## Explore further  [id:tools]
+    - Click this dot to open a page  [collapsed, id:page]
+      - Now there's just one branch in view.
+      - Use the path at the top to go back to your outline.
+    - Keyboard shortcuts  [collapsed]
+      - Enter adds a bullet. Shift + Enter starts a new line.
+      - Tab indents. Shift + Tab brings a bullet back one level.
+      - Ctrl + Enter toggles completion.
+      - Ctrl + K opens search. Ctrl + Shift + K shows all commands.
+    - Type `/` for formats or `[[` to link to [today's list](flowie:@tasks)

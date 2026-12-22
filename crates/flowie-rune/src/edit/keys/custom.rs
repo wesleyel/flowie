@@ -3,6 +3,7 @@
 //! retain their structural, clipboard, selection and journal shortcuts.
 use super::{Action, Action::*, Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, TextFormat, Tx, bindings};
 use crate::format_bar::ColorCommand;
+use flowie_editor::page_model::PageDepthStep;
 use flowie_editor::shortcuts::{canonicalize_stroke, is_character_producing_stroke, split_stroke};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -78,6 +79,8 @@ pub(crate) const EDITING: &[(Action, &str)] = &[
     (Levels(2), "level-2"),
     (Levels(3), "level-3"),
     (Levels(u32::MAX), "expand-all"),
+    (StepDepth(PageDepthStep::More), "expand-one-level"),
+    (StepDepth(PageDepthStep::Less), "collapse-one-level"),
     (Complete, "complete"),
     (HideCompleted, "toggle-completed"),
     (CopyPlain, "copy-plain"),

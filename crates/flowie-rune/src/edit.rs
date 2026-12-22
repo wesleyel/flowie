@@ -10,6 +10,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Mods, TextEdit
 
 mod clipboard;
 pub(crate) use clipboard::Clipboard;
+mod depth;
 mod history;
 pub(crate) mod keys;
 mod rich;

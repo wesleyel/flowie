@@ -2,6 +2,7 @@
 use super::{Insertion, Panel, Placement, State, Tx, switch_panel};
 use crate::format_bar::ColorCommand;
 use flowie_doc::api::{ExportFormat, TextFormat};
+use flowie_editor::page_model::PageDepthStep;
 
 #[cfg(test)]
 mod tests;
@@ -80,6 +81,7 @@ pub(crate) enum Action {
     Home,
     Trash,
     Levels(u32),
+    StepDepth(PageDepthStep),
     ToggleSidebar,
     HideCompleted,
     ToggleDark,
@@ -197,6 +199,8 @@ pub(super) const COMMANDS: &[Action] = &[
     Action::Package,
     Action::Undo,
     Action::Redo,
+    Action::StepDepth(PageDepthStep::More),
+    Action::StepDepth(PageDepthStep::Less),
     Action::Levels(1),
     Action::Levels(2),
     Action::Levels(3),
@@ -276,6 +280,8 @@ impl Action {
             Levels(2) => ("two-levels", "list-tree", "Show two levels", "展开两级"),
             Levels(3) => ("three-levels", "list-tree", "Show three levels", "展开三级"),
             Levels(_) => ("all-levels", "list-chevrons-up-down", "Expand all", "展开全部"),
+            StepDepth(PageDepthStep::More) => ("expand-one-level", "chevron-down", "Expand one more level", "再展开一级"),
+            StepDepth(PageDepthStep::Less) => ("collapse-one-level", "chevron-right", "Collapse one level", "收起一级"),
             ToggleSidebar => ("sidebar", "panel-left", "Toggle sidebar", "切换侧栏"),
             HideCompleted if s.prefs.hide_completed => ("completed", "eye", "Show completed", "显示已完成条目"),
             HideCompleted => ("completed", "check-check", "Hide completed", "隐藏已完成条目"),
@@ -396,6 +402,7 @@ impl Action {
             }
             Templates => !s.blocked && !s.trash,
             Levels(_) => !s.trash && s.filter.is_empty() && s.folded.is_some(),
+            StepDepth(_) => s.can_step_depth(),
             SelectAll => !s.trash && !s.rows.is_empty(),
             Sync => !s.blocked,
             Exchange | Import | Paste => !s.trash && !s.blocked,
@@ -507,6 +514,7 @@ impl Action {
             Home => s.go(None, tx),
             Trash => s.show_trash(tx),
             Levels(n) => s.show_levels(n, tx),
+            StepDepth(step) => s.step_depth(step, tx),
             ToggleSidebar => s.toggle_sidebar(),
             HideCompleted => {
                 s.prefs.hide_completed = !s.prefs.hide_completed;

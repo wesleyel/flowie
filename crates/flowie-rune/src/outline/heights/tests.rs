@@ -113,7 +113,7 @@ fn long_page_history_returns_to_the_same_row_after_resizing() {
     let topic = s.rows[0].id.clone();
     let target = s.rows[219].id.clone();
     let mut rt = window(s, (960., 610.));
-    rt.update(|_, tx| tx.scroll_key_to(target.clone(), -7.));
+    rt.update(|s, tx| tx.scroll_key_to(s.row_key(&target), -7.));
     frame(&mut rt);
     let before = rt.state.heights.anchor(&rt.state).unwrap();
     assert_eq!(before.key, target);

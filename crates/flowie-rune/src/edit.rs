@@ -127,7 +127,7 @@ impl State {
         self.remember_input_caret();
         let key = field(id, note);
         if self.virtualized() && self.root.as_deref() != Some(id) {
-            tx.scroll_into_view_in("page-scroll", id.to_owned());
+            tx.scroll_into_view_in("page-scroll", self.row_key(id));
             tx.focus_when_shown_in("lines", key, false);
         } else {
             tx.focus(key.clone(), false);
@@ -574,7 +574,7 @@ impl State {
                 self.focus(&current, false, None, tx);
             }
         } else {
-            tx.scroll_into_view_in("page-scroll", if self.virtualized() { current } else { format!("item-{current}") });
+            tx.scroll_into_view_in("page-scroll", self.row_key(&current));
         }
     }
 

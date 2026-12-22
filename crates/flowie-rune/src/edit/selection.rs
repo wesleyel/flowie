@@ -119,7 +119,7 @@ impl State {
     }
 
     pub(super) fn reveal_row(&self, id: &str, tx: &mut Tx) {
-        tx.scroll_into_view_in("page-scroll", if self.virtualized() { id.to_owned() } else { format!("item-{id}") });
+        tx.scroll_into_view_in("page-scroll", self.row_key(id));
     }
 
     /// New siblings have real IDs even when the user is looking at a mirror.

@@ -7,6 +7,7 @@ use std::{ops::Deref, rc::Rc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Content {
+    pub node: NodeId,
     pub id: String,
     pub text: String,
 }
@@ -19,14 +20,13 @@ impl Content {
         if let Some(content) = Rc::get_mut(this) {
             text.clone_into(&mut content.text);
         } else {
-            *this = Rc::new(Self { id: this.id.clone(), text: text.to_owned() });
+            *this = Rc::new(Self { node: this.node, id: this.id.clone(), text: text.to_owned() });
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct NavItem {
-    pub(super) node: NodeId,
     pub title: Title,
     pub depth: usize,
     pub has_children: bool,
@@ -39,8 +39,7 @@ pub(crate) struct NavItem {
 impl NavItem {
     pub(crate) fn from_node(node: NodeId, title: String, depth: usize, children: usize) -> Self {
         Self {
-            node,
-            title: Title(Rc::new(Content { id: node.to_string(), text: title })),
+            title: Title(Rc::new(Content { node, id: node.to_string(), text: title })),
             depth,
             has_children: children != 0,
             child_count: children as u32,
@@ -188,7 +187,11 @@ impl RowView {
         // aliases, or a title awaiting a sync update.
         let content = match item {
             Some(item) if item.title.as_str() == row.source.text => Rc::clone(&item.title.0),
-            _ => Rc::new(Content { id: item.map_or_else(|| row.id.to_string(), |v| v.id.clone()), text: row.source.text.clone() }),
+            _ => Rc::new(Content {
+                node: row.id,
+                id: item.map_or_else(|| row.id.to_string(), |v| v.id.clone()),
+                text: row.source.text.clone(),
+            }),
         };
         RowView {
             content,

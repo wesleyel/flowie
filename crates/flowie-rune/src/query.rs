@@ -160,7 +160,8 @@ fn footer(s: &State, owner: NodeId, expr: &str, page: usize, total: usize, p: Pa
                 s.queries.pages.insert(owner, (expr.clone(), page));
                 s.layout_revision = s.layout_revision.wrapping_add(1);
                 tx.instant();
-                tx.scroll_into_view_in("page-scroll", if s.virtualized() { owner.to_string() } else { format!("query-{owner}") });
+                let key = if s.virtualized() { s.row_key(&owner.to_string()) } else { format!("query-{owner}") };
+                tx.scroll_into_view_in("page-scroll", key);
             })
     };
     let first = page * PAGE_SIZE + 1;

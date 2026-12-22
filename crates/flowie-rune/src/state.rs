@@ -653,7 +653,7 @@ impl State {
             && self.virtualized()
             && self.row_by_id.contains_key(id)
         {
-            tx.scroll_into_view_in("page-scroll", id.clone());
+            tx.scroll_into_view_in("page-scroll", self.row_key(id));
             tx.focus_when_shown_in("lines", key.clone(), false);
         } else if let Some(key) = &self.field_key {
             tx.focus(key.clone(), false);

@@ -119,7 +119,7 @@ pub(super) fn scroll(rt: &mut Window, wide: bool, steps: usize) -> Vec<Sample> {
     settle(rt);
     assert!(rt.state.page_scroll > 0., "scroll workload needs more than one viewport");
     let target = rt.state.rows[rt.state.rows.len() * 3 / 4].id.clone();
-    let key = if rt.state.virtualized() { target.clone() } else { format!("item-{target}") };
+    let key = rt.state.row_key(&target);
     let name = if wide { "wide_jump" } else { "jump" };
     samples.push(event(rt, name, |rt| rt.update(|_, tx| tx.scroll_key_to(key, 24.))));
     assert!(visible(rt, &target), "jump did not mount the destination row");

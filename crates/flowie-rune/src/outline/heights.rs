@@ -180,9 +180,7 @@ impl State {
     pub(crate) fn restore_scroll(&mut self, scroll: f32, anchor: Option<ScrollAnchor>, tx: &mut Tx) {
         self.page_scroll = scroll;
         if let Some(mut anchor) = anchor.filter(|a| self.row_by_id.contains_key(&a.key)) {
-            if !self.virtualized() {
-                anchor.key.insert_str(0, "item-");
-            }
+            anchor.key = self.row_key(&anchor.key);
             tx.scroll_to_anchor(anchor);
         } else {
             tx.scroll_to_instant("page-scroll", 0., scroll);

@@ -3,6 +3,7 @@
 mod grid;
 mod heights;
 mod index;
+mod key;
 mod row;
 #[cfg(test)]
 mod tests;
@@ -437,9 +438,9 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
     let id: Rc<str> = r.id.as_str().into();
     let hover = Rc::clone(&id);
     let measured = Rc::clone(&id);
-    // A virtual row already has its canonical key from the list. Do not
-    // allocate an item-* key which the virtualizer immediately replaces.
-    let line = if s.virtualized() { row() } else { row().key(format!("item-{id}")) };
+    // Keep the mounted tree item addressable by its full ID. Only the
+    // virtualizer's wrapper needs the packed key.
+    let line = row().key(if s.virtualized() { r.id.clone() } else { s.row_key(&id) });
     let mut line = line
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx| {
             if s.rows.get(i).is_some_and(|r| r.id == measured.as_ref()) {
@@ -484,7 +485,8 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
     if !m.narrow {
         line = line.child(row_controls(s, r, p, m, grid, h, hot));
     }
-    crate::reorder::destination(line, s, r, p, m)
+    let line = crate::reorder::destination(line, s, r, p, m);
+    if s.virtualized() { col().w_full().child(line) } else { line }
 }
 
 fn removed(s: &State, r: &TrashView, p: Palette, m: Metrics) -> El {
@@ -598,10 +600,10 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
         if s.virtualized() {
             rows = rows
                 .growth(GrowthSpec::default())
-                .virtual_rows(
+                .virtual_rows_key_with(
                     s.rows.len(),
                     body_height(&s.prefs).max(if m.touch { 44. } else { 0. }),
-                    |s: &State, i| s.rows[i].id.as_str().into(),
+                    |s: &State, i, emit| emit(key::VirtualKey::new(s.rows[i].node).as_str()),
                     move |s: &State, i| item(s, &s.rows[i], p, m, i),
                 )
                 .virtual_rows_version((document, keys))

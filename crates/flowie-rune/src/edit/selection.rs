@@ -6,7 +6,7 @@ use std::collections::HashMap;
 // Indent and outdent change the virtual key of a row inside a mirror.
 // Match only within the same occurrence, never a second mirror or the source.
 fn aliases<'a>(
-    rows: &'a [api::RowView],
+    rows: &'a [crate::outline::RowView],
     root: Option<&'a str>,
     tree: &'a flowie_core::Tree,
 ) -> impl Iterator<Item = ((&'a str, NodeId), &'a str)> {
@@ -33,7 +33,7 @@ impl State {
         self.touch_more = false;
     }
 
-    pub(crate) fn retain_selection(&mut self, previous: &[api::RowView]) {
+    pub(crate) fn retain_selection(&mut self, previous: &[crate::outline::RowView]) {
         if self.selected.is_empty() {
             return;
         }

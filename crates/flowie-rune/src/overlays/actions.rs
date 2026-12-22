@@ -29,7 +29,7 @@ impl RowTargets {
             vec![clicked.to_owned()]
         };
         let rows = || roots.iter().filter_map(|id| s.row_by_id.get(id).map(|&i| &s.rows[i]));
-        let kind = rows().next().filter(|first| rows().all(|r| r.kind == first.kind)).map(|first| first.kind.clone());
+        let kind = rows().next().filter(|first| rows().all(|r| r.kind == first.kind)).map(|first| first.kind.as_str().to_owned());
         let has_image = rows().any(|r| r.kind == "image");
         let all_done = !roots.is_empty() && rows().all(|r| r.completed);
         Self { tree: s.doc.ws.tree.instance_id(), revision: s.doc.ws.tree.revision(), roots, selected, kind, has_image, all_done }

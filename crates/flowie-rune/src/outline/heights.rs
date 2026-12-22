@@ -191,12 +191,28 @@ impl State {
 }
 
 fn lines(raw: &str, width: f32, style: TextStyle, code: bool) -> f32 {
-    let limit = (width / style.size) as usize;
-    if (raw.len() <= limit || raw.len() <= limit * 3 && raw.chars().count() <= limit) && !raw.contains(['\n', '\t']) {
-        return 1.;
+    let width = width.max(1.);
+    if !raw.as_bytes().contains(&b'\n') && !raw.as_bytes().contains(&b'\t') {
+        let cells = width / style.size;
+        if raw.len() as f32 <= cells {
+            return 1.;
+        }
+        // Rune will replace this estimate with shaped line boxes on mount.
+        // Do not tokenize entire hidden paragraphs on every fold or filter.
+        // Two continuation bytes per CJK character give a cheap estimate of
+        // the wide portion of mixed paragraphs. Cap at the scalar count for
+        // non-BMP scripts and emoji. ASCII prose includes spaces.
+        let narrow = if code { 0.60 } else { 0.50 };
+        let units = if raw.is_ascii() {
+            raw.len() as f32 * narrow
+        } else {
+            let chars = raw.chars().count();
+            let wide = ((raw.len() - chars) / 2).min(chars);
+            wide as f32 + (chars - wide) as f32 * narrow
+        };
+        return (units / cells).ceil().max(1.);
     }
-    // A cheap cold-start estimate only. Rune's shaped line boxes replace
-    // it on mount, including fallback fonts, rich spans and inline math.
+    // Keep explicit line breaks, indentation and tabs in notes and code.
     wrap_lines(raw, width, |ch| {
         let em = match ch {
             '\t' => 2.,

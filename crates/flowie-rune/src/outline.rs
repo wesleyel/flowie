@@ -3,6 +3,7 @@
 mod grid;
 mod heights;
 mod index;
+mod row;
 #[cfg(test)]
 mod tests;
 
@@ -13,10 +14,11 @@ use crate::{
     overlays::Panel,
     styles::{Palette, font, icon},
 };
-use flowie_doc::api::{RowView, TrashView};
+use flowie_doc::api::TrashView;
 use grid::{BASE, Grid};
 pub(crate) use heights::Heights;
-pub(crate) use index::RowIndex;
+pub(crate) use index::{Positions, RowIndex};
+pub(crate) use row::{NavItem, Navigation, RowView};
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text, text_input};
 use std::rc::Rc;
 
@@ -32,16 +34,16 @@ enum Field<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BranchInfo {
     pub end: usize,
-    pub tasks: usize,
-    pub checked: usize,
+    pub tasks: u32,
+    pub checked: u32,
 }
 pub(crate) fn branches(rows: &[RowView]) -> Vec<BranchInfo> {
     let mut data = vec![BranchInfo::default(); rows.len()];
     for (i, r) in rows.iter().enumerate().rev() {
         let mut end = i + 1;
         let task = r.kind == "todo";
-        let mut tasks = usize::from(task);
-        let mut checked = usize::from(task && r.completed);
+        let mut tasks = u32::from(task);
+        let mut checked = u32::from(task && r.completed);
         while end < rows.len() && rows[end].depth > r.depth {
             let child = data[end];
             tasks += child.tasks;
@@ -252,7 +254,7 @@ fn fold(s: &State, r: &RowView, p: Palette, grid: Grid, h: f32) -> El {
 
 #[derive(Clone, Copy)]
 enum Summary {
-    Children(usize),
+    Children(u32),
     Progress { track: bool },
 }
 
@@ -263,10 +265,9 @@ fn summary_space(s: &State, r: &RowView, i: usize, m: Metrics, room: f32) -> Opt
     if !r.has_children || spare < 40. {
         return None;
     }
-    let digits = |n: usize| (n.checked_ilog10().unwrap_or(0) + 1) as f32;
+    let digits = |n: u32| (n.checked_ilog10().unwrap_or(0) + 1) as f32;
     if r.collapsed {
-        let tree = &s.doc.ws.tree;
-        let n = tree.children(tree.source(r.id.parse().ok()?)).len();
+        let n = r.child_count;
         let width = 32. + digits(n) * 9.;
         return (n > 0 && width <= spare).then_some((Summary::Children(n), width));
     }
@@ -385,7 +386,7 @@ struct RowLayout {
 }
 
 fn row_layout(s: &State, r: &RowView, m: Metrics, grid: Grid, i: usize, query: bool) -> RowLayout {
-    let title = matches!(&*r.kind, "h1" | "h2" | "h3");
+    let title = matches!(r.kind.as_str(), "h1" | "h2" | "h3");
     let size = s.prefs.font_size;
     let font = body_font(r, size);
     let lead = font.line_height;
@@ -410,7 +411,7 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
     let active = s.editing.as_deref() == Some(r.id.as_str());
     let selected = s.selected.contains(&r.id);
     let hot = active || s.hover.as_deref() == Some(&r.id);
-    let title = matches!(&*r.kind, "h1" | "h2" | "h3");
+    let title = matches!(r.kind.as_str(), "h1" | "h2" | "h3");
     let size = s.prefs.font_size;
     let grid = m.outline_grid(size);
     let query = crate::query::view(s, r, p, m);

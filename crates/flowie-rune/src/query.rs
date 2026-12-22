@@ -3,12 +3,12 @@
 use crate::{
     State,
     chrome::{Metrics, action, control},
-    outline::checkbox,
+    outline::{RowView, checkbox},
     overlays::Panel,
     styles::{Palette, font, icon},
 };
 use flowie_core::{BlockKind, NodeId, ROOT, markup, tree::now_millis};
-use flowie_doc::{api::RowView, utf16::to_utf16};
+use flowie_doc::utf16::to_utf16;
 use rune::{El, Tx, col, el, row, text};
 use std::{
     cell::{Cell, RefCell},

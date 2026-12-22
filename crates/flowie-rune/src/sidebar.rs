@@ -589,7 +589,7 @@ impl Shortcuts {
         let shown = |id: &str| s.nav_by_id.get(id).is_some_and(|i| visible.binary_search(i).is_ok());
         let entry = |id: &str| {
             if let Some(&i) = s.nav_by_id.get(id) {
-                Some((id.to_owned(), s.tree[i].title.clone()))
+                Some((id.to_owned(), s.tree[i].title.to_string()))
             } else {
                 // A recent virtual page under a mirror has no physical nav row.
                 s.doc.bullet(id).ok().map(|b| (b.id, plain_text(b.text.lines().next().unwrap_or_default())))
@@ -630,7 +630,7 @@ pub(crate) fn sidebar(s: &State, cx: &mut Cx<State>, p: Palette, width: f32, nar
     let rail = Rail { colors: p, width, touch, narrow, row_h };
     let visible = Rc::clone(s.sidebar.visible_rows.get_or_init(|| Rc::new(s.sidebar.visible(&s.tree))));
     let current = s.root.as_deref().filter(|_| !s.trash);
-    let tree_current = current.filter(|id| s.nav_by_id.get(*id).is_some_and(|i| visible.binary_search(i).is_ok()));
+    let tree_current = current.filter(|id| s.nav_by_id.get(id).is_some_and(|i| visible.binary_search(i).is_ok()));
     let Shortcuts { starred, stars, recent } = Shortcuts::cached(s, &visible);
     let mut scroll = col()
         .key("nav-scroll")
@@ -702,7 +702,7 @@ mod tests {
     fn tree() -> Vec<NavItem> {
         [("a", 0, true), ("b", 1, true), ("c", 2, false), ("d", 1, false), ("e", 0, false)]
             .into_iter()
-            .map(|(id, depth, has_children)| NavItem { id: id.to_owned(), title: id.to_owned(), depth, has_children })
+            .map(|(id, depth, has_children)| NavItem::new(id.to_owned(), id.to_owned(), depth, has_children))
             .collect()
     }
 

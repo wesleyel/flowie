@@ -1,7 +1,7 @@
 //! Reading a page: its rows (one at a time or packed), how deep it goes, where a bullet's row
 //! is on it, and the pages the system's search indexes.
 
-use flowie_core::{journal, markup, BlockKind, NodeId, Tree, ROOT};
+use flowie_core::{journal, markup, BlockKind, Node, NodeId, Tree, ROOT};
 
 use super::{BulletView, Crumb, ImageView, IndexedPage, RowView};
 use crate::numbering::Numbering;
@@ -40,6 +40,47 @@ pub(super) fn kind_name(kind: BlockKind) -> String {
 }
 
 pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, depth: u16, hide_completed: bool) -> Option<RowView> {
+    row_ref(ws, numbering, id, depth, hide_completed).map(RowRef::into_view)
+}
+
+/// Read-only projection of a bullet. A native view can share its own keys
+/// and labels without first allocating the binding's string-backed record.
+pub struct RowRef<'a> {
+    pub id: NodeId,
+    pub depth: u16,
+    pub source: &'a Node,
+    pub collapsed: bool,
+    pub child_count: usize,
+    pub is_mirror: bool,
+    pub number: u32,
+    pub image: Option<ImageView>,
+}
+
+impl RowRef<'_> {
+    pub fn into_view(self) -> RowView {
+        RowView {
+            id: self.id.to_string(),
+            depth: self.depth,
+            text: self.source.text.clone(),
+            note: self.source.note.clone(),
+            kind: kind_name(self.source.kind),
+            completed: self.source.completed,
+            collapsed: self.collapsed,
+            has_children: self.child_count != 0,
+            is_mirror: self.is_mirror,
+            number: self.number,
+            image: self.image,
+        }
+    }
+}
+
+pub(super) fn row_ref<'a>(
+    ws: &'a Workspace,
+    numbering: &mut Numbering,
+    id: NodeId,
+    depth: u16,
+    hide_completed: bool,
+) -> Option<RowRef<'a>> {
     let tree = &ws.tree;
     let node = tree.get(id)?;
     // Already resolved and checked for visibility by get(). The common
@@ -54,15 +95,12 @@ pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, de
             height: blob.map_or(0, |b| b.height),
         }
     });
-    Some(RowView {
-        id: id.to_string(),
+    Some(RowRef {
+        id,
         depth,
-        text: source.text.clone(),
-        note: source.note.clone(),
-        kind: kind_name(kind),
-        completed: source.completed,
+        source,
         collapsed: node.collapsed,
-        has_children: tree.has_children(source.id),
+        child_count: tree.children(source.id).len(),
         is_mirror: node.mirror != ROOT,
         number: if kind == BlockKind::Numbered { numbering.number(tree, id, hide_completed) } else { 0 },
         image,

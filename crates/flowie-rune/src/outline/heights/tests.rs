@@ -8,6 +8,17 @@ fn update(s: &State, width: f32) -> (u64, u64) {
 }
 
 #[test]
+fn paragraph_estimates_keep_wide_text_notes_and_explicit_breaks_distinct() {
+    let font = scaled(15., 15., 24., 400.);
+    assert_eq!(lines("一二三四五六七八九十", 150., font, false), 1.);
+    assert_eq!(lines("一二三四五六七八九十甲", 150., font, false), 2.);
+    assert_eq!(lines("abcdefghijklmnop", 150., font, false), 1.);
+    assert_eq!(lines("abc\n\nxyz\n", 150., font, true), 4.);
+    assert!(lines("前缀 mixed words 双语🌍", 90., font, false) > 1.);
+    assert!(lines("行首\t长文本", 50., font, true) > 1.);
+}
+
+#[test]
 fn appends_keep_the_virtual_prefix_version_but_reorders_invalidate_it() {
     let mut s = fixture("- First\n- Second");
     let versions = update(&s, 940.);

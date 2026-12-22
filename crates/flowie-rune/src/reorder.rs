@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use flowie_core::{NodeId, ROOT};
-use flowie_doc::api::{DropPlace, RowView};
+use flowie_doc::api::DropPlace;
 use rune::{DragPayload, El, LiveRegion, PayloadDragOutcome, PointerEvent, Tx, el, row, text};
 
 use crate::{
     State,
     chrome::Metrics,
+    outline::RowView,
     styles::{Palette, font, icon},
 };
 
@@ -121,7 +122,7 @@ fn preview(s: &State, id: &str, p: Palette, max: f32) -> El {
     let title = s
         .nav_by_id
         .get(id)
-        .map(|&i| s.tree[i].title.clone())
+        .map(|&i| s.tree[i].title.to_string())
         .or_else(|| s.row_by_id.get(id).map(|&i| flowie_core::markup::plain_text(s.rows[i].text.lines().next().unwrap_or_default())))
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| s.tr("Untitled", "未命名").to_owned());

@@ -111,3 +111,136 @@ fn find_shortcuts_use_narrowed_hits_and_escape_restores_the_original_index() {
     command(&mut rt, 'g');
     assert_eq!(rt.state.editing.as_ref(), Some(&rt.state.rows[3].id));
 }
+
+#[test]
+fn filtering_and_zoom_move_unchanged_text_and_restore_saved_folds() {
+    let mut s = empty();
+    s.doc.import_text("- folder\n  - exact hit\n  - extra\n- second", None).unwrap();
+    s.refresh(true);
+    let folder = s.rows[0].id.clone();
+    let hit = s.rows[1].id.clone();
+    let buffer = s.rows[1].text.as_ptr();
+    for term in ["ex", "exact", "", "exact"] {
+        s.filter = term.into();
+        s.refresh(false);
+        assert_eq!(s.rows[1].id, hit);
+        assert_eq!(s.rows[1].text.as_ptr(), buffer);
+        assert_eq!(s.rows[0].collapsed, !term.is_empty());
+    }
+    s.filter.clear();
+    s.root = Some(folder.clone());
+    s.refresh(false);
+    assert_eq!(s.rows[0].text.as_ptr(), buffer);
+    assert_eq!(s.rows, s.doc.page(Some(&folder)).unwrap());
+    s.root = None;
+    s.refresh(false);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    assert_eq!(s.rows[1].text.as_ptr(), buffer);
+    s.doc.set_collapsed(&folder, true).unwrap();
+    s.refresh(true);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    assert!(!s.row_by_id.contains_key(&hit));
+    s.doc.set_collapsed(&folder, false).unwrap();
+    s.refresh(true);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    assert_eq!(s.row_by_id.get(&hit), Some(&1));
+}
+
+#[test]
+fn changing_text_numbering_or_document_cannot_transfer_stale_buffers() {
+    let mut s = empty();
+    s.doc.import_text("- initial\n- second\n- third", None).unwrap();
+    s.refresh(true);
+    let ids: Vec<_> = s.rows.iter().map(|r| r.id.clone()).collect();
+    for id in &ids {
+        s.doc.set_kind(id, "numbered").unwrap();
+    }
+    s.doc.set_note(&ids[1], "长备注\n新的内容").unwrap();
+    s.doc.set_completed(&ids[0], true).unwrap();
+    s.refresh(true);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    assert_eq!(s.rows[1].number, 2);
+    s.doc.set_hide_completed(true);
+    s.refresh(false);
+    assert_eq!(s.rows[0].number, 1);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    s.doc.set_text(&ids[1], "modified").unwrap();
+    s.refresh(true);
+    assert_eq!(s.tree[s.nav_by_id[&ids[1]]].title, "modified");
+    assert_eq!(s.rows[0].text, "modified");
+    s.doc = Outline::in_memory();
+    s.doc.import_text("- replacement", None).unwrap();
+    s.refresh(true);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    assert_eq!(s.tree.len(), 1);
+    for id in &ids {
+        assert!(s.nav_by_id.get(id).is_none() && !s.row_by_id.contains_key(id));
+    }
+}
+
+#[test]
+fn navigation_slots_track_gaps_trailing_folds_and_zoom_without_stale_rows() {
+    let mut s = empty();
+    s.doc.import_text("- prefix\n- book\n  - one\n    - first\n  - two\n  - three\n    - last\n- suffix\n  - tail", None).unwrap();
+    s.refresh(true);
+    let ids: Vec<_> = s.rows.iter().map(|r| r.id.clone()).collect();
+    let check = |s: &mut crate::State| {
+        s.refresh(true);
+        let expected = s.doc.page(s.root.as_deref()).unwrap();
+        assert_eq!(s.rows, expected);
+        assert_eq!(s.rows.len(), s.row_by_id.len());
+        for id in &ids {
+            assert_eq!(s.row_by_id.get(id).copied(), expected.iter().position(|r| r.id == *id));
+        }
+    };
+    check(&mut s);
+    for i in [7, 5, 2] {
+        s.doc.set_collapsed(&ids[i], true).unwrap();
+        check(&mut s);
+    }
+    s.root = Some(ids[1].clone());
+    check(&mut s);
+    s.doc.set_hide_completed(true);
+    s.doc.set_completed(&ids[2], true).unwrap();
+    check(&mut s);
+    s.root = Some(ids[7].clone());
+    check(&mut s);
+    s.root = Some(ids[8].clone());
+    check(&mut s);
+    s.root = None;
+    s.doc.set_hide_completed(false);
+    for i in [2, 5, 7] {
+        s.doc.set_collapsed(&ids[i], false).unwrap();
+        check(&mut s);
+    }
+}
+
+#[test]
+fn dense_and_sparse_search_indices_drop_filtered_items_and_virtual_keys() {
+    let mut s = empty();
+    s.doc.import_text("- topic\n  - rare\n  - label a\n  - label b\n  - label c\n  - label d\n  - label e\n  - label f\n  - label g\n  - label h\n  - label i", None).unwrap();
+    s.refresh(true);
+    let all = s.rows.clone();
+    for term in ["label", "label c", "missing", "", "rare", "label"] {
+        s.filter = term.into();
+        s.refresh(false);
+        for r in &all {
+            assert_eq!(s.row_by_id.get(&r.id).copied(), s.rows.iter().position(|candidate| r.id == candidate.id));
+        }
+    }
+    s.filter.clear();
+    let parent = all[0].id.parse().unwrap();
+    let mirror = s.doc.ws.tree.create_mirror(parent, ROOT, 1).unwrap();
+    s.doc.ws.tree.set_collapsed(mirror, false);
+    s.refresh(true);
+    assert_eq!(s.rows, s.doc.page(None).unwrap());
+    let virtual_id = s.rows.last().unwrap().id.clone();
+    assert_ne!(virtual_id, all.last().unwrap().id);
+    for (i, r) in s.rows.iter().enumerate() {
+        assert_eq!(s.row_by_id.get(&r.id), Some(&i));
+    }
+    s.doc.ws.tree.trash(mirror);
+    s.refresh(true);
+    assert_eq!(s.rows, all);
+    assert!(!s.row_by_id.contains_key(&virtual_id));
+}

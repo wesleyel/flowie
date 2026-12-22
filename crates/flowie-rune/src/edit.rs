@@ -171,12 +171,11 @@ impl State {
                 let Ok(node) = key.parse() else { continue };
                 let source = tree.content(node);
                 if let Some(&i) = self.row_by_id.get(key) {
-                    self.rows[i].text.clone_from(&source.text);
-                    self.rows[i].note.clone_from(&source.note);
+                    self.rows[i].update(&source.text, &source.note);
                     self.heights.changed(i);
                 }
                 if !note && let Some(&i) = self.nav_by_id.get(key) {
-                    self.tree[i].title = flowie_core::markup::plain_text(source.text.lines().next().unwrap_or(""));
+                    self.tree[i].rename(&flowie_core::markup::plain_text_cow(source.text.lines().next().unwrap_or("")));
                 }
                 if self.root.as_deref() == Some(key) {
                     self.page = self.doc.bullet(key).ok();

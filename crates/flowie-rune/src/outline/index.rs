@@ -1,15 +1,21 @@
 //! Build the page and its reverse index together while the projection still
 //! carries the original IDs. Only the UI-facing row needs a string key.
-use flowie_core::{NodeId, NodeIdMap, Row, SearchRole, flatten::refine_filtered_rows, search::Query};
-use flowie_doc::api::{Error, Outline, RowView};
+use super::{Navigation, RowView};
+use flowie_core::{NodeId, Row, SearchRole, flatten::refine_filtered_rows, search::Query};
+use flowie_doc::api::{Error, Outline};
+use flowie_doc::numbering::Numbering;
 use std::{collections::HashSet, sync::Arc};
+
+mod page;
+mod positions;
+pub(crate) use positions::Positions;
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(crate) struct RowIndex {
-    positions: NodeIdMap<usize>,
+    positions: positions::PagePositions,
     hits: Vec<usize>,
     search: Option<Search>,
 }
@@ -39,16 +45,11 @@ impl RowIndex {
 
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.positions.len()
+        self.positions.count
     }
 
     pub(crate) fn get(&self, id: &str) -> Option<&usize> {
-        // Rune's field and list keys use the exact canonical spelling. Don't
-        // make a second identity for a UUID accepted by the external API.
-        if id.len() != 32 || id.bytes().any(|b| b.is_ascii_uppercase()) {
-            return None;
-        }
-        self.positions.get(&id.parse::<NodeId>().ok()?)
+        self.positions.get(id)
     }
 
     pub(crate) fn contains_key(&self, id: &str) -> bool {
@@ -62,7 +63,8 @@ impl RowIndex {
         (search.current(doc, root) && &search.query == query).then_some(self.hits.as_slice())
     }
 
-    pub(crate) fn page(
+    #[cfg(test)]
+    fn page(
         &mut self,
         doc: &mut Outline,
         root: Option<&str>,
@@ -70,9 +72,27 @@ impl RowIndex {
         active: Option<&str>,
         expanded: Arc<HashSet<NodeId>>,
     ) -> Result<Vec<RowView>, Error> {
+        self.project(doc, root, raw, active, expanded, Navigation { items: &[], by_id: &Positions::default(), current: false })
+    }
+
+    pub(crate) fn project(
+        &mut self,
+        doc: &mut Outline,
+        root: Option<&str>,
+        raw: Option<&str>,
+        active: Option<&str>,
+        expanded: Arc<HashSet<NodeId>>,
+        navigation: Navigation<'_>,
+    ) -> Result<Vec<RowView>, Error> {
         let previous = self.search.take();
         self.clear();
         let query = raw.filter(|s| !s.trim().is_empty()).map(|s| doc.parse_query(s));
+        let scope = navigation.scope(doc, root);
+        if query.is_none()
+            && let Some(range) = scope.clone()
+        {
+            return Ok(navigation.visible(doc, &mut self.positions, range));
+        }
         let clean = active.is_none() && expanded.is_empty() && !doc.ws.tree.has_mirrors();
         let records = if clean
             && let Some(q) = query.as_ref()
@@ -86,13 +106,32 @@ impl RowIndex {
             doc.page_projection(root, query.clone(), active, expanded.clone())?
         };
         drop(previous);
-        self.positions.reserve(records.len());
         let tree = &doc.ws.tree;
+        let share = scope.as_ref().is_some_and(|range| records.len().saturating_mul(8) >= range.len());
+        if let Some(range) = scope.as_ref().filter(|_| share) {
+            self.positions.share(navigation.by_id, range.clone());
+        } else {
+            self.positions.independent(records.len());
+        }
         let mut views = Vec::with_capacity(records.len());
         let mut can_cache = query.as_ref().is_some_and(|q| !q.is_empty() && !q.has_changed_filter());
-        for (row, mut view) in doc.describe_rows(&records) {
+        let mut numbering = Numbering::default();
+        for &row in &records {
             let index = views.len();
-            self.positions.insert(row.id, index);
+            let slot = navigation.by_id.0.get(&row.id).copied();
+            let mut view = if scope.is_some() {
+                let slot = slot.expect("physical search item in navigation");
+                if share {
+                    self.positions.push(slot);
+                } else {
+                    self.positions.insert(row.id);
+                }
+                navigation.items[slot].describe(doc, tree.node(row.id), row.depth, &mut numbering)
+            } else {
+                let Some(data) = doc.describe_row(row, &mut numbering) else { continue };
+                self.positions.insert(row.id);
+                RowView::materialize(slot.map(|i| &navigation.items[i]), data)
+            };
             if query.is_some() {
                 // Navigation checks the displayed source, whereas a mirror
                 // itself and a hidden-but-kept row can have a different role.

@@ -1,10 +1,12 @@
+pub(crate) use crate::outline::NavItem;
+use crate::outline::{Navigation, RowView};
 use crate::{
     overlays::{Overlay, Panel},
     sidebar::SidebarState,
     storage::{self, Storage},
 };
 use flowie_core::{NodeId, ROOT, markup::plain_text};
-use flowie_doc::api::{BulletView, Outline, RowView, TrashView};
+use flowie_doc::api::{BulletView, Outline, TrashView};
 use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -83,14 +85,6 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct NavItem {
-    pub id: String,
-    pub title: String,
-    pub depth: usize,
-    pub has_children: bool,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Location {
     root: Option<String>,
@@ -156,7 +150,7 @@ pub struct State {
     pub(crate) heights: crate::outline::Heights,
     pub(crate) page_scroll: f32,
     pub(crate) row_by_id: crate::outline::RowIndex,
-    pub(crate) nav_by_id: HashMap<String, usize>,
+    pub(crate) nav_by_id: crate::outline::Positions,
     nav_revision: Option<(u64, u64, u64)>,
     // None for flat pages, Some(true) if every branch is folded.
     pub(crate) folded: Option<bool>,
@@ -266,7 +260,7 @@ impl State {
             heights: Default::default(),
             page_scroll: 0.,
             row_by_id: Default::default(),
-            nav_by_id: HashMap::new(),
+            nav_by_id: Default::default(),
             nav_revision: None,
             folded: None,
             long_page: false,
@@ -406,8 +400,8 @@ impl State {
                     let source = tree.source(id);
                     let label = plain_text(tree.node(source).text.lines().next().unwrap_or(""));
                     for key in std::iter::once(source).chain(tree.mirrors_of(source)) {
-                        if let Some(&index) = self.nav_by_id.get(&key.to_string()) {
-                            self.tree[index].title.clone_from(&label);
+                        if let Some(&index) = self.nav_by_id.0.get(&key) {
+                            self.tree[index].rename(&label);
                         }
                     }
                 }
@@ -419,16 +413,19 @@ impl State {
         let mut stack: Vec<_> = tree.children(ROOT).iter().rev().map(|&id| (id, 0usize)).collect();
         self.sidebar.invalidate();
         self.tree.clear();
-        self.nav_by_id.clear();
+        self.tree.reserve(tree.len());
+        self.row_by_id.clear();
+        let positions = self.nav_by_id.reset(tree.len());
         while let Some((id, depth)) = stack.pop() {
-            let node = tree.node(tree.source(id));
+            let node = tree.node(id);
+            let source = if node.mirror == ROOT { node } else { tree.get(node.mirror).unwrap_or(node) };
             let children = tree.children(id);
-            let title = plain_text(node.text.lines().next().unwrap_or(""));
-            let key = id.to_string();
-            self.nav_by_id.insert(key.clone(), self.tree.len());
-            self.tree.push(NavItem { id: key, title, depth, has_children: !children.is_empty() });
+            let title = plain_text(source.text.lines().next().unwrap_or(""));
+            positions.insert(id, self.tree.len());
+            self.tree.push(NavItem::from_node(id, title, depth, children.len()));
             stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
         }
+        NavItem::set_ends(&mut self.tree);
         if let Some(id) = self.root.as_deref() {
             self.sidebar.reveal(&self.tree, id);
         }
@@ -462,7 +459,10 @@ impl State {
             if query.is_none() && !self.search_expanded.is_empty() {
                 self.search_expanded = Arc::default();
             }
-            match self.row_by_id.page(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone()) {
+            let tree = &self.doc.ws.tree;
+            let current = self.nav_revision.is_some_and(|(id, structure, _)| id == tree.instance_id() && structure == tree.structure_rev());
+            let nav = Navigation { items: &self.tree, by_id: &self.nav_by_id, current };
+            match self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone(), nav) {
                 Ok(rows) => self.rows = rows,
                 Err(e) => self.error = Some(e.to_string()),
             }

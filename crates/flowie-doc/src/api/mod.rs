@@ -25,7 +25,7 @@ mod tests;
 mod text;
 mod types;
 
-pub use rows::pack_rows;
+pub use rows::{pack_rows, RowRef};
 pub use text::{active_text_color, detect_inline_trigger, markup, recolor_text, toggle_format};
 pub use types::*;
 
@@ -187,9 +187,13 @@ impl Outline {
     /// pass. Pair each surviving row with its identity before string conversion.
     pub fn describe_rows<'a>(&'a self, rows: &'a [Row]) -> impl Iterator<Item = (Row, RowView)> + 'a {
         let mut numbering = Numbering::default();
-        rows.iter().filter_map(move |&row| {
-            rows::row_view(&self.ws, &mut numbering, row.id, row.depth, self.hide_completed).map(|view| (row, view))
-        })
+        rows.iter().filter_map(move |&row| self.describe_row(row, &mut numbering).map(|view| (row, view.into_view())))
+    }
+
+    /// Materialize one changed or newly exposed row of a projection. Keep the
+    /// same numbering pass for the other rows that need materializing.
+    pub fn describe_row(&self, row: Row, numbering: &mut Numbering) -> Option<RowRef<'_>> {
+        rows::row_ref(&self.ws, numbering, row.id, row.depth, self.hide_completed)
     }
 
     /// [`page`](Self::page) as one byte buffer, which Swift reads into rows far faster than

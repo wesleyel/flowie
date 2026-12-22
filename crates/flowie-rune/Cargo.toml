@@ -43,11 +43,12 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 unicode-segmentation = "1"
 dirs = "6"
+url = "2"
+flowie-sync.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "221df8e8f2e0a0200bbbcff02c6df4b1031e3846", default-features = true }
 sys-locale = "0.3"
-url = "2"
 tempfile = "3"
 flowie-doc = { path = "../flowie-doc", features = ["native"] }
 flowie-sync = { workspace = true, features = ["http"] }

@@ -4,7 +4,6 @@ use crate::State;
 use rune::{El, TextEdit, Tx};
 
 fn available(s: &State) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
     if s.sync.visible() {
         return false;
     }

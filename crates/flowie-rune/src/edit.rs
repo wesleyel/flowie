@@ -49,12 +49,10 @@ pub(crate) fn composing_key(edit: &TextEdit, e: &KeyEvent) -> Option<bool> {
 impl State {
     pub(crate) fn settle(&mut self) {
         if self.editing.take().is_some() {
-            #[cfg(not(target_arch = "wasm32"))]
             let before = self.doc.ws.tree.revision();
             if let Err(e) = self.doc.set_editing(None) {
                 self.error = Some(e.to_string())
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if before != self.doc.ws.tree.revision() {
                 crate::sync::refresh(self)
             }
@@ -101,12 +99,10 @@ impl State {
         self.field_key = Some(k);
         self.note_mode = note;
         self.remember_input_caret();
-        #[cfg(not(target_arch = "wasm32"))]
         let before = self.doc.ws.tree.revision();
         if let Err(e) = self.doc.set_editing(Some(id)) {
             self.error = Some(e.to_string())
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if before != self.doc.ws.tree.revision() {
             crate::sync::refresh(self)
         }
@@ -768,7 +764,6 @@ impl State {
     }
 
     pub(crate) fn keys(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
         if self.sync.visible() {
             return false;
         }

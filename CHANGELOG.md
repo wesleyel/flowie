@@ -23,6 +23,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Large outlines** — Opening and expanding a long outline uses less memory, and collapsing a large branch responds faster.
   - **Scrolling and filtering** — Moving between large branches and filtering a long outline now use less memory. Returning to a page keeps its scroll position.
   - **Images on the web** — Insert PNG and JPEG files, keep them when you reopen the notebook, and import or export Flowie packages with their pictures.
+  - **Browser sync** — Use Server sync to share your notebook and its images between the web and other devices. Your device token stays in memory. Refreshing or closing the tab stops sync.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

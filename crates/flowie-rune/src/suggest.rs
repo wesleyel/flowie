@@ -219,7 +219,6 @@ impl State {
         if self.drawer || self.overlay.visible() || self.sidebar.calendar.is_some() || self.lifting.is_some() {
             return None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if self.sync.visible() {
             return None;
         }

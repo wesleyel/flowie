@@ -11,6 +11,38 @@ fn state(seed: bool) -> State {
 }
 
 #[test]
+fn browser_fetch_keeps_an_opaque_cursor_in_one_query_parameter() {
+    let cursor = "A &b=2/+日本語?#%";
+    let path = changes_path(Some(cursor), 200, Duration::from_secs(30));
+    let url = Url::parse(&format!("https://example.org/prefix{path}")).unwrap();
+    assert_eq!(url.path(), "/prefix/v1/zones/outline/changes");
+    assert_eq!(
+        url.query_pairs().into_owned().collect::<Vec<_>>(),
+        [("limit".into(), "200".into()), ("wait".into(), "30".into()), ("since".into(), cursor.into())]
+    );
+    assert_eq!(changes_path(None, 200, Duration::ZERO), "/v1/zones/outline/changes?limit=200&wait=0");
+}
+
+#[test]
+fn browser_acknowledgements_cover_every_id_and_do_not_expose_server_diagnostics() {
+    let mut doc = Outline::in_memory();
+    doc.create(None, 0, "first").unwrap();
+    doc.create(None, 1, "second").unwrap();
+    let mut engine = Engine::new();
+    let saves = engine.next_saves(&doc.ws, 200);
+    assert!(saves.len() >= 2);
+    let mut results = MemoryServer::new().modify(saves.clone());
+    check_results(&saves, &mut results).unwrap();
+    assert!(check_results(&saves, &mut results[1..]).is_err());
+    results.swap(0, 1);
+    assert!(check_results(&saves, &mut results).is_err());
+    results[0] = SaveResult::Conflict { server: saves[0].clone() };
+    results[1] = SaveResult::Failed { id: saves[1].id.clone(), error: "sensitive response body".to_string() };
+    check_results(&saves, &mut results).unwrap();
+    assert!(matches!(&results[1], SaveResult::Failed { error, .. } if error == "Sync request failed"));
+}
+
+#[test]
 fn validate_endpoints_before_contacting_a_server() {
     assert_eq!(endpoint(" https://EXAMPLE.org:443/flowie/ ").as_deref(), Some("https://example.org/flowie"));
     for value in ["http://localhost:7979", "http://127.0.0.1", "http://[::1]:8000/base"] {
@@ -60,6 +92,20 @@ fn opening_and_dismissing_never_starts_a_session_or_retains_a_token() {
     pump(&mut s);
     assert!(s.sync.token.text.is_empty() && s.sync.token.is_secure());
     assert!(!s.sync.visible() && s.sync.session.is_none());
+}
+
+#[test]
+fn shutdown_drops_the_session_and_temporary_credentials_before_returning() {
+    let mut s = state(false);
+    let live = Arc::new(AtomicBool::new(true));
+    let driver = SyncDriver::start(&s.doc.ws, || Box::new(MemoryServer::new()), || {});
+    attach(&mut s, driver, live.clone());
+    s.sync.token = TextEdit::new("temporary").secure();
+    s.shutdown();
+    assert!(!live.load(Ordering::Acquire));
+    assert!(s.sync.session.is_none() && s.sync.token.text.is_empty());
+    assert!(s.sync.token.is_secure());
+    s.shutdown();
 }
 
 #[test]

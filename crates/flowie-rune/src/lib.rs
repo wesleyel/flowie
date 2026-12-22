@@ -28,7 +28,6 @@ mod state;
 mod storage;
 mod styles;
 mod suggest;
-#[cfg(not(target_arch = "wasm32"))]
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -45,7 +44,6 @@ use styles::{Palette, font, icon};
 pub fn app() -> App<State> {
     let app = App::new(AppSpec {
         min_size: Some((320., 360.)),
-        #[cfg(not(target_arch = "wasm32"))]
         poll: Some(sync::resume),
         scenes: &[
             ("light", |s: &mut State| s.prefs.dark = false),
@@ -178,7 +176,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.overlay.visible() {
         layer = layer.child(modal(overlays::view(s, cx, p, width, modal_height, narrow)));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(dialog) = sync::view(s, p, width, modal_height, narrow) {
         layer = layer.child(modal(dialog));
     }

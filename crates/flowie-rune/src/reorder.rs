@@ -37,7 +37,6 @@ pub(crate) enum Guide {
 }
 
 fn available(s: &State) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
     if s.sync.visible() {
         return false;
     }

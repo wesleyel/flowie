@@ -56,7 +56,6 @@ impl Destination {
     }
 
     fn unchanged(&self, s: &State, tx: &Tx) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
         if s.sync.visible() {
             return false;
         }

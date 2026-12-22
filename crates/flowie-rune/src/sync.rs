@@ -1,22 +1,29 @@
-//! The native Flowie server session is opt-in. Only the server's normalized URL and
+//! The Flowie server session is opt-in. Only the server's normalized URL and
 //! the document engine's usual sync metadata go to SQLite. Credentials do not.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_family = "wasm"))]
 use flowie_doc::SyncDriver;
+#[cfg(not(target_family = "wasm"))]
 use flowie_sync::http::HttpBackend;
 use rune::{TextEdit, Tx};
 use url::Url;
+#[cfg(target_family = "wasm")]
+use web::SyncDriver;
 
 use crate::State;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(not(target_family = "wasm"))]
 mod backend;
 mod dialog;
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 mod tutorial;
+#[cfg(target_family = "wasm")]
+mod web;
 
 pub(crate) use dialog::view;
 
@@ -103,6 +110,39 @@ fn endpoint(input: &str) -> Option<String> {
     Some(url.as_str().trim_end_matches('/').to_owned())
 }
 
+#[cfg(any(test, target_family = "wasm"))]
+fn changes_path(cursor: Option<&str>, limit: usize, wait: std::time::Duration) -> String {
+    // Treat a continuation as one opaque parameter, including +, & and UTF-8.
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("limit", &limit.to_string()).append_pair("wait", &wait.as_secs().to_string());
+    if let Some(cursor) = cursor {
+        query.append_pair("since", cursor);
+    }
+    format!("/v1/zones/{ZONE}/changes?{}", query.finish())
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+fn check_results(saves: &[flowie_sync::Envelope], results: &mut [flowie_sync::SaveResult]) -> Result<(), String> {
+    use flowie_sync::SaveResult;
+    if saves.len() != results.len() {
+        return Err("Incomplete sync response".into());
+    }
+    for (sent, received) in saves.iter().zip(results) {
+        let id = match received {
+            SaveResult::Saved { id, .. } => id.as_str(),
+            SaveResult::Conflict { server } => server.id.as_str(),
+            SaveResult::Failed { id, error } => {
+                *error = "Sync request failed".into();
+                id.as_str()
+            }
+        };
+        if sent.id != id {
+            return Err("Mismatched sync response".into());
+        }
+    }
+    Ok(())
+}
+
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -172,24 +212,29 @@ fn start(s: &mut State, tx: &mut Tx) {
     };
     #[cfg(target_os = "android")]
     let connect = || client.clone();
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     let connect = || HttpBackend::new_no_redirects(&server, ZONE, token);
 
     s.doc.ws.use_remote(&format!("{server}#{ZONE}"));
     let live = Arc::new(AtomicBool::new(true));
-    let wake = live.clone();
-    let driver = SyncDriver::start(
-        &s.doc.ws,
-        || Box::new(backend::Guarded::new(connect(), live.clone())),
-        move || {
-            let wake = wake.clone();
-            handle.update(move |s, _| {
-                if wake.load(Ordering::Acquire) {
-                    pump(s);
-                }
-            });
-        },
-    );
+    #[cfg(target_family = "wasm")]
+    let driver = SyncDriver::start(&server, token, live.clone(), handle);
+    #[cfg(not(target_family = "wasm"))]
+    let driver = {
+        let wake = live.clone();
+        SyncDriver::start(
+            &s.doc.ws,
+            || Box::new(backend::Guarded::new(connect(), live.clone())),
+            move || {
+                let wake = wake.clone();
+                handle.update(move |s, _| {
+                    if wake.load(Ordering::Acquire) {
+                        pump(s);
+                    }
+                });
+            },
+        )
+    };
     s.sync.clear_token();
     s.sync.issue = None;
     s.sync.server = TextEdit::new(server);

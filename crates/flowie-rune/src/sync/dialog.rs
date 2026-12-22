@@ -93,7 +93,15 @@ fn settings(s: &State, p: Palette) -> El {
         };
         line(reason, 14., 470., p.danger).role("alert")
     } else {
-        line(s.tr("Your token stays in memory. Sync ends when you quit.", "令牌仅保存在内存中，退出应用后停止同步。"), 13., 440., p.muted)
+        let hint = if cfg!(target_family = "wasm") {
+            s.tr(
+                "Your token stays in memory. Refreshing or closing this tab stops sync.",
+                "令牌仅保存在内存中，刷新或关闭这个标签页后停止同步。",
+            )
+        } else {
+            s.tr("Your token stays in memory. Sync ends when you quit.", "令牌仅保存在内存中，退出应用后停止同步。")
+        };
+        line(hint, 13., 440., p.muted)
     };
     let name = s.tr("Start two-way sync", "开始双向同步");
     let ink = if p.dark { p.rail } else { Color::WHITE };
@@ -116,7 +124,14 @@ fn status(s: &State, session: &Session, p: Palette) -> El {
             "cloud-check",
             s.tr("Up to date", "已同步"),
             p.success,
-            s.tr("Changes sync both ways until you stop or quit.", "关闭此窗口后仍会双向同步，直到手动停止或退出应用。"),
+            if cfg!(target_family = "wasm") {
+                s.tr(
+                    "Sync continues until you stop it, refresh, or close this tab.",
+                    "关闭此窗口后仍会双向同步，直到手动停止、刷新或关闭这个标签页。",
+                )
+            } else {
+                s.tr("Changes sync both ways until you stop or quit.", "关闭此窗口后仍会双向同步，直到手动停止或退出应用。")
+            },
         ),
         SyncPhase::Syncing => (
             "refresh-cw",

@@ -45,6 +45,12 @@ pub(crate) async fn read(name: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(checked(name).await?.map(|(_, bytes)| bytes))
 }
 
+/// A previous pull may have written bytes before its batch failed or was
+/// stopped. Reconstruct the dimensions for SQLite on the successful retry.
+pub(crate) async fn stored(name: &str) -> Result<Option<BlobInfo>, String> {
+    Ok(checked(name).await?.map(|(info, _)| info))
+}
+
 async fn persist<'name, 'bytes>(images: impl IntoIterator<Item = (&'name str, &'bytes [u8])>) -> Result<(), String> {
     let mut images = images.into_iter().peekable();
     if images.peek().is_none() {
@@ -61,6 +67,17 @@ async fn persist<'name, 'bytes>(images: impl IntoIterator<Item = (&'name str, &'
     }
     JsFuture::from(batch.done()).await.map_err(message)?;
     Ok(())
+}
+
+pub(crate) async fn keep_remote(bytes: &[u8], remote: &str) -> Result<Option<BlobInfo>, String> {
+    // Match the native sync driver's treatment of unsupported or mismatched
+    // downloads. Report storage failures so that sync can retry the write.
+    let Ok(info) = images::info(bytes) else { return Ok(None) };
+    if flowie_sync::blob_name(&info.name) != remote {
+        return Ok(None);
+    }
+    persist([(info.name.as_str(), bytes)]).await?;
+    Ok(Some(info))
 }
 
 /// A package supplies the expected name for each image. A picked file gets

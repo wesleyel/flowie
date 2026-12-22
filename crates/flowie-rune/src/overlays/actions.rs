@@ -377,7 +377,7 @@ impl Action {
             Templates => !s.blocked && !s.trash,
             Levels(_) => !s.trash && s.filter.is_empty() && s.folded.is_some(),
             SelectAll => !s.trash && !s.rows.is_empty(),
-            Sync => !cfg!(target_arch = "wasm32") && !s.blocked,
+            Sync => !s.blocked,
             Exchange | Import | Paste => !s.trash && !s.blocked,
             Images => !s.trash && !s.blocked && s.images_available(),
             Export | Save(_) => !s.trash && s.page.as_ref().map_or(!s.tree.is_empty(), |p| p.has_children),
@@ -406,7 +406,6 @@ impl Action {
             Appearance => return switch_panel(s, Panel::Appearance, tx),
             Help => return switch_panel(s, Panel::Help, tx),
             Sync => {
-                #[cfg(not(target_arch = "wasm32"))]
                 crate::sync::open(s, tx);
                 return;
             }

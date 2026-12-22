@@ -79,7 +79,12 @@ impl Heights {
         let height = |i: usize| {
             let row = &s.rows[i];
             if let Some(units) = row.width.units() {
-                let cells = grid.body_width(row.depth) / body.size;
+                let available = grid.body_width(row.depth);
+                // Parent rows can retain their text width through folding
+                // and search. Their count or task summary still takes room.
+                let summary =
+                    if row.has_children { super::summary_space(s, row, i, m, available).map_or(0., |(_, width)| width) } else { 0. };
+                let cells = (available - summary) / body.size;
                 base + ((units / cells).ceil().max(1.) - 1.) * body.line_height
             } else {
                 estimate(s, row, m, grid, i)
@@ -200,7 +205,7 @@ impl State {
 }
 
 /// Half-em counts for simple paragraphs fit in the row's existing padding.
-/// Long text, code, queries, task progress, images and notes keep the full
+/// Long text, code, queries, images and notes keep the full
 /// estimator. Mounted rows always use the measured Rune layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Width(u8);

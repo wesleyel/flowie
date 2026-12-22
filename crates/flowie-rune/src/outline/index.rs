@@ -8,6 +8,7 @@ use std::{collections::HashSet, sync::Arc};
 
 mod page;
 mod positions;
+mod search;
 pub(crate) use positions::Positions;
 
 #[cfg(test)]
@@ -26,10 +27,29 @@ struct Search {
     hide_completed: bool,
     query: Query,
     /// Only a complete, unexpanded result can seed the next keystroke.
-    rows: Option<Vec<Row>>,
+    seed: Option<Seed>,
+}
+
+enum Seed {
+    /// Only the matches, in document order. Their ancestors can be recovered
+    /// from navigation even if they were folded before the search.
+    Slots(Vec<u32>),
+    /// The document fallback may lack a current physical navigation index.
+    Rows(Vec<Row>),
 }
 
 impl Search {
+    fn new(doc: &Outline, root: Option<&str>, query: Query, seed: Option<Seed>) -> Self {
+        let tree = &doc.ws.tree;
+        Self {
+            stamp: (tree.instance_id(), tree.revision()),
+            root: root.map(str::to_owned),
+            hide_completed: doc.hide_completed(),
+            query,
+            seed,
+        }
+    }
+
     fn current(&self, doc: &Outline, root: Option<&str>) -> bool {
         let tree = &doc.ws.tree;
         self.stamp == (tree.instance_id(), tree.revision()) && self.root.as_deref() == root && self.hide_completed == doc.hide_completed()
@@ -110,17 +130,21 @@ impl RowIndex {
         self.clear();
         let query = raw.filter(|s| !s.trim().is_empty()).map(|s| doc.parse_query(s));
         let scope = navigation.scope(doc, root);
-        if query.is_none()
-            && let Some(range) = scope.clone()
-        {
-            return Ok(navigation.visible(doc, &mut self.positions, range));
-        }
         let clean = active.is_none() && expanded.is_empty() && !doc.ws.tree.has_mirrors();
+        if let Some(range) = scope.clone() {
+            match query {
+                None => return Ok(navigation.visible(doc, &mut self.positions, range)),
+                Some(q) if clean && !q.is_empty() => {
+                    return Ok(self.search_physical(doc, root, navigation, range, q, previous));
+                }
+                _ => {}
+            }
+        }
         let records = if clean
             && let Some(q) = query.as_ref()
             && let Some(prev) = previous.as_ref()
             && prev.current(doc, root)
-            && let Some(rows) = prev.rows.as_deref()
+            && let Some(Seed::Rows(rows)) = &prev.seed
             && q.is_refinement_of(&prev.query, doc.hide_completed())
         {
             refine_filtered_rows(&doc.ws.tree, rows, q, &prev.query, None)
@@ -168,13 +192,8 @@ impl RowIndex {
             views.push(view);
         }
         if can_cache && let Some(query) = query {
-            self.search = Some(Search {
-                stamp: (tree.instance_id(), tree.revision()),
-                root: root.map(str::to_owned),
-                hide_completed: doc.hide_completed(),
-                query,
-                rows: (clean && records.len() == views.len()).then_some(records),
-            });
+            let seed = (clean && records.len() == views.len()).then_some(Seed::Rows(records));
+            self.search = Some(Search::new(doc, root, query, seed));
         }
         Ok(views)
     }

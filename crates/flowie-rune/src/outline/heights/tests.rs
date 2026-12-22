@@ -36,7 +36,7 @@ fn cached_body_width_matches_full_layout_and_expires_on_content_changes() {
         }
     };
     assert!(s.rows[0].width.units().is_some());
-    assert!(s.rows[1].width.units().is_none());
+    assert!(s.rows[1].width.units().is_some());
     compare(&mut s);
     for text in ["短句".repeat(40), "x".repeat(600), "a\tb".into(), "two\nlines".into(), "again".into()] {
         s.doc.set_text(&id, &text).unwrap();
@@ -47,6 +47,35 @@ fn cached_body_width_matches_full_layout_and_expires_on_content_changes() {
     s.refresh(true);
     assert!(s.rows[0].width.units().is_none());
     compare(&mut s);
+}
+
+#[test]
+fn cached_parent_width_respects_progress_and_child_count_during_filtering() {
+    let mut s = fixture("- parent\n  - task one\n  - task two\n  - task three");
+    let parent = s.rows[0].node;
+    let tree = &mut s.doc.ws.tree;
+    for task in &s.rows[1..] {
+        tree.set_kind(task.node, flowie_core::BlockKind::Todo);
+    }
+    tree.set_completed(s.rows[1].node, true);
+    tree.set_text(parent, &"中文测试 ABC ".repeat(8));
+    s.refresh(true);
+    assert_eq!((s.branches[0].tasks, s.branches[0].checked), (3, 1));
+    for (filter, collapsed) in [("", false), ("task", false), ("task two", true), ("", true)] {
+        s.doc.ws.tree.set_collapsed(parent, collapsed);
+        s.filter = filter.into();
+        s.refresh(true);
+        assert_eq!(s.rows[0].collapsed, collapsed || !filter.is_empty());
+        assert!(s.rows[0].width.units().is_some());
+        for width in [340., 530., 710., 960., 1280.] {
+            for touch in [false, true] {
+                let m = Metrics::new(width, 720., width < 760., touch, false);
+                let grid = m.outline_grid(s.prefs.font_size);
+                s.heights.prepare(&s, m, grid);
+                assert_eq!(s.heights.seed(0), estimate(&s, &s.rows[0], m, grid, 0));
+            }
+        }
+    }
 }
 
 #[test]

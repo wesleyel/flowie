@@ -47,7 +47,7 @@ fn dynamic_queries_and_transient_context_cannot_leak_into_refinement() {
     assert_eq!(open.len(), 4);
     assert!(!open[0].collapsed);
     assert_eq!(index.matches(&doc, None, &doc.parse_query("topic")).unwrap(), [0, 2, 3]);
-    assert!(index.search.as_ref().unwrap().rows.is_none());
+    assert!(index.search.as_ref().unwrap().seed.is_none());
     let kept = index.page(&mut doc, None, Some("topical"), Some(&all[1].id), Arc::default()).unwrap();
     assert_eq!(kept.len(), 4);
     assert_eq!(index.matches(&doc, None, &doc.parse_query("topical")).unwrap(), [2, 3]);
@@ -243,4 +243,139 @@ fn dense_and_sparse_search_indices_drop_filtered_items_and_virtual_keys() {
     s.refresh(true);
     assert_eq!(s.rows, all);
     assert!(!s.row_by_id.contains_key(&virtual_id));
+}
+
+/// Compare with the document's independent projection, including match roles,
+/// unshortened text, numbering, images and the search-local fold controls.
+fn check_projection(s: &mut crate::State, term: &str) {
+    s.filter = term.into();
+    s.refresh(false);
+    let root = s.root.as_deref();
+    let query = s.doc.parse_query(term);
+    let records = s.doc.page_projection(root, Some(query.clone()), s.editing.as_deref(), s.search_expanded.clone()).unwrap();
+    let mut expected = Vec::new();
+    let mut hits = Vec::new();
+    for (row, mut view) in s.doc.describe_rows(&records) {
+        if row.role == SearchRole::Match {
+            hits.push(expected.len());
+        }
+        if view.has_children || s.doc.ws.tree.is_inline_query(row.id) {
+            view.collapsed = !s.search_expanded.contains(&row.id) && !s.search_expanded.contains(&s.doc.ws.tree.source(row.id));
+        }
+        assert_eq!(s.row_by_id.get(&view.id), Some(&expected.len()), "{term}");
+        expected.push(view);
+    }
+    assert_eq!(s.rows, expected, "query: {term}");
+    assert_eq!(s.row_by_id.len(), expected.len());
+    if !query.has_changed_filter() && !query.is_empty() && !s.doc.ws.tree.has_mirrors() {
+        assert_eq!(s.row_by_id.matches(&s.doc, root, &query), Some(hits.as_slice()), "{term}");
+    }
+}
+
+#[test]
+fn physical_search_and_refinement_match_document_with_raw_sources_and_scoped_parent_paths() {
+    use flowie_core::BlockKind;
+    let mut s = empty();
+    let tree = &mut s.doc.ws.tree;
+    tree.create_at(ROOT, 0, "alpha 早");
+    let book = tree.create_at(ROOT, 1, "book");
+    let parent = tree.create_at(book, 0, "Alpha");
+    tree.set_collapsed(parent, true);
+    let heading = tree.create_at(parent, 0, "序章");
+    tree.set_kind(heading, BlockKind::H2);
+    for (i, text) in ["**alpha**\n北极", "alphabet #work/api", "alphabet 早晨"].iter().enumerate() {
+        let n = tree.create_at(heading, i, text);
+        tree.set_kind(n, BlockKind::Numbered);
+    }
+    let hidden = tree.create_at(book, 1, "alpha 早晨");
+    tree.set_completed(hidden, true);
+    tree.create_at(hidden, 0, "alphabet 早晨");
+    let sibling = tree.create_at(book, 2, "alpha and #work");
+    let note = tree.create_at(sibling, 0, "");
+    tree.set_note(note, "alphabet 早晨 2024-02-29");
+    let image = tree.create_at(sibling, 1, "alpha");
+    let mut picture = tree.node(image).clone();
+    picture.kind = BlockKind::Image;
+    picture.image = format!("{}.png", "ab".repeat(32));
+    tree.put(picture);
+    tree.create_at(book, 3, "{{query is:todo}}");
+    tree.create_at(ROOT, 2, "alphabet 早晨");
+    s.doc.ws.commit_with_imports(None, None, None);
+    s.refresh(true);
+    for hide in [false, true] {
+        s.doc.set_hide_completed(hide);
+        for scope in [None, Some(book), Some(parent), Some(heading), Some(note)] {
+            s.root = scope.map(|id| id.to_string());
+            for term in [
+                "a",
+                "ALPHA",
+                "alphabet",
+                "alphabet 早",
+                "alphabet 早晨",
+                "alphabet 早晨 missing",
+                "alphabet 早晨 missing more",
+                "北极",
+                "**alpha**",
+                "早",
+                "早晨",
+                "#work",
+                "#work/api",
+                "has:note",
+                "has:image",
+                "is:heading",
+                "is:done",
+                "is:done alpha",
+                "-is:open",
+                "alpha -alphabet",
+                "date:2024",
+                "date:2024-02-29",
+                "query",
+                "is:todo",
+                "changed:1h",
+            ] {
+                check_projection(&mut s, term);
+                let seed = s.row_by_id.search.as_ref().and_then(|search| search.seed.as_ref());
+                if term == "changed:1h" {
+                    assert!(seed.is_none());
+                } else {
+                    let Some(Seed::Slots(slots)) = seed else { panic!("missing physical seed for {term}") };
+                    assert_eq!(slots.len(), s.row_by_id.hits.len());
+                    for (&slot, &position) in slots.iter().zip(&s.row_by_id.hits) {
+                        assert_eq!(s.tree[slot as usize].node, s.rows[position].node);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn edits_stale_navigation_templates_expansion_and_mirrors_do_not_reuse_invalid_hits() {
+    let mut s = empty();
+    s.doc.import_text("- section\n  - alpha\n  - unrelated\n- other\n  - more", None).unwrap();
+    s.refresh(true);
+    let section = s.rows[0].node;
+    let extra = s.rows[2].node;
+    check_projection(&mut s, "alpha");
+    s.doc.ws.tree.set_note(extra, "alphabet");
+    check_projection(&mut s, "alphabet");
+    check_projection(&mut s, "is:template");
+    s.doc.ws.set_pref("templates", &extra.to_string());
+    check_projection(&mut s, "is:template alphabet");
+    s.search_expanded = Arc::new(HashSet::from([section]));
+    check_projection(&mut s, "section");
+    assert!(s.row_by_id.search.as_ref().unwrap().seed.is_none());
+    s.search_expanded = Arc::default();
+    let new = s.doc.ws.tree.create_at(section, 0, "alphabet soup");
+    check_projection(&mut s, "alphabet");
+    assert!(matches!(s.row_by_id.search.as_ref().unwrap().seed, Some(Seed::Rows(_))));
+    s.refresh(true);
+    check_projection(&mut s, "alphabet soup");
+    let mirror = s.doc.ws.tree.create_mirror(section, ROOT, 1).unwrap();
+    s.refresh(true);
+    check_projection(&mut s, "alphabet");
+    s.root = Some(mirror.to_string());
+    check_projection(&mut s, "alphabet");
+    assert!(s.rows.iter().any(|row| row.node.is_virtual() && s.doc.ws.tree.resolve(row.node) == new));
+    check_projection(&mut s, "alphabet soup");
 }

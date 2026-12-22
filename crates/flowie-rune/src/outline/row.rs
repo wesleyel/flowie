@@ -232,8 +232,7 @@ impl RowView {
         let mut width = Width::OTHER;
         let content = match item {
             Some(item) if item.title.as_str() == row.source.text => {
-                if row.child_count == 0
-                    && row.source.note.is_empty()
+                if row.source.note.is_empty()
                     && matches!(row.source.kind, BlockKind::Bullet | BlockKind::Paragraph | BlockKind::Todo | BlockKind::Numbered)
                 {
                     width = *item.width.get_or_init(|| Width::plain(&row.source.text));

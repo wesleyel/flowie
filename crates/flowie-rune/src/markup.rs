@@ -80,6 +80,8 @@ struct Inline {
     // Input styling uses authored offsets. Explicit Link boxes are attached
     // to the shaped display string after Rune has concealed the markers.
     links: Vec<(Range<usize>, Destination)>,
+    // Rune link index and the original tag, even when two names are equal.
+    tags: Vec<(usize, Range<usize>)>,
 }
 
 // Keep the reading palette stable when the user changes the control accent.
@@ -195,6 +197,10 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, static_boxes: Option<&[Ran
             Kind::Code => span = span.mono().bg(p.hover, 2.),
             Kind::Math { .. } => span = span.italic(),
             Kind::Tag | Kind::Mention | Kind::Date => {
+                if run.kind == Kind::Tag {
+                    let index = if selection.is_some() { styled.tags.len() } else { styled.links.len() };
+                    styled.tags.push((index, range.clone()));
+                }
                 let (query, tone) = match run.kind {
                     Kind::Date => {
                         let local = today.get_or_init(|| chrono::Local::now().date_naive().to_string());
@@ -266,19 +272,35 @@ pub(crate) fn decorate(s: &State, base: El, raw: &str, p: Palette, completed: bo
 }
 
 pub(crate) fn live(s: &State, base: El, edit: &TextEdit, p: Palette, completed: bool) -> El {
-    let styles = parse_runs(&edit.text, p, completed, None, Some(edit.range()));
-    apply(s, base, styles, p, completed, false)
+    let mut styles = parse_runs(&edit.text, p, completed, None, Some(edit.range()));
+    let tags = std::mem::take(&mut styles.tags);
+    if tags.is_empty() || edit.is_composing() || edit.has_extra_carets() {
+        return apply(s, base, styles, p, completed, false);
+    }
+    // Explicit link boxes on a live input use displayed bytes. Rune keeps
+    // formula pills in model space and projects concealed markers and aliases.
+    let transforms: Vec<_> =
+        styles.hidden.iter().map(|r| (r.clone(), 0)).chain(styles.aliases.iter().map(|(r, label)| (r.clone(), label.len()))).collect();
+    let map = rune::DisplayMap::from_replacements(edit.text.len(), &transforms);
+    let mut input = apply(s, base, styles, p, completed, false);
+    let Some(key) = input.key_ref().map(str::to_owned) else { return input };
+    // No on_link handler here. Primary clicks and drags still edit text.
+    for (index, range) in &tags {
+        let display = map.model_to_display(range.start)..map.model_to_display(range.end);
+        input = input.link(Link::new(display, format!("{key}-tag-{index}")));
+    }
+    secondary(input, &key, tags)
 }
 
 /// Keep normal presses, selection drags and IME confirmation in Rune. An
 /// explicit edit gesture addresses the glyph, including its trailing half.
-pub(crate) fn link_gesture(base: El, id: Rc<str>, note: bool, live: bool) -> El {
+pub(crate) fn inline_gesture(base: El, id: Rc<str>, note: bool, live: bool) -> El {
     base.on_input_press(move |s: &mut State, press, tx| {
         if !(press.mods() == Mods::ALT || live && press.touch() && press.mods().is_empty()) {
             return false;
         }
         let Some(at) = press.glyph_offset() else { return false };
-        s.edit_link(&id, note, Some(at), tx)
+        crate::overlays::tag::open(s, &id, note, Some((at, press.point())), tx) || s.edit_link(&id, note, Some(at), tx)
     })
 }
 
@@ -299,7 +321,7 @@ pub(crate) fn with_equations(
 }
 
 fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, field: bool) -> El {
-    let Inline { hidden, aliases, dates, spans, lines, links } = styles;
+    let Inline { hidden, aliases, dates, spans, lines, links, tags } = styles;
     let concealed = field && !hidden.is_empty();
     if completed {
         base = base.color(p.muted);
@@ -326,6 +348,9 @@ fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, f
     let key = base.key_ref().unwrap_or("inline").to_owned();
     if !links.is_empty() {
         base = attach_links(s, base, links, &key, p);
+        if !tags.is_empty() {
+            base = secondary(base, &key, tags);
+        }
     }
     if !field {
         return base;
@@ -337,6 +362,29 @@ fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, f
             s.pressed_markup = Some(key.clone());
         } else if s.pressed_markup.as_deref() == Some(&key) {
             s.pressed_markup = None;
+        }
+    })
+}
+
+fn secondary(base: El, key: &str, tags: Vec<(usize, Range<usize>)>) -> El {
+    let Some(("edit" | "note", id)) = key.split_once('-') else { return base };
+    let note = key.starts_with("note-");
+    let id = id.to_owned();
+    base.on_link_secondary(move |s: &mut State, link, point, tx| {
+        if s.overlay.visible() || !s.navigation_ready() {
+            return;
+        }
+        if s.selected.is_empty()
+            && let Some(index) = link.rsplit_once('-').and_then(|(_, i)| i.parse::<usize>().ok())
+            && let Some((_, range)) = tags.iter().find(|(n, _)| *n == index)
+            && crate::overlays::tag::open(s, &id, note, Some((range.start, point)), tx)
+        {
+            return;
+        }
+        // A mixed line also has ordinary links. Preserve its row menu and
+        // any active multi-row selection away from a tag.
+        if s.row_by_id.contains_key(&id) {
+            s.open(crate::overlays::Panel::Row(id.clone()), tx);
         }
     })
 }

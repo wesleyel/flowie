@@ -18,6 +18,7 @@ mod package;
 mod palette;
 mod placement;
 mod shortcuts;
+pub(crate) mod tag;
 mod templates;
 
 pub(crate) use actions::Action;
@@ -32,6 +33,7 @@ pub(crate) enum Panel {
     Insert(Insertion),
     Templates,
     EditTemplate(u64, flowie_core::template::TemplateEntry),
+    Tag,
     Appearance,
     Capture,
     Exchange,
@@ -53,6 +55,7 @@ pub(crate) struct Overlay {
     pub(crate) package: Option<Box<crate::exchange::package::Review>>,
     pub(crate) trigger: Option<String>,
     query: TextEdit,
+    tag: Option<Box<tag::Draft>>,
     template_abbr: TextEdit,
     recording: Option<shortcuts::Recording>,
     cursor: usize,
@@ -294,6 +297,14 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>, p: Palette, width: f32, heigh
         Panel::EditTemplate(_, entry) => {
             backdrop = backdrop.justify_center();
             templates::sheet(s, p, entry, narrow).w(available.min(440.)).max_h(max_h)
+        }
+        Panel::Tag => {
+            let sheet = tag::view(s, p, narrow).w(available.min(348.)).max_h(max_h);
+            if !narrow {
+                return backdrop.fill(Color::BLACK.alpha(0.)).child(sheet);
+            }
+            backdrop = backdrop.justify_end();
+            sheet
         }
         Panel::Capture => {
             backdrop = backdrop.justify_center();

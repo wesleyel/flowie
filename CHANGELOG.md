@@ -57,6 +57,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Notebook instructions** — Save guidance for local MCP assistants in Settings. Only clients with access to the open notebook receive it.
   - **Long outlines** — Moving a branch or undoing an edit on a large page takes less time and memory. The first visible line stays in place when rows change above it.
   - **Moving sibling branches** — Moving a branch among its siblings keeps large, expanded pages responsive.
+  - **Tag changes** — Right-click a tag or press F2 to see its references. Rename it throughout the notebook, including notes and nested tags, in a single undoable step.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

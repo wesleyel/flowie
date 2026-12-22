@@ -268,7 +268,7 @@ fn list(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     let shift = |key| Chord::new(key).with(ChordMod::Shift);
     let select = Action::SelectAll.shortcut(s);
     fixed.extend([
-        ("Edit formula or link at caret", "编辑光标处的公式或链接", "F2".to_owned()),
+        ("Edit formula, link or tag at caret", "编辑光标处的公式、链接或标签", "F2".to_owned()),
         ("Edit note", "编辑备注", shift(ChordKey::Enter).with(ChordMod::Primary).label()),
         ("Extend selection", "扩展选区", format!("{} / ↓", shift(ChordKey::Up).label())),
         ("Extend by page", "按页扩展选区", format!("{} / PgDn", shift(ChordKey::PageUp).label())),

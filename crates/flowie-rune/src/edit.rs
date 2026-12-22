@@ -268,7 +268,7 @@ impl State {
 
     // FocusView alone cannot distinguish a body caret from a note caret.
     // Keep that bit from the shared journal when crossing between the two.
-    fn finish_caret(&mut self, caret: Option<Caret>, tx: &mut Tx) {
+    pub(crate) fn finish_caret(&mut self, caret: Option<Caret>, tx: &mut Tx) {
         let tree = &self.doc.ws.tree;
         let focus = caret.filter(|c| tree.contains(c.node)).map(|c| {
             let node = tree.content(c.node);
@@ -860,7 +860,7 @@ impl State {
                 && e.mods.is_empty()
                 && let Some(id) = self.editing.clone()
             {
-                return self.edit_link(&id, self.note_mode, None, tx);
+                return crate::overlays::tag::open(self, &id, self.note_mode, None, tx) || self.edit_link(&id, self.note_mode, None, tx);
             }
             return handled;
         }

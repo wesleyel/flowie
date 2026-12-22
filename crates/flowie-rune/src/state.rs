@@ -372,7 +372,11 @@ impl State {
     // An interactive close can still be cancelled here. on_close / on_quit
     // also flush for forced shutdowns but cannot keep a failed writer alive.
     pub(crate) fn close_request(&mut self) -> rune::CloseResponse {
-        if self.flush_document() && crate::formula::can_close(self) && crate::capture::can_close(self) {
+        if self.flush_document()
+            && crate::formula::can_close(self)
+            && crate::capture::can_close(self)
+            && crate::overlays::tag::can_close(self)
+        {
             rune::CloseResponse::Close
         } else {
             rune::CloseResponse::Defer
@@ -380,7 +384,11 @@ impl State {
     }
 
     pub(crate) fn quit_request(&mut self) -> rune::QuitResponse {
-        if self.flush_document() && crate::formula::can_close(self) && crate::capture::can_close(self) {
+        if self.flush_document()
+            && crate::formula::can_close(self)
+            && crate::capture::can_close(self)
+            && crate::overlays::tag::can_close(self)
+        {
             rune::QuitResponse::Quit
         } else {
             rune::QuitResponse::Defer

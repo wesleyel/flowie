@@ -161,8 +161,9 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
         None => El::text_input_owned(TextEdit::new(raw), style),
     };
     let bind: Rc<str> = id.into();
-    let input = if !code && model.map_or(raw, |e| e.text.as_str()).contains("](") {
-        crate::markup::link_gesture(input, Rc::clone(&bind), note, live)
+    let source = model.map_or(raw, |e| e.text.as_str());
+    let input = if !code && (source.contains("](") || source.contains('#')) {
+        crate::markup::inline_gesture(input, Rc::clone(&bind), note, live)
     } else {
         input
     };
@@ -196,8 +197,14 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
     if code {
         input
     } else if live && let Some(edit) = model {
-        let input = crate::markup::live(s, input, edit, p, completed);
-        if edit.text.contains('$') { crate::formula::decorate_input(s, input, id, note, style.size, p, completed, room) } else { input }
+        // Rune rebuilds the field's rich links when installing formula pills.
+        // Attach the explicit tag targets after the last such rebuild.
+        let input = if edit.text.contains('$') {
+            crate::formula::decorate_input(s, input, id, note, style.size, p, completed, room)
+        } else {
+            input
+        };
+        crate::markup::live(s, input, edit, p, completed)
     } else {
         crate::markup::decorate(s, input, raw, p, completed)
     }
@@ -518,8 +525,7 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
     if !m.narrow {
         line = line.child(row_controls(s, r, p, m, grid, h, hot));
     }
-    let line = crate::reorder::destination(line, s, r, p, m);
-    line
+    crate::reorder::destination(line, s, r, p, m)
 }
 
 fn removed(s: &State, r: &TrashView, p: Palette, m: Metrics) -> El {

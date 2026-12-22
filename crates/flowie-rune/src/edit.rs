@@ -62,6 +62,7 @@ impl State {
         self.note_mode = false;
         self.field_key = None;
         self.input_caret = None;
+        self.pending_rename = None;
         self.slash = None;
     }
 
@@ -97,7 +98,7 @@ impl State {
         }
         // Body and note share a node in the journal. A new editor starts a
         // distinct typing run even when the user switches fields immediately.
-        self.doc.ws.history.seal();
+        self.seal_input();
         self.editing = Some(id.to_owned());
         self.field_key = Some(k);
         self.note_mode = note;
@@ -138,6 +139,9 @@ impl State {
         crate::formula::mark_field(self, id, note);
         let k = field(id, note);
         let Some(edit) = self.fields.get(&k) else { return };
+        if edit.is_composing() {
+            return;
+        }
         let Some(previous) = self.raw(id, note) else { return };
         let Ok(node) = id.parse() else { return };
         let after = Caret { node, offset: edit.focus, in_note: note };
@@ -150,7 +154,7 @@ impl State {
         let result = if note {
             self.doc.type_note_with_caret(id, &text, before, after)
         } else {
-            self.doc.set_text_with_caret(id, &text, Some(before), Some(after))
+            self.doc.set_text_with_rename(id, &text, Some(before), Some(after), &mut self.pending_rename)
         };
         let change = match result {
             Ok(out) => out,

@@ -32,6 +32,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Dates on the calendar** — See which dates are mentioned in your notes. Alt-click a day, press Alt+Enter or touch and hold to filter the current page without creating a journal entry.
   - **Delete formatted text** — Removing or cutting the last character in a formatted span also clears its empty formatting marks.
   - **Undo and caret position** — Undo continuous typing in a note as one edit. When completing a task hides it, undo restores the editing position.
+  - **Rename linked items** — Clearing a title and typing its replacement in one edit keeps links with the default label up to date. Custom labels stay unchanged.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

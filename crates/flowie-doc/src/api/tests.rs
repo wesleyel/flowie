@@ -1339,6 +1339,33 @@ fn mirror_kind_stays_synced_with_source_in_rows_numbered_lists_and_batch_set_kin
 }
 
 #[test]
+fn a_pending_backlink_rename_belongs_to_one_text_version() {
+    for replace_title in [false, true] {
+        let mut doc = Outline::in_memory();
+        let target = add(&mut doc, None, 0, "Alpha");
+        let reference = add(&mut doc, None, 1, &format!("[Alpha](flowie:{target})"));
+        let mut pending = None;
+        doc.set_text_with_rename(&target, "", None, None, &mut pending).unwrap();
+        doc.set_text_with_rename(&target, " ", None, None, &mut pending).unwrap();
+        assert!(pending.is_some());
+        // A writer can change the same field and clear it again before
+        // the editor gets a refresh. The bytes alone cannot detect that.
+        let id = parse(&target).unwrap();
+        if replace_title {
+            doc.ws.tree.set_text(id, "Other title");
+            doc.ws.tree.set_text(id, " ");
+        }
+        doc.ws.tree.set_note(id, "Other note");
+        doc.ws.commit_with_imports(None, None, None);
+        let out = doc.set_text_with_rename(&target, "Beta", None, None, &mut pending).unwrap();
+        assert!(pending.is_none());
+        assert_eq!(out.changed_ids.contains(&reference), !replace_title);
+        let label = if replace_title { "Alpha" } else { "Beta" };
+        assert_eq!(doc.ws.tree.node(parse(&reference).unwrap()).text, format!("[{label}](flowie:{target})"));
+    }
+}
+
+#[test]
 fn set_text_syncs_unaliased_backlink_labels_preserves_custom_aliases_and_undoes_together() {
     let mut outline = Outline::in_memory();
     let target = add(&mut outline, None, 0, "Alpha: original definition");

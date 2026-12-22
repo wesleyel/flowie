@@ -10,6 +10,11 @@ use crate::State;
 pub(crate) mod markdown;
 
 impl State {
+    pub(crate) fn seal_input(&mut self) {
+        self.pending_rename = None;
+        self.doc.ws.history.seal();
+    }
+
     /// The next key may erase or replace the selection. Preserve the text that
     /// was just selected without splitting ordinary caret advances or preedit.
     pub(crate) fn selection_changed(&mut self, _: &mut Tx) {
@@ -18,7 +23,7 @@ impl State {
             && edit.anchor != edit.focus
             && !edit.is_composing()
         {
-            self.doc.ws.history.seal();
+            self.seal_input();
         }
     }
 
@@ -41,9 +46,9 @@ impl State {
 
     /// Paste and inline formatting must merge with neither adjacent typing run.
     pub(crate) fn isolated_field_change(&mut self, id: &str, note: bool) {
-        self.doc.ws.history.seal();
+        self.seal_input();
         self.field_changed(id, note);
-        self.doc.ws.history.seal();
+        self.seal_input();
     }
 
     /// Called from the body's on_input_change. A false result means the normal

@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::{Window, command, commit, empty, frame, key, stroke, window};
-use rune::{Key, KeyPlatform, Mods};
+use rune::{Ime, Key, KeyPlatform, Mods};
 
 fn add(s: &mut State, parent: Option<&str>, label: &str) -> String {
     s.doc.create(parent, u32::MAX, label).unwrap().focus.unwrap().id
@@ -205,6 +205,83 @@ fn history_on_the_source_title_stays_in_the_open_mirror_title() {
     command(&mut rt, 'y');
     check(&rt, &mirror, false, 3);
     assert_eq!(rt.state.title_raw(), "原🌲文");
+}
+
+#[test]
+fn retyping_a_temporarily_blank_title_updates_only_default_backlinks_on_ime_commit() {
+    let mut s = empty();
+    let title = add(&mut s, None, "Alpha: original");
+    let links = |stem: &str, full: &str| format!("[{stem}](flowie:{title}) [{full}](flowie:{title}) [别名](flowie:{title})");
+    let old = links("Alpha", "Alpha: original");
+    let new = links("乙组", "乙组: 新释义");
+    let reference = add(&mut s, None, &old);
+    s.doc.set_note(&reference, &old).unwrap();
+    s.refresh(true);
+    let mut rt = window(s, (970., 730.));
+    focus(&mut rt, &title, false, 1);
+    command(&mut rt, 'a');
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.raw(&title, false), Some(""));
+    rt.ime(Ime::Preedit("yizu".into(), None, vec![]));
+    frame(&mut rt);
+    assert_eq!(rt.state.raw(&title, false), Some(""));
+    assert_eq!(rt.state.raw(&reference, false), Some(old.as_str()));
+    commit(&mut rt, "乙组: 新释义");
+    for note in [false, true] {
+        assert_eq!(rt.state.raw(&reference, note), Some(new.as_str()));
+    }
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&title, false), Some("Alpha: original"));
+    assert_eq!(rt.state.raw(&reference, false), Some(old.as_str()));
+    assert_eq!(rt.state.raw(&reference, true), Some(old.as_str()));
+    command(&mut rt, 'y');
+    assert_eq!(rt.state.raw(&reference, true), Some(new.as_str()));
+}
+
+#[test]
+fn clearing_and_renaming_a_virtual_row_uses_the_source_label_and_visible_caret() {
+    let (mut rt, _, first, second) = mirrors();
+    let target = rt.state.doc.ws.tree.source(second.parse().unwrap());
+    let old = format!("[甲乙](flowie:{target})");
+    let reference = add(&mut rt.state, None, &old).parse::<NodeId>().unwrap();
+    rt.state.refresh(true);
+    focus(&mut rt, &second, false, 3);
+    command(&mut rt, 'a');
+    key(&mut rt, Key::Backspace);
+    commit(&mut rt, "新标题");
+    assert_eq!(rt.state.raw(&first, false), Some("新标题"));
+    assert_eq!(rt.state.doc.ws.tree.node(reference).text, format!("[新标题](flowie:{target})"));
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&first, false), Some("**甲乙**"));
+    assert_eq!(rt.state.doc.ws.tree.node(reference).text, old);
+    assert_eq!(rt.state.editing.as_ref(), Some(&second));
+}
+
+#[test]
+fn ending_a_blank_edit_discards_the_old_label_across_pages_and_history() {
+    for undo_redo in [false, true] {
+        let mut s = empty();
+        let title = add(&mut s, None, "原题");
+        let alias = format!("[原题](flowie:{title})");
+        let reference = add(&mut s, None, &alias);
+        s.refresh(true);
+        let mut rt = window(s, (970., 730.));
+        focus(&mut rt, &title, false, 1);
+        command(&mut rt, 'a');
+        key(&mut rt, Key::Backspace);
+        if undo_redo {
+            command(&mut rt, 'z');
+            command(&mut rt, 'y');
+        } else {
+            rt.update(|s, tx| s.go(Some(reference.clone()), tx));
+            rt.update(|s, tx| s.go(None, tx));
+            focus(&mut rt, &title, false, 0);
+        }
+        assert_eq!(rt.state.raw(&title, false), Some(""));
+        commit(&mut rt, "另起一题");
+        assert_eq!(rt.state.raw(&title, false), Some("另起一题"));
+        assert_eq!(rt.state.raw(&reference, false), Some(alias.as_str()));
+    }
 }
 
 #[test]

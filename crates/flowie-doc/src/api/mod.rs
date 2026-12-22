@@ -41,6 +41,16 @@ pub struct Outline {
     tutorial: Option<NodeId>,
 }
 
+/// A label held only while a title is temporarily blank during one edit.
+/// An intervening write to the same text invalidates it even if the resulting
+/// text is blank again. Edits to other bullets or to a note do not.
+pub struct PendingRename {
+    tree: u64,
+    source: NodeId,
+    written: flowie_core::hlc::Hlc,
+    labels: (String, String),
+}
+
 fn normalize_newlines(s: &str) -> Cow<'_, str> {
     if s.contains('\r') {
         Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
@@ -284,12 +294,40 @@ impl Outline {
     /// As [Self::set_text], retaining the editor's UTF-8 journal carets. A
     /// virtual row edits the source but its occurrence owns the typing run.
     pub fn set_text_with_caret(&mut self, id: &str, text: &str, before: Option<Caret>, after: Option<Caret>) -> Result<EditOutcome, Error> {
+        self.set_text_with_rename(id, text, before, after, &mut None)
+    }
+
+    /// As [Self::set_text_with_caret], preserving default backlink labels
+    /// across clear-then-type. Discard `pending` at the end of the edit.
+    pub fn set_text_with_rename(
+        &mut self,
+        id: &str,
+        text: &str,
+        before: Option<Caret>,
+        after: Option<Caret>,
+        pending: &mut Option<PendingRename>,
+    ) -> Result<EditOutcome, Error> {
+        use flowie_core::hlc::Reg;
         let text = normalize_newlines(text);
         self.edit_text(id, |ws, id| {
-            let (old_stem, old_full) = markup::default_link_labels_for_text(&ws.tree.content(id).text);
+            let old = ws.tree.node(id);
+            let (old_stem, old_full) = pending
+                .take()
+                .filter(|p| p.tree == ws.tree.instance_id() && p.source == id && p.written == old.sync.clocks.get(Reg::Text))
+                .map(|p| p.labels)
+                .unwrap_or_else(|| markup::default_link_labels_for_text(&old.text));
             ws.tree.set_text(id, &text);
             let (new_stem, new_full) = markup::default_link_labels_for_text(&text);
-            ws.tree.sync_default_link_labels(id, &old_stem, &old_full, &new_stem, &new_full);
+            if new_stem.is_empty() && (!old_stem.is_empty() || !old_full.is_empty()) {
+                *pending = Some(PendingRename {
+                    tree: ws.tree.instance_id(),
+                    source: id,
+                    written: ws.tree.node(id).sync.clocks.get(Reg::Text),
+                    labels: (old_stem, old_full),
+                });
+            } else {
+                ws.tree.sync_default_link_labels(id, &old_stem, &old_full, &new_stem, &new_full);
+            }
             ws.commit_typing(before.map_or(id, |c| c.node), before, after);
             None
         })

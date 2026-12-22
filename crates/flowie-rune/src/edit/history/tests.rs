@@ -86,6 +86,59 @@ fn note_history_stays_in_the_second_visible_mirror_despite_its_external_source()
 }
 
 #[test]
+fn consecutive_note_keystrokes_coalesce_between_distinct_body_runs() {
+    let mut s = empty();
+    let row = add(&mut s, None, "甲");
+    s.refresh(true);
+    let mut rt = window(s, (970., 730.));
+    focus(&mut rt, &row, false, 1);
+    commit(&mut rt, "乙");
+    stroke(&mut rt, Key::Enter, Mods::ALT);
+    key(&mut rt, Key::Text("a".into()));
+    key(&mut rt, Key::Text("b".into()));
+    commit(&mut rt, "中文🌲");
+    check(&rt, &row, true, 6);
+    stroke(&mut rt, Key::Enter, Mods::ALT);
+    commit(&mut rt, "丙");
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&row, false), Some("甲乙"));
+    assert_eq!(rt.state.raw(&row, true), Some("ab中文🌲"));
+    check(&rt, &row, false, 2);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&row, false), Some("甲乙"));
+    assert_eq!(rt.state.raw(&row, true), Some(""));
+    check(&rt, &row, true, 0);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&row, false), Some("甲"));
+    check(&rt, &row, false, 1);
+    command(&mut rt, 'y');
+    command(&mut rt, 'y');
+    assert_eq!(rt.state.raw(&row, true), Some("ab中文🌲"));
+    check(&rt, &row, true, 6);
+}
+
+#[test]
+fn note_typing_keeps_mirror_occurrences_and_replacements_separate() {
+    let (mut rt, _, first, second) = mirrors();
+    focus(&mut rt, &first, true, 2);
+    commit(&mut rt, "甲");
+    focus(&mut rt, &second, true, 3);
+    commit(&mut rt, "乙");
+    commit(&mut rt, "丙");
+    assert_eq!(rt.state.raw(&first, true), Some("说明甲乙丙"));
+    stroke(&mut rt, Key::Left, Mods::SHIFT);
+    commit(&mut rt, "新");
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&first, true), Some("说明甲乙丙"));
+    check(&rt, &second, true, 4);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&first, true), Some("说明甲"));
+    check(&rt, &second, true, 3);
+    command(&mut rt, 'z');
+    check(&rt, &first, true, 2);
+}
+
+#[test]
 fn undo_reopens_the_exact_mirror_note_hidden_by_a_branch_or_page_depth_fold() {
     for entire_page in [false, true] {
         let (mut rt, page, first, second) = mirrors();
@@ -170,6 +223,65 @@ fn history_after_forward_delete_and_backspace_restores_distinct_caret_endpoints(
         command(&mut rt, 'y');
         check(&rt, &id, false, 1);
     }
+}
+
+#[test]
+fn hidden_completion_skips_the_branch_and_undo_returns_to_the_original_field() {
+    for note in [false, true] {
+        let mut s = empty();
+        let task = add(&mut s, None, "甲🌲乙");
+        s.doc.set_note(&task, "注🌲释").unwrap();
+        add(&mut s, Some(&task), "子项");
+        let next = add(&mut s, None, "下一项");
+        s.doc.set_hide_completed(true);
+        s.refresh(true);
+        let mut rt = window(s, (970., 730.));
+        focus(&mut rt, &task, note, 3);
+        stroke(&mut rt, Key::Enter, Mods::CMD);
+        assert_eq!(rt.state.rows.len(), 1);
+        check(&rt, &next, false, 0);
+        command(&mut rt, 'z');
+        check(&rt, &task, note, 3);
+        command(&mut rt, 'y');
+        check(&rt, &next, false, 0);
+        command(&mut rt, 'z');
+        commit(&mut rt, "新");
+        assert_eq!(rt.state.raw(&task, note), Some(if note { "注🌲新释" } else { "甲🌲新乙" }));
+        assert_eq!(rt.state.raw(&next, false), Some("下一项"));
+    }
+}
+
+#[test]
+fn hidden_completion_restores_the_exact_virtual_occurrence_and_skips_hidden_siblings() {
+    let (mut rt, page, first, second) = mirrors();
+    let parent = rt.state.rows[2].id.clone();
+    rt.update(|s, _| s.doc.set_hide_completed(true));
+    focus(&mut rt, &second, true, 1);
+    stroke(&mut rt, Key::Enter, Mods::CMD);
+    assert!(!rt.state.row_by_id.contains_key(&first) && !rt.state.row_by_id.contains_key(&second));
+    check(&rt, &parent, false, 0);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.root.as_ref(), Some(&page));
+    check(&rt, &second, true, 1);
+    command(&mut rt, 'y');
+    check(&rt, &parent, false, 0);
+}
+
+#[test]
+fn completing_the_only_search_hit_does_not_pin_it_on_redo() {
+    let mut s = empty();
+    let id = add(&mut s, None, "唯一命中");
+    s.doc.set_hide_completed(true);
+    s.filter = "命中".into();
+    s.refresh(true);
+    let mut rt = window(s, (970., 730.));
+    focus(&mut rt, &id, false, 1);
+    stroke(&mut rt, Key::Enter, Mods::CMD);
+    assert!(rt.state.rows.is_empty() && rt.state.editing.is_none());
+    command(&mut rt, 'z');
+    check(&rt, &id, false, 1);
+    command(&mut rt, 'y');
+    assert!(rt.state.rows.is_empty() && rt.state.editing.is_none());
 }
 
 #[test]

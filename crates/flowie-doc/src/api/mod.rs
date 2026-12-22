@@ -310,6 +310,16 @@ impl Outline {
         })
     }
 
+    /// Continuous typing in an inline note. Unlike [Self::set_note], adjacent keystrokes
+    /// in this occurrence share an undo step. Seal typing when switching fields.
+    pub fn type_note_with_caret(&mut self, id: &str, note: &str, before: Caret, after: Caret) -> Result<EditOutcome, Error> {
+        self.edit_text(id, |ws, id| {
+            ws.tree.set_note(id, note);
+            ws.commit_typing(before.node, Some(before), Some(after));
+            None
+        })
+    }
+
     pub fn set_completed(&mut self, id: &str, completed: bool) -> Result<EditOutcome, Error> {
         self.edit(id, |ws, id| {
             ws.tree.set_completed(id, completed);

@@ -95,6 +95,9 @@ impl State {
         if self.bind_field(id, note).is_none() {
             return;
         }
+        // Body and note share a node in the journal. A new editor starts a
+        // distinct typing run even when the user switches fields immediately.
+        self.doc.ws.history.seal();
         self.editing = Some(id.to_owned());
         self.field_key = Some(k);
         self.note_mode = note;
@@ -145,7 +148,7 @@ impl State {
         let text = edit.text.clone();
         self.activate(id, note);
         let result = if note {
-            self.doc.set_note_with_caret(id, &text, Some(before), Some(after))
+            self.doc.type_note_with_caret(id, &text, before, after)
         } else {
             self.doc.set_text_with_caret(id, &text, Some(before), Some(after))
         };
@@ -255,7 +258,15 @@ impl State {
         let virtual_parent = prior.as_ref().and_then(|at| self.virtual_parent(&at.id));
         let target = focus.or_else(|| prior.map(|f| (f, self.note_mode)));
         self.settle();
-        self.refresh_for_edit(true, target.as_ref().map(|(f, _)| f.id.as_str()));
+        // When the last search result disappears, neither completion nor
+        // its redo may pin that now-hidden result as the active editor.
+        let keep = target.as_ref().map(|(f, _)| f.id.as_str()).filter(|id| {
+            self.filter.is_empty()
+                || !self.doc.hide_completed()
+                || !id.parse().is_ok_and(|n| self.doc.ws.tree.contains(n) && self.doc.ws.tree.content(n).completed)
+                || self.doc.parse_query(&self.filter).wants_completed()
+        });
+        self.refresh_for_edit(true, keep);
         self.persist();
         if self.selected.is_empty()
             && let Some((FocusView { id, start, end }, note)) = target
@@ -384,9 +395,21 @@ impl State {
         self.finish_fold(hidden.then_some(node), tx);
     }
     pub(crate) fn toggle_completed(&mut self, id: &str, tx: &mut Tx) {
-        let completed = self.row_by_id.get(id).is_some_and(|&i| self.rows[i].completed);
-        let res = self.doc.set_completed(id, !completed);
-        self.finish_edit(res, tx);
+        let Ok(node) = id.parse() else { return };
+        let tree = &self.doc.ws.tree;
+        if !tree.contains(node) {
+            return;
+        }
+        let source = tree.source(node);
+        let done = !tree.node(source).completed;
+        self.remember_input_caret();
+        let before = self.input_caret;
+        let hiding = done && self.doc.hide_completed() && (self.filter.is_empty() || !self.doc.parse_query(&self.filter).wants_completed());
+        let after = if hiding { before.and_then(|caret| self.completion_caret(caret, source)) } else { before };
+        let ws = &mut self.doc.ws;
+        ws.tree.set_completed(source, done);
+        ws.commit_with_imports(before, after, None);
+        self.finish_caret(after, tx);
     }
     pub(crate) fn set_kind(&mut self, id: &str, kind: &str, tx: &mut Tx) {
         let res = self.doc.set_kind(id, kind);

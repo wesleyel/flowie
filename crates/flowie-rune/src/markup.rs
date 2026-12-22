@@ -1,15 +1,18 @@
-//! Inline markup for unfocused Rune text fields. The editor and undo journal
+//! Inline markup for Rune text fields. The editor and undo journal
 //! always retain the original UTF-8. Only the presentation hides delimiters.
-use std::{cell::OnceCell, ops::Range};
+use std::{cell::OnceCell, ops::Range, rc::Rc};
 
 use flowie_core::{
     NodeId,
     markup::{self, Kind},
 };
 use flowie_doc::links::NodeLink;
-use rune::{Color, El, Link, LinkPaint, Span, TextDecoration, Tx};
+use rune::{Color, El, Link, LinkPaint, Mods, Span, TextDecoration, TextEdit, Tx};
 
 use crate::{State, styles::Palette};
+
+mod folds;
+pub(crate) use folds::{Folds, link_edit, link_source};
 
 #[derive(Debug, PartialEq)]
 enum Destination {
@@ -70,6 +73,7 @@ impl Destination {
 #[derive(Default)]
 struct Inline {
     hidden: Vec<Range<usize>>,
+    aliases: Vec<(Range<usize>, String)>,
     dates: Vec<Range<usize>>,
     spans: Vec<Span>,
     lines: Vec<TextDecoration>,
@@ -126,10 +130,10 @@ pub(crate) fn ink(p: Palette, index: u8) -> Color {
 }
 
 fn parse(raw: &str, p: Palette, completed: bool) -> Inline {
-    parse_runs(raw, p, completed, &[])
+    parse_runs(raw, p, completed, &[], None)
 }
 
-fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]) -> Inline {
+fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>], selection: Option<(usize, usize)>) -> Inline {
     let mut styled = Inline::default();
     if raw.is_empty() {
         return styled;
@@ -146,16 +150,27 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
     let mut hidden_bytes = 0;
     // Most lines contain no dates. Read the local day at most once per line.
     let today = OnceCell::new();
-    for run in markup::parse(raw) {
+    let parsed = markup::parse_markup(raw);
+    let folds = Folds::from_spans(&parsed.spans, selection);
+    let mut markers = folds.hidden.into_iter().peekable();
+    styled.aliases = folds.aliases.into_iter().map(|(range, label)| (range, raw[label].to_owned())).collect();
+    for run in parsed.runs {
         let mut range = run.range;
         if run.kind == Kind::Marker {
-            hidden_bytes += range.len();
-            styled.hidden.push(range);
+            if let Some(marker) = markers.next_if(|m| m == &range) {
+                hidden_bytes += range.len();
+                styled.hidden.push(marker);
+            }
             continue;
         }
         // A preview replaces the entire authored range with a vector child.
         // If layout rejected a formula, keep its readable source in the row.
         if let Kind::Math { source, .. } = &run.kind {
+            // An inline pill only survives when its entire source range maps
+            // to uninterrupted bytes. Unsupported formulas stay editable.
+            if selection.is_some() {
+                continue;
+            }
             if equations.contains(&range) {
                 styled.hidden.push(range);
                 continue;
@@ -206,7 +221,9 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
             }
             Kind::Text | Kind::Marker => {}
         }
-        if let Some(target) = action {
+        if selection.is_none()
+            && let Some(target) = action
+        {
             // Static text remaps authored links through concealment itself.
             let shift = if equations.is_empty() { hidden_bytes } else { 0 };
             styled.links.push(((range.start - shift)..(range.end - shift), target));
@@ -243,6 +260,23 @@ pub(crate) fn decorate(s: &State, base: El, raw: &str, p: Palette, completed: bo
     apply(s, base, parse(raw, p, completed), p, completed, true)
 }
 
+pub(crate) fn live(s: &State, base: El, edit: &TextEdit, p: Palette, completed: bool) -> El {
+    let styles = parse_runs(&edit.text, p, completed, &[], Some(edit.range()));
+    apply(s, base, styles, p, completed, false)
+}
+
+/// Keep normal presses, selection drags and IME confirmation in Rune. An
+/// explicit edit gesture addresses the glyph, including its trailing half.
+pub(crate) fn link_gesture(base: El, id: Rc<str>, note: bool, live: bool) -> El {
+    base.on_input_press(move |s: &mut State, press, tx| {
+        if !(press.mods() == Mods::ALT || live && press.touch() && press.mods().is_empty()) {
+            return false;
+        }
+        let Some(at) = press.glyph_offset() else { return false };
+        s.edit_link(&id, note, Some(at), tx)
+    })
+}
+
 /// Static rich text preserves the authored source for accessibility and copy.
 /// The returned ranges map a click between equations back to the editor.
 pub(crate) fn with_equations(
@@ -254,19 +288,22 @@ pub(crate) fn with_equations(
     equations: &[Range<usize>],
 ) -> (El, Vec<Range<usize>>) {
     debug_assert!(!equations.is_empty());
-    let styled = parse_runs(raw, p, completed, equations);
+    let styled = parse_runs(raw, p, completed, equations, None);
     let hidden = styled.hidden.clone();
     (apply(s, base, styled, p, completed, false), hidden)
 }
 
 fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, field: bool) -> El {
-    let Inline { hidden, dates, spans, lines, links } = styles;
+    let Inline { hidden, aliases, dates, spans, lines, links } = styles;
     let concealed = field && !hidden.is_empty();
     if completed {
         base = base.color(p.muted);
     }
     if !hidden.is_empty() {
         base = base.conceal(hidden);
+    }
+    if !aliases.is_empty() {
+        base = base.replace_ranges(aliases);
     }
     if !spans.is_empty() {
         base = base.spans(spans).span_radius(5.);
@@ -381,6 +418,9 @@ mod tests {
             rt.pointer_up(x, y);
             crate::tests::frame(&mut rt);
             assert_eq!(rt.state.fields[&key].range(), (at, at));
+            let [cx, cy, w, h] = rt.input_caret(&key).unwrap();
+            assert!((cx + w * 0.5 - x).abs() <= 1. && (cy + h * 0.5 - y).abs() <= 1., "focus moved the text");
+            assert_eq!(rt.text_offset_at(&key, x, y), Some(at), "release exposed hidden markup");
             let focus = rt.state.current_focus().unwrap();
             let column = raw[..at].encode_utf16().count() as u32;
             assert_eq!((focus.start, focus.end), (column, column));
@@ -410,6 +450,8 @@ mod tests {
         crate::tests::frame(&mut rt);
         assert_eq!(rt.state.fields[&key].range(), (a, b));
         assert!(rt.state.pressed_markup.is_none());
+        assert_eq!(rt.text_offset_at(&key, start.0, start.1), Some(a));
+        assert_eq!(rt.text_offset_at(&key, end.0, end.1), Some(b));
     }
 
     #[test]
@@ -432,6 +474,72 @@ mod tests {
         crate::tests::click(&mut rt, &link);
         assert_eq!(rt.state.root.as_deref(), Some(target.as_str()));
         assert!(rt.state.pressed_markup.is_none());
+    }
+
+    #[test]
+    fn explicit_link_press_edits_the_right_target_without_navigating() {
+        use crate::tests::{commit, frame, key};
+        use rune::{Key, PhysicalInput};
+        let raw = "**前** 👩‍💻 [甲地](https://example.org) [乙地](flowie:0000000000000000000000000000002a) 末尾";
+        for (note, index, expected) in [(false, 0, "https://example.org"), (true, 1, "乙地")] {
+            let (mut rt, id) = field_window(raw, note, 830.);
+            let field = crate::edit::field(&id, note);
+            let (x, y) = rt.find(&format!("{field}-link-{index}")).unwrap();
+            if note {
+                rt.update(|s, tx| s.focus(&id, note, Some((0, 0)), tx));
+                frame(&mut rt);
+            }
+            rt.physical_input(PhysicalInput::Modifiers(Mods::ALT));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            frame(&mut rt);
+            rt.pointer_up(x, y);
+            rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+            frame(&mut rt);
+            assert_eq!(rt.state.fields[&field].selected(), expected);
+            assert!(rt.state.root.is_none() && rt.state.pressed_markup.is_none());
+            let replacement = if note { "新别名" } else { "https://example.net" };
+            commit(&mut rt, replacement);
+            key(&mut rt, Key::Enter);
+            assert_eq!(rt.state.raw(&id, note).unwrap(), raw.replace(expected, replacement));
+            assert_eq!(rt.state.note_mode, note);
+            assert_eq!(rt.state.rows.len(), 1);
+        }
+    }
+
+    #[test]
+    fn styles_and_link_before_a_formula_keep_the_pill_hit_and_ime_caret() {
+        use crate::tests::{commit, frame, key};
+        use rune::{Ime, Key};
+        let raw = "**前** 👩‍💻 [标注](https://example.org) $x^2$ 和 *后文*";
+        let (mut rt, id) = field_window(raw, false, 1000.);
+        let field = crate::edit::field(&id, false);
+        let start = raw.find('$').unwrap();
+        let end = start + "$x^2$".len();
+        let at = raw[..start].encode_utf16().count() as u32;
+        rt.update(|s, tx| s.focus(&id, false, Some((at, at)), tx));
+        frame(&mut rt);
+        let [left, y, _, h] = rt.input_caret(&field).unwrap();
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.fields[&field].focus, end);
+        let [right, ..] = rt.input_caret(&field).unwrap();
+        assert!(right > left + 6.);
+        let (x, y) = ((left + right) / 2., y + h / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(&mut rt);
+        assert!(rt.state.math.is_some());
+        key(&mut rt, Key::Escape);
+        key(&mut rt, Key::Function(2));
+        assert!(rt.state.math.is_some());
+        key(&mut rt, Key::Escape);
+        rt.ime(Ime::Preedit("xin".into(), None, vec![]));
+        frame(&mut rt);
+        assert_eq!(rt.state.rows[0].text, raw);
+        commit(&mut rt, "新");
+        assert_eq!(rt.state.rows[0].text, raw.replace(" 和", "新 和"));
+        assert_eq!(rt.state.fields[&field].focus, end + "新".len());
     }
 
     #[test]

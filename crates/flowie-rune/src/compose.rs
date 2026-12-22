@@ -34,7 +34,7 @@ impl State {
         if self.compose_input(id, note, tx) {
             return;
         }
-        self.balance_input(id, note);
+        self.balance_input(id, note, tx.input_cause());
         // Use the event origin, not the byte count. A single Chinese IME commit
         // can insert an entire sentence and still belongs to continuous typing.
         if matches!(tx.input_cause(), Some(InputCause::Paste | InputCause::Cut | InputCause::Drop | InputCause::Replace)) {

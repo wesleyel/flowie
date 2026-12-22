@@ -722,6 +722,9 @@ impl State {
         if self.slash.is_some() && e.mods.is_empty() && self.handle_suggestion(e, tx) {
             return true;
         }
+        if let Some(handled) = self.folded_key(&key, id, note, e, tx) {
+            return handled;
+        }
         let Some(cur) = self.fields.get(&key) else { return false };
         let at_start = cur.focus == 0 && cur.anchor == 0;
         let at_end = cur.focus == cur.text.len() && cur.anchor == cur.focus;
@@ -803,6 +806,13 @@ impl State {
             return self.find_key(e, tx);
         }
         if let Some(handled) = crate::formula::keys(self, e, tx) {
+            if !handled
+                && e.key == Key::Function(2)
+                && e.mods.is_empty()
+                && let Some(id) = self.editing.clone()
+            {
+                return self.edit_link(&id, self.note_mode, None, tx);
+            }
             return handled;
         }
         if tx.text_focused() && self.fields.values().any(TextEdit::is_composing) {

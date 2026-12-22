@@ -97,7 +97,7 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
     let completed = row.is_some_and(|r| r.completed);
     let key = field(id, note);
     let active = s.field_key.as_deref() == Some(&key);
-    let decorate = !code && (!active || s.pressed_markup.as_deref() == Some(&key));
+    let live = active && s.pressed_markup.as_deref() != Some(&key);
     let f = s.prefs.font_size;
     let style = match kind {
         Field::Title => title_font(f, m.narrow),
@@ -137,11 +137,17 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
     }
     // A mounted but unfocused field needs only its view snapshot. Move that
     // snapshot into Rune instead of copying its source into a second buffer.
-    let input = match s.fields.get(&key) {
+    let model = s.fields.get(&key);
+    let input = match model {
         Some(edit) => text_input(edit, style),
         None => El::text_input_owned(TextEdit::new(raw), style),
     };
     let bind: Rc<str> = id.into();
+    let input = if !code && model.map_or(raw, |e| e.text.as_str()).contains("](") {
+        crate::markup::link_gesture(input, Rc::clone(&bind), note, live)
+    } else {
+        input
+    };
     let activate = Rc::clone(&bind);
     let change = Rc::clone(&bind);
     let press = Rc::clone(&bind);
@@ -168,12 +174,13 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
         .on_input_key(move |s: &mut State, e: &KeyEvent, tx: &mut Tx| s.on_field_key(&press, note, e, tx))
         .on_submit(move |s: &mut State, tx: &mut Tx| if note { s.focus(&submit, false, None, tx) } else { s.enter(&submit, tx) });
     let input = if !s.filter.is_empty() && !title && !active { crate::find::emphasize(input, raw, &s.filter, p) } else { input };
-    if active && !decorate && !code && raw.contains('$') {
-        crate::formula::decorate_input(s, input, id, note, style.size, p, completed, room)
-    } else if decorate {
-        crate::markup::decorate(s, input, raw, p, completed)
-    } else {
+    if code {
         input
+    } else if live && let Some(edit) = model {
+        let input = crate::markup::live(s, input, edit, p, completed);
+        if edit.text.contains('$') { crate::formula::decorate_input(s, input, id, note, style.size, p, completed, room) } else { input }
+    } else {
+        crate::markup::decorate(s, input, raw, p, completed)
     }
 }
 

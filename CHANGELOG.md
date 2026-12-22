@@ -37,6 +37,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Page search** — Filtering a large outline and extending a search are faster. The matching items still appear under their ancestors.
   - **Review a shared outline** — Choose where to import a Flowie package and whether to keep completed items checked. When you receive a newer copy, review conflicts before updating or save it separately. Missing pictures cannot overwrite the original.
   - **Customize shortcuts** — Search commands in English or Chinese, record or disable a shortcut, and see which command uses a key before reassigning it.
+  - **Edit styled text** — Move the caret and edit visible text without exposing formatting marks. Press F2 or Alt-click a link to change its destination or label.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

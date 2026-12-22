@@ -153,7 +153,8 @@ impl State {
             return None;
         }
         let (a, b) = edit.range();
-        let text = flowie_editor::rich_edit::copy_rich_range(&edit.text, a..b, self.field_code());
+        let literal = self.field_code() || crate::markup::link_source(edit);
+        let text = flowie_editor::rich_edit::copy_rich_range(&edit.text, a..b, literal);
         (!text.is_empty()).then(|| ClipboardContent::new(text))
     }
 
@@ -163,7 +164,8 @@ impl State {
         let range = if a == b { 0..edit.text.len() } else { a..b };
         if !range.is_empty() {
             self.copied.clear();
-            tx.copy(flowie_core::markup::plain_text_range(&edit.text, range, self.field_code()));
+            let literal = self.field_code() || a != b && crate::markup::link_source(edit);
+            tx.copy(flowie_core::markup::plain_text_range(&edit.text, range, literal));
         }
     }
 
@@ -214,7 +216,7 @@ impl State {
             // items with an alternate image. Pure screenshots get a sibling.
             return content.text().is_empty() && self.paste_images(content, tx);
         }
-        if inside_math_span(&edit.text, &(a..b), false) {
+        if inside_math_span(&edit.text, &(a..b), false) || !content.text().is_empty() && crate::markup::link_source(edit) {
             return false;
         }
         let at = edit.focus;

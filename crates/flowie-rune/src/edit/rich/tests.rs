@@ -189,3 +189,131 @@ fn formatting_an_atomic_span_is_a_noop_and_a_styled_link_preselects_the_url() {
     commit(&mut rt, "https://example.com");
     assert_eq!(rt.state.rows[0].text, "[文字](https://example.com)");
 }
+
+#[test]
+fn f2_exposes_just_the_url_and_keeps_ime_copy_and_undo_on_source_bytes() {
+    let raw = "**甲** 👩‍💻 [网址](https://example.org/x) 后";
+    let at = raw[..raw.find('址').unwrap()].encode_utf16().count() as u32;
+    let mut rt = line(raw, "bullet", (at, at));
+    let body = rt.state.field_key.clone().unwrap();
+    key(&mut rt, Key::Function(2));
+    assert_eq!(rt.state.fields[&body].selected(), "https://example.org/x");
+    let [x, y, w, h] = rt.input_caret(&body).unwrap();
+    assert_eq!(rt.text_offset_at(&body, x + w / 2., y + h / 2.), raw.find(") 后"));
+    command(&mut rt, 'c');
+    let request = rt.take_copy_request().unwrap();
+    assert_eq!(request.content().text(), "https://example.org/x");
+    if let Some(id) = request.id() {
+        assert!(rt.complete_copy(id, Ok(())));
+    }
+    rt.ime(Ime::Preedit("xin".into(), None, vec![]));
+    frame(&mut rt);
+    assert_eq!(rt.state.rows[0].text, raw);
+    commit(&mut rt, "https://example.org/新");
+    let updated = raw.replace("/x", "/新");
+    assert_eq!(rt.state.rows[0].text, updated);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.rows.len(), 1);
+    assert_eq!(rt.state.fields[&body].focus, updated.find(" 后").unwrap());
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.rows[0].text, raw);
+}
+
+#[test]
+fn internal_links_step_as_atoms_and_offer_explicit_alias_edits_in_place() {
+    let raw = "甲[别名](flowie:0000000000000000000000000000002a) 乙";
+    let mut rt = line(raw, "bullet", (1, 1));
+    let body = rt.state.field_key.clone().unwrap();
+    let end = raw.find(" 乙").unwrap();
+    key(&mut rt, Key::Right);
+    assert_eq!(rt.state.fields[&body].focus, end);
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.rows[0].text, raw);
+    assert_eq!(rt.state.fields[&body].range(), ("甲".len(), end));
+    key(&mut rt, Key::Function(2));
+    assert_eq!(rt.state.fields[&body].selected(), "别名");
+    command(&mut rt, 'c');
+    let request = rt.take_copy_request().unwrap();
+    assert_eq!(request.content().text(), "别名");
+    if let Some(id) = request.id() {
+        assert!(rt.complete_copy(id, Ok(())));
+    }
+    commit(&mut rt, "新🌲名字");
+    let updated = raw.replace("别名", "新🌲名字");
+    assert_eq!(rt.state.rows[0].text, updated);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.rows.len(), 1);
+    assert_eq!(rt.state.fields[&body].focus, updated.find(" 乙").unwrap());
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.rows[0].text, updated);
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.rows[0].text, "甲 乙");
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.rows[0].text, updated);
+}
+
+#[test]
+fn platform_deletion_of_only_a_hidden_marker_removes_the_visible_grapheme() {
+    use rune::{InputCause, KeyEvent};
+    let raw = "前**甲🌲**";
+    let at = raw.encode_utf16().count() as u32;
+    let mut rt = line(raw, "bullet", (at, at));
+    let id = rt.state.rows[0].id.clone();
+    let body = rt.state.field_key.clone().unwrap();
+    let edit = rt.state.fields.get_mut(&body).unwrap();
+    edit.set_concealed(crate::markup::Folds::at(raw, raw.len()).hidden);
+    edit.key(&KeyEvent::from(Key::Backspace), None);
+    assert_eq!(edit.text, "前**甲🌲");
+    rt.state.balance_input(&id, false, Some(InputCause::Delete));
+    assert_eq!(rt.state.fields[&body].text, "前**甲**");
+    // The shared editor closes the surviving style before the new caret.
+    assert_eq!(rt.state.fields[&body].focus, "前**甲**".len());
+}
+
+#[test]
+fn hidden_delimiters_are_skipped_before_deleting_a_grapheme_in_either_direction() {
+    let cases = [
+        ("甲**👩‍💻**乙", "甲**👩‍💻**", Key::Backspace, "甲乙"),
+        ("甲**👩‍💻**乙", "甲", Key::Delete, "甲乙"),
+        ("**甲e\u{301}**", "**甲e\u{301}**", Key::Backspace, "**甲**"),
+        ("`甲乙`", "", Key::Delete, "`乙`"),
+        ("**甲**~~乙~~", "**甲**", Key::Backspace, "~~乙~~"),
+        ("**甲**~~乙~~", "**甲**", Key::Delete, "**甲**"),
+        ("**甲**~~乙~~", "**甲", Key::Delete, "**甲**"),
+        ("前[甲乙](https://e.org)后", "前[甲乙](https://e.org)", Key::Backspace, "前[甲](https://e.org)后"),
+        ("前\\*后", "前", Key::Delete, "前后"),
+    ];
+    for (raw, prefix, event, expected) in cases {
+        let at = prefix.encode_utf16().count() as u32;
+        let mut rt = line(raw, "bullet", (at, at));
+        key(&mut rt, event);
+        assert_eq!(rt.state.rows[0].text, expected, "{prefix:?} in {raw:?}");
+        command(&mut rt, 'z');
+        assert_eq!(rt.state.rows[0].text, raw);
+        assert_eq!(rt.state.current_focus().unwrap().start, at);
+    }
+    let mut rt = line("**甲**", "code", (5, 5));
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.rows[0].text, "**甲*");
+}
+
+#[test]
+fn visual_edges_join_rows_without_erasing_the_delimiters() {
+    for (which, at, event) in [(1, 2, Key::Backspace), (0, 3, Key::Delete)] {
+        let mut s = empty();
+        s.doc.create(None, 0, "**甲**").unwrap();
+        s.doc.create(None, 1, "~~乙~~").unwrap();
+        s.refresh(true);
+        let id = s.rows[which].id.clone();
+        let mut rt = window(s, (850., 640.));
+        rt.update(|s, tx| s.focus(&id, false, Some((at, at)), tx));
+        frame(&mut rt);
+        key(&mut rt, event);
+        assert_eq!(rt.state.rows.len(), 1, "row {which}, text {:?}", rt.state.raw(&id, false));
+        assert_eq!(rt.state.rows[0].text, "**甲**~~乙~~");
+        command(&mut rt, 'z');
+        assert_eq!(rt.state.rows.len(), 2);
+        assert_eq!(rt.state.rows[0].text, "**甲**");
+        assert_eq!(rt.state.rows[1].text, "~~乙~~");
+    }
+}

@@ -10,7 +10,9 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Mods, TextEdit
 
 mod clipboard;
 pub(crate) use clipboard::Clipboard;
+mod history;
 mod keys;
+mod rich;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -61,6 +63,7 @@ impl State {
         self.touch_more = false;
         self.note_mode = false;
         self.field_key = None;
+        self.input_caret = None;
         self.slash = None;
     }
 
@@ -97,6 +100,7 @@ impl State {
         self.editing = Some(id.to_owned());
         self.field_key = Some(k);
         self.note_mode = note;
+        self.remember_input_caret();
         #[cfg(not(target_arch = "wasm32"))]
         let before = self.doc.ws.tree.revision();
         if let Err(e) = self.doc.set_editing(Some(id)) {
@@ -120,6 +124,7 @@ impl State {
                 e.set_caret(e.text.len());
             }
         }
+        self.remember_input_caret();
         let key = field(id, note);
         if self.virtualized() && self.root.as_deref() != Some(id) {
             tx.scroll_into_view_in("page-scroll", id.to_owned());
@@ -133,12 +138,21 @@ impl State {
     pub(crate) fn field_changed(&mut self, id: &str, note: bool) {
         crate::formula::mark_field(self, id, note);
         let k = field(id, note);
-        let Some(text) = self.fields.get(&k).map(|e| e.text.clone()) else { return };
-        if self.raw(id, note).is_none() {
-            return;
-        }
+        let Some(edit) = self.fields.get(&k) else { return };
+        let Some(previous) = self.raw(id, note) else { return };
+        let Ok(node) = id.parse() else { return };
+        let after = Caret { node, offset: edit.focus, in_note: note };
+        let before = self.input_caret.filter(|c| c.node == node && c.in_note == note).unwrap_or_else(|| {
+            let at = edit.last_edit().map_or(edit.focus, |e| e.at as usize + e.removed as usize);
+            Caret { offset: previous.floor_char_boundary(at.min(previous.len())), ..after }
+        });
+        let text = edit.text.clone();
         self.activate(id, note);
-        let result = if note { self.doc.set_note(id, &text) } else { self.doc.set_text(id, &text) };
+        let result = if note {
+            self.doc.set_note_with_caret(id, &text, Some(before), Some(after))
+        } else {
+            self.doc.set_text_with_caret(id, &text, Some(before), Some(after))
+        };
         let change = match result {
             Ok(out) => out,
             Err(e) => {
@@ -146,6 +160,7 @@ impl State {
                 return;
             }
         };
+        self.input_caret = Some(after);
         if change.structure_changed {
             // A source rendered under a mirror can have virtual IDs. Only the
             // document engine knows the visible aliases in that case.
@@ -330,9 +345,20 @@ impl State {
             return;
         }
         let Some(edit) = self.bind_field(id, false) else { return };
-        let (a, b) = range_utf16(edit);
-        let result = self.doc.enter(id, a, b, self.root.as_deref());
-        self.finish_edit(result, tx);
+        if edit.is_composing() || edit.has_extra_carets() {
+            return;
+        }
+        let (a, b) = edit.range();
+        let Ok(node) = id.parse() else { return };
+        let root = self.root.as_deref().and_then(|id| id.parse().ok()).unwrap_or(ROOT);
+        let ws = &mut self.doc.ws;
+        if !ws.tree.contains(node) {
+            return;
+        }
+        let before = Caret::text(node, a);
+        let after = rich::enter(&mut ws.tree, node, a..b, root);
+        ws.commit_with_imports(Some(before), Some(after), None);
+        self.finish_structure(Some(before), Some(after), tx);
     }
     pub(crate) fn collapse(&mut self, id: &str, value: bool, tx: &mut Tx) {
         if self.editing.as_deref() == Some(id) && id.parse().is_ok_and(|node| self.doc.ws.tree.is_inline_query(node)) {
@@ -343,22 +369,23 @@ impl State {
             self.search_fold([id], value, tx);
             return;
         }
-        let mut res = self.doc.set_collapsed(id, value);
-        if let Ok(outcome) = &mut res {
-            if outcome.is_empty() {
-                return;
-            }
-            if value
-                && let (Some(&parent), Some(&child)) = (self.row_by_id.get(id), self.editing.as_ref().and_then(|k| self.row_by_id.get(k)))
-                && parent < child
-                && child < self.branches[parent].end
-            {
-                // Keep typing at the end of the branch that just closed.
-                let end = self.rows[parent].text.encode_utf16().count() as u32;
-                outcome.focus = Some(FocusView { id: id.to_owned(), start: end, end });
-            }
+        let Ok(node) = id.parse() else { return };
+        let tree = &mut self.doc.ws.tree;
+        if !tree.contains(node)
+            || tree.node(node).collapsed == value
+            || !(tree.has_children(tree.source(node)) || tree.is_inline_query(node))
+        {
+            return;
         }
-        self.finish_edit(res, tx);
+        tree.set_collapsed(node, value);
+        let hidden = value
+            && self.row_by_id.get(id).is_some_and(|&parent| {
+                self.editing
+                    .as_ref()
+                    .and_then(|k| self.row_by_id.get(k))
+                    .is_some_and(|&child| parent < child && child < self.branches[parent].end)
+            });
+        self.finish_fold(hidden.then_some(node), tx);
     }
     pub(crate) fn toggle_completed(&mut self, id: &str, tx: &mut Tx) {
         let completed = self.row_by_id.get(id).is_some_and(|&i| self.rows[i].completed);
@@ -444,7 +471,7 @@ impl State {
         if self.doc.ws.tree.contains(node)
             && let Some(caret) = self.doc.ws.note_enter(node, at, root)
         {
-            self.finish_caret(Some(caret), tx);
+            self.finish_structure(Some(Caret::note(node, at)), Some(caret), tx);
             return true;
         }
         false
@@ -453,12 +480,12 @@ impl State {
     pub(crate) fn undo(&mut self, tx: &mut Tx) {
         if let Some(caret) = self.doc.ws.undo() {
             self.toast = None;
-            self.finish_caret(caret, tx);
+            self.restore_history(caret, tx);
         }
     }
     pub(crate) fn redo(&mut self, tx: &mut Tx) {
         if let Some(caret) = self.doc.ws.redo() {
-            self.finish_caret(caret, tx);
+            self.restore_history(caret, tx);
         }
     }
     pub(crate) fn export_clipboard(&mut self, tx: &mut Tx) {
@@ -470,19 +497,6 @@ impl State {
             }
             Err(e) => self.error = Some(e.to_string()),
         }
-    }
-    pub(crate) fn format(&mut self, what: TextFormat, tx: &mut Tx) {
-        let Some(f) = self.current_focus() else { return };
-        let Some(edit) = self.fields.get_mut(self.field_key.as_deref().unwrap_or_default()) else { return };
-        if edit.is_composing() {
-            return;
-        }
-        let result = api::toggle_format(&edit.text, f.start, f.end, what);
-        let mut e = TextEdit::new(&result.text);
-        e.set_selection(from_utf16(&result.text, result.start as usize), from_utf16(&result.text, result.end as usize));
-        *edit = e;
-        self.isolated_field_change(&f.id, self.note_mode);
-        self.restore_focus(tx);
     }
     pub(crate) fn selected_action(&mut self, action: &str, tx: &mut Tx) {
         let ids = self.rows.iter().filter(|r| self.selected.contains(&r.id)).map(|r| r.id.clone()).collect();
@@ -616,17 +630,21 @@ impl State {
         if self.trash || !self.filter.is_empty() {
             return;
         }
-        let mut result = self.doc.expand_to_level(self.root.as_deref(), depth);
-        if let Ok(out) = &mut result
-            && let Some(&i) = self.editing.as_ref().and_then(|id| self.row_by_id.get(id))
-            && u32::from(self.rows[i].depth) >= depth
-            && let Some(parent) = self.rows[..i].iter().rev().find(|r| u32::from(r.depth) < depth)
-            && parent.id.parse().is_ok_and(|node| self.doc.ws.tree.get(node).is_some_and(|n| n.collapsed))
-        {
-            let end = parent.text.encode_utf16().count() as u32;
-            out.focus = Some(FocusView { id: parent.id.clone(), start: end, end });
+        let Ok(page) = self.root.as_deref().map(str::parse).transpose() else { return };
+        let tree = &mut self.doc.ws.tree;
+        let levels = if depth == u32::MAX { usize::MAX } else { depth as usize };
+        if page.is_some_and(|id| !tree.contains(id)) || !tree.expand_to_level(page.unwrap_or(ROOT), levels) {
+            return;
         }
-        self.finish_edit(result, tx);
+        let hidden_by = self.editing.as_ref().and_then(|id| {
+            let i = *self.row_by_id.get(id)?;
+            if u32::from(self.rows[i].depth) < depth {
+                return None;
+            }
+            let parent = self.rows[..i].iter().rev().find(|r| u32::from(r.depth) < depth)?.id.parse().ok()?;
+            tree.get(parent)?.collapsed.then_some(parent)
+        });
+        self.finish_fold(hidden_by, tx);
     }
     pub(crate) fn add_bullet(&mut self, tx: &mut Tx) {
         if let Some(id) = self.editing.clone().filter(|id| self.root.as_ref() != Some(id)) {

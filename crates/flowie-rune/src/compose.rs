@@ -13,6 +13,7 @@ impl State {
     /// The next key may erase or replace the selection. Preserve the text that
     /// was just selected without splitting ordinary caret advances or preedit.
     pub(crate) fn selection_changed(&mut self, _: &mut Tx) {
+        self.remember_input_caret();
         if let Some(edit) = self.field_key.as_ref().and_then(|key| self.fields.get(key))
             && edit.anchor != edit.focus
             && !edit.is_composing()

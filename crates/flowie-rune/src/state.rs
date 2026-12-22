@@ -132,6 +132,7 @@ pub struct State {
     pub(crate) find: Option<crate::find::Find>,
     pub(crate) editing: Option<String>,
     pub(crate) field_key: Option<String>,
+    pub(crate) input_caret: Option<flowie_core::Caret>,
     pub(crate) pressed_markup: Option<String>,
     pub(crate) fields: HashMap<String, TextEdit>,
     pub(crate) note_mode: bool,
@@ -250,6 +251,7 @@ impl State {
             find: None,
             editing: None,
             field_key: None,
+            input_caret: None,
             pressed_markup: None,
             fields: HashMap::new(),
             note_mode: false,
@@ -558,6 +560,10 @@ impl State {
     }
     pub(crate) fn go(&mut self, root: Option<String>, tx: &mut Tx) {
         self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0., anchor: None }, tx, Some(self.here()));
+    }
+    /// An undo/redo follows its edit without adding another Back entry.
+    pub(crate) fn history_page(&mut self, root: Option<String>, tx: &mut Tx) {
+        self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0., anchor: None }, tx, None);
     }
     pub(crate) fn move_history(&mut self, back: bool, tx: &mut Tx) {
         while let Some(loc) = if back { self.back.pop() } else { self.forward.pop() } {

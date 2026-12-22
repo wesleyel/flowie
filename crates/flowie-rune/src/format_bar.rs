@@ -1,7 +1,7 @@
 //! Formatting for a single visible line of the active outline field. Rune owns
 //! the selection, scrolling and IME. No toolbar press takes focus from the field.
-use flowie_core::markup::toggle_wrap;
 use flowie_doc::api::TextFormat;
+use flowie_editor::rich_edit::rich_toggle_wrap;
 use rune::{Cursor, Cx, El, TextEdit, Tx, el, row};
 
 use crate::{
@@ -109,7 +109,7 @@ fn status(edit: &TextEdit, delimiter: &str) -> Status {
     // Ask the document engine what the command would do. It distinguishes
     // triple asterisks, code and math, where adding more markup can be invalid.
     let (a, b) = edit.range();
-    let change = toggle_wrap(&edit.text, a..b, delimiter, delimiter);
+    let change = rich_toggle_wrap(&edit.text, a..b, delimiter, delimiter);
     if change.range.is_empty() && change.insert.is_empty() {
         Status::Disabled
     } else if change.range.len() > change.insert.len() {
@@ -262,7 +262,11 @@ mod tests {
         assert_eq!(status(&edit, "~~"), Status::Off);
         let mut math = TextEdit::new("$x^2$");
         math.set_selection(1, 4);
-        assert_eq!(status(&math, "*"), Status::Disabled);
+        // The GPUI rich editor normalizes an inner math selection to the
+        // whole capsule. Style markers must never land in the formula.
+        assert_eq!(status(&math, "*"), Status::Off);
+        assert_eq!(rich_toggle_wrap(&math.text, 1..4, "*", "*").apply(&math.text), "*$x^2$*");
+        assert_eq!(status(&math, "\u{60}"), Status::Disabled);
     }
 
     #[test]

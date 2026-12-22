@@ -731,6 +731,40 @@ fn rows_inside_a_mirror_show_and_edit_their_source() {
     assert_eq!(outline.rows(std::slice::from_ref(&inside), None).unwrap()[0].text, "child, edited in the mirror");
 }
 
+#[test]
+fn journal_carets_follow_visible_mirrors_and_keep_note_and_body_steps_separate() {
+    let mut outline = Outline::in_memory();
+    let src = add(&mut outline, None, 0, "来源");
+    let child = add(&mut outline, Some(&src), 0, "甲");
+    let id = child.parse().unwrap();
+    let mirror = outline.ws.tree.create_mirror(src.parse().unwrap(), ROOT, 1).unwrap();
+    outline.ws.commit_with_imports(None, None, None);
+    let visible = outline.page(None).unwrap()[3].id.clone();
+    let row = flowie_core::tree::virtual_id(mirror, id);
+    assert_eq!(visible, row.to_string());
+    let source_before = Some(Caret::text(id, "甲".len()));
+    let source_after = Some(Caret::text(id, "甲乙".len()));
+    let before = Some(Caret::text(row, "甲乙".len()));
+    let middle = Some(Caret::text(row, "甲乙🌲".len()));
+    let after = Some(Caret::text(row, "甲乙🌲丙".len()));
+    outline.set_text_with_caret(&child, "甲乙", source_before, source_after).unwrap();
+    outline.set_text_with_caret(&visible, "甲乙🌲", before, middle).unwrap();
+    outline.set_text_with_caret(&visible, "甲乙🌲丙", middle, after).unwrap();
+    let note_before = Some(Caret::note(row, 0));
+    let note_after = Some(Caret::note(row, "注".len()));
+    outline.set_note_with_caret(&visible, "注", note_before, note_after).unwrap();
+    assert_eq!(outline.ws.undo(), Some(note_before));
+    assert_eq!(outline.ws.tree.content(id).note, "");
+    assert_eq!(outline.ws.undo(), Some(before));
+    assert_eq!(outline.ws.tree.content(id).text, "甲乙");
+    assert_eq!(outline.ws.undo(), Some(source_before));
+    assert_eq!(outline.ws.redo(), Some(source_after));
+    assert_eq!(outline.ws.redo(), Some(after));
+    assert_eq!(outline.ws.redo(), Some(note_after));
+    assert_eq!(outline.ws.tree.content(id).note, "注");
+    assert_eq!(outline.ws.tree.content(id).text, "甲乙🌲丙");
+}
+
 /// How long reading a page takes on a big outline (20 000 rows), for deciding whether rows
 /// should be read lazily. Run with `cargo test --release -p
 /// flowie-ffi -- --ignored --nocapture page_timing`.

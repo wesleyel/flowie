@@ -19,6 +19,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Work across items** — Extend a selection with Shift and the arrow keys. Copy, cut, move or duplicate whole branches, including notes and folded children.
   - **Selection menu** — Right-click a selected item to act on the selected branches together. Right-click outside the selection to act on that item alone.
   - **Formula drafts** — On mobile and the web, reopen an interrupted formula draft without changing the document. If the original item changed, you can copy the draft and decide where it belongs.
+  - **Editing and undo** — Split a formatted line without losing its style. Undo and redo return to the item or note you edited, including the same copy of a mirrored branch.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

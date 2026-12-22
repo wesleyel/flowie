@@ -274,22 +274,34 @@ impl Outline {
 
     /// Replace a bullet's text. Typing in one bullet merges into one undo step.
     pub fn set_text(&mut self, id: &str, text: &str) -> Result<EditOutcome, Error> {
+        self.set_text_with_caret(id, text, None, None)
+    }
+
+    /// As [Self::set_text], retaining the editor's UTF-8 journal carets. A
+    /// virtual row edits the source but its occurrence owns the typing run.
+    pub fn set_text_with_caret(&mut self, id: &str, text: &str, before: Option<Caret>, after: Option<Caret>) -> Result<EditOutcome, Error> {
         let text = normalize_newlines(text);
         self.edit_text(id, |ws, id| {
             let (old_stem, old_full) = markup::default_link_labels_for_text(&ws.tree.content(id).text);
             ws.tree.set_text(id, &text);
             let (new_stem, new_full) = markup::default_link_labels_for_text(&text);
             ws.tree.sync_default_link_labels(id, &old_stem, &old_full, &new_stem, &new_full);
-            ws.commit_typing(id, None, None);
+            ws.commit_typing(before.map_or(id, |c| c.node), before, after);
             None
         })
     }
 
     /// Save the notes sheet as one undo step, including when opened just after typing in the body.
     pub fn set_note(&mut self, id: &str, note: &str) -> Result<EditOutcome, Error> {
+        self.set_note_with_caret(id, note, None, None)
+    }
+
+    /// As [Self::set_note], retaining both UTF-8 journal carets, including
+    /// their note flag and the exact visible mirror occurrence.
+    pub fn set_note_with_caret(&mut self, id: &str, note: &str, before: Option<Caret>, after: Option<Caret>) -> Result<EditOutcome, Error> {
         self.edit_text(id, |ws, id| {
             ws.tree.set_note(id, note);
-            ws.commit_with_imports(None, None, None);
+            ws.commit_with_imports(before, after, None);
             None
         })
     }

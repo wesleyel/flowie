@@ -244,7 +244,7 @@ impl State {
         if caret.is_none() {
             self.select_created(added.into_iter().map(|id| parent.map_or(id, |p| virtual_id(p, id)).to_string()).collect());
         }
-        self.finish_caret(after.get(), tx);
+        self.finish_structure(before, after.get(), tx);
         if let Some(head) = &self.selection_head {
             self.reveal_row(head, tx);
         }

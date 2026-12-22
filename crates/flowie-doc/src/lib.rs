@@ -827,3 +827,4 @@ mod tests {
         assert_eq!(ws.tree.children(ROOT), &[a]);
     }
 }
+pub mod sync_queue;

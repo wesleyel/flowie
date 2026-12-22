@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use flowie_editor::shortcuts::canonicalize_stroke;
 use gpui::NavigationDirection;
 use serde::{Deserialize, Serialize};
 
@@ -202,37 +203,6 @@ impl From<NavigationDirection> for MouseNavButton {
             NavigationDirection::Forward => Self::MouseForward,
         }
     }
-}
-
-const CANONICAL_MODS: [&str; 5] = ["cmd", "ctrl", "alt", "shift", "fn"];
-
-fn canonicalize_stroke(stroke: &str) -> String {
-    let (mods, key) = match stroke.strip_suffix('-').filter(|m| m.is_empty() || m.ends_with('-')) {
-        Some(mods) => (mods, "-"),
-        None => stroke.rsplit_once('-').unwrap_or(("", stroke)),
-    };
-    if mods.is_empty() {
-        return key.to_string();
-    }
-    let mut mapped: Vec<&str> = Vec::new();
-    let mut extras: Vec<&str> = Vec::new();
-    for raw in mods.split('-').filter(|m| !m.is_empty()) {
-        let norm = match raw {
-            "super" | "win" | "platform" => "cmd",
-            m => m,
-        };
-        if CANONICAL_MODS.contains(&norm) {
-            if !mapped.contains(&norm) {
-                mapped.push(norm);
-            }
-        } else if !extras.contains(&norm) {
-            extras.push(norm);
-        }
-    }
-    let mut out: Vec<&str> = CANONICAL_MODS.into_iter().filter(|m| mapped.contains(m)).collect();
-    out.extend(extras);
-    out.push(key);
-    out.join("-")
 }
 
 impl TriggerChord {
@@ -449,7 +419,16 @@ impl SettingsTabId {
 
 #[cfg(test)]
 mod tests {
-    use super::SettingsTabId;
+    use super::{MouseNavButton, SettingsTabId, TriggerChord};
+
+    #[test]
+    fn shared_stroke_normalization_preserves_sequences_and_mouse_bindings() {
+        let chord = TriggerChord::parse_str("  shift-win-k   alt-ctrl--  ").unwrap();
+        assert_eq!(chord.as_str(), "cmd-shift-k ctrl-alt--");
+        assert_eq!(serde_json::to_string(&chord).unwrap(), r#""cmd-shift-k ctrl-alt--""#);
+        assert_eq!(TriggerChord::parse_str("mouse-back"), Some(TriggerChord::MouseNav(MouseNavButton::MouseBack)));
+        assert!(TriggerChord::parse_str("  ").is_none());
+    }
 
     #[test]
     fn settings_reopen_on_the_last_tab_shown() {

@@ -12,6 +12,7 @@ pub mod reconcile;
 pub mod rich_edit;
 pub mod row_find;
 pub mod selection_format;
+pub mod shortcuts;
 pub mod slash;
 pub mod state;
 

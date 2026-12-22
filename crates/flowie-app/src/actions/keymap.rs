@@ -10,6 +10,7 @@ use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedSt
 use crate::actions::actions::{self, ActionId, ActionSpec};
 use crate::command_schema::{BindingTarget, CommandState, ContextLayer, ContextSnapshot, MouseNavButton, TriggerChord, WhenExpr};
 use crate::config::AppConfig;
+pub(crate) use flowie_editor::shortcuts::is_character_producing_stroke;
 use flowie_ui::command_schema::DispatchTarget;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, Os};
@@ -392,34 +393,6 @@ impl KeymapEngine {
         }
         (menus, NativeMenuSignature { layout, checked: checks })
     }
-}
-
-/// Returns `true` when a single keystroke has no non-shift modifier (`cmd`, `ctrl`, `alt`, `fn`)
-/// and produces a typed character (`space` or a single printable scalar), such as `l` or `shift-l`.
-pub(crate) fn is_character_producing_stroke(stroke: &str) -> bool {
-    let trimmed = stroke.trim();
-    if trimmed.is_empty() || trimmed.starts_with("mouse-") {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let (mods_str, key) = match lower.strip_suffix('-').filter(|m| m.is_empty() || m.ends_with('-')) {
-        Some(mods) => (mods, "-"),
-        None => lower.rsplit_once('-').unwrap_or(("", lower.as_str())),
-    };
-    let has_non_shift_mod = mods_str.split('-').any(|m| {
-        matches!(
-            m,
-            "cmd" | "command" | "super" | "win" | "platform" | "ctrl" | "control" | "secondary" | "alt" | "option" | "fn" | "function"
-        )
-    });
-    if has_non_shift_mod {
-        return false;
-    }
-    if key == "space" {
-        return true;
-    }
-    let mut chars = key.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control())
 }
 
 /// Returns `true` when a key chord or multi-key sequence begins with a character-producing keystroke

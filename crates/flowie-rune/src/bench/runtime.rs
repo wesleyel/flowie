@@ -27,7 +27,7 @@ pub(super) fn settle(rt: &mut Window) {
     assert!(rt.state.error.is_none(), "Rune editor reported an error");
 }
 
-fn event(rt: &mut Window, name: &'static str, send: impl FnOnce(&mut Window)) -> Sample {
+pub(super) fn event(rt: &mut Window, name: &'static str, send: impl FnOnce(&mut Window)) -> Sample {
     // Some Rune input handlers run *in* frame(). Report event dispatch and the
     // next frame separately. Only their total is an end-to-end interaction.
     let mut trace = Trace::start();
@@ -38,7 +38,7 @@ fn event(rt: &mut Window, name: &'static str, send: impl FnOnce(&mut Window)) ->
     trace.finish(name)
 }
 
-fn visible(rt: &Window, id: &str) -> bool {
+pub(super) fn visible(rt: &Window, id: &str) -> bool {
     rt.find(&format!("marker-{id}")).is_some_and(|(_, y)| (45.0..800.).contains(&y))
 }
 

@@ -165,3 +165,13 @@ Each group starts a new process per editor. The runner stores raw traces and a c
 - The comparison counts Rune event dispatch through a headless frame and GPUI model actions through draw. Neither measures physical keyboard, OS composition latency or display presentation. The common counting allocator reports incremental live Rust heap after open. This excludes the input string, GPU allocations and temporary peaks.
 - The first observation stands alone. The driver discards warm-up rounds, then computes median and nearest-rank P95/P99 from individual samples. The table suppresses tails below 20/100 observations. Rune-only `scroll` and `wide` measure wheel events, jumps and the widest sibling list. They have no GPUI ratio.
 - Compare on an idle machine. Retain GPUI until functional, device and performance comparisons pass, including the existing full outline, synchronization and Wikipedia suites.
+
+#### Structural edits in Rune
+
+Measure Enter, moving a line down and undoing each edit on the same leaf. The first pass shows all 247,001 rows. The second zooms into its 12-row article in the same notebook. Each round checks the new row, the following sibling, the restored text and the empty pending journal and undo stack.
+
+```sh
+cargo test --locked -p flowie-rune --release --lib bench::structure::structural_edits -- --ignored --exact --nocapture --test-threads=1
+```
+
+Set `FLOWIE_BENCH_ARTICLES`, `FLOWIE_BENCH_WARMUP` and `FLOWIE_BENCH_SAMPLES` to change the defaults of 19,000 articles, one warm-up and five measured rounds per page. Set `FLOWIE_BENCH_OUTPUT` to a new file path for raw samples. The first frame includes deferred key handling, so compare total time through that frame. Only interpret P95 with at least 20 rounds and P99 with at least 100.

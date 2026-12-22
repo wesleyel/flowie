@@ -9,6 +9,7 @@
 mod fixture;
 mod report;
 mod runtime;
+mod structure;
 mod transfer;
 
 use crate::tests::Window;

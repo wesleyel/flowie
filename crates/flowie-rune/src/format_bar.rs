@@ -9,13 +9,28 @@ use crate::{
     styles::{Palette, icon},
 };
 
-const WIDTH: f32 = 185.;
+mod color;
+pub(crate) use color::{ColorCommand, row_colors};
+
+const WIDTH: f32 = 424.;
+const COMPACT: f32 = 242.;
+const TOOLS_ONLY: f32 = 185.;
 const HEIGHT: f32 = 42.;
 const OFFSET: f32 = 8.;
 
+fn width(available: f32) -> f32 {
+    if available >= WIDTH + OFFSET * 2. {
+        WIDTH
+    } else if available >= COMPACT + OFFSET * 2. {
+        COMPACT
+    } else {
+        TOOLS_ONLY
+    }
+}
+
 fn position([vx, vy, vw, vh]: [f32; 4], [x, y, w, h]: [f32; 4]) -> Option<(f32, f32)> {
     if ![vx, vy, vw, vh, x, y, w, h].into_iter().all(f32::is_finite)
-        || vw < WIDTH + 2. * OFFSET
+        || vw < TOOLS_ONLY + 2. * OFFSET
         || w <= 0.
         || h <= 0.
         || x + w <= vx
@@ -26,7 +41,8 @@ fn position([vx, vy, vw, vh]: [f32; 4], [x, y, w, h]: [f32; 4]) -> Option<(f32, 
         return None;
     }
     let midpoint = (x.max(vx) + (x + w).min(vx + vw)) * 0.5;
-    let left = (midpoint - WIDTH * 0.5).clamp(vx + OFFSET, vx + vw - WIDTH - OFFSET);
+    let width = width(vw);
+    let left = (midpoint - width * 0.5).clamp(vx + OFFSET, vx + vw - width - OFFSET);
     let above = y - OFFSET - HEIGHT;
     let below = y + h + OFFSET;
     let top = if above >= vy + 2. {
@@ -43,7 +59,6 @@ fn selection(s: &State) -> Option<&TextEdit> {
     if s.blocked
         || s.trash
         || s.drawer
-        || s.note_mode
         || s.lifting.is_some()
         || s.overlay.visible()
         || s.sidebar.calendar.is_some()
@@ -57,19 +72,19 @@ fn selection(s: &State) -> Option<&TextEdit> {
     }
     let id = s.editing.as_deref()?;
     let key = s.field_key.as_deref()?;
-    if key.strip_prefix("edit-") != Some(id) {
+    if key.strip_prefix(if s.note_mode { "note-" } else { "edit-" }) != Some(id) {
         return None;
     }
     let edit = s.fields.get(key)?;
     let (start, end) = edit.range();
-    if start == end || edit.is_composing() || edit.has_extra_carets() {
+    if start == end || edit.is_composing() || edit.has_extra_carets() || crate::markup::link_source(edit) {
         return None;
     }
     let selected = edit.text.get(start..end)?;
     if selected.trim().is_empty() || selected.contains(['\r', '\n']) {
         return None;
     }
-    if s.root.as_deref() != Some(id) && s.row_by_id.get(id).is_none_or(|&i| s.rows[i].kind == "code") {
+    if !s.note_mode && s.root.as_deref() != Some(id) && s.row_by_id.get(id).is_none_or(|&i| s.rows[i].kind == "code") {
         return None;
     }
     Some(edit)
@@ -138,7 +153,9 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
     let boxes = cx.field_selection_rects(key);
     let [rect] = boxes.as_slice() else { return None };
     let edit = selection(s)?;
-    let (x, y) = position(cx.window_layout("page-scroll")?, *rect)?;
+    let viewport = cx.window_layout("page-scroll")?;
+    let (x, y) = position(viewport, *rect)?;
+    let width = width(viewport[2]);
     let [top, _, _, left] = crate::window::safe_area(cx);
     let mut bar = p
         .floating(row(), false)
@@ -146,7 +163,7 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
         .role("toolbar")
         .label(s.tr("Text formatting", "文本格式"))
         .absolute(x - left, y - top)
-        .size(WIDTH, HEIGHT)
+        .size(width, HEIGHT)
         .center()
         .gap(2.)
         .preserve_focus_on_press(true)
@@ -195,6 +212,27 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
             button = button.disabled(true).opacity(0.36);
         }
         bar = bar.child(button);
+    }
+    if width >= COMPACT && s.can_color_text(None) {
+        let current = color::Colors::for_field(edit).uniform();
+        bar = bar.child(el().size(1., 16.).mx(1.).fill(p.line));
+        for command in ColorCommand::ALL {
+            if width == COMPACT && matches!(command, ColorCommand::Set(Some(_))) {
+                continue;
+            }
+            let field = key.to_owned();
+            let range = edit.range();
+            let button =
+                color::button(s, command, current, p, "format").size(24., 32.).preserve_focus_on_press(true).focusable(false).on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        if s.field_key.as_deref() == Some(field.as_str()) && selection(s).is_some_and(|e| e.range() == range) {
+                            s.color_text(command, None, tx);
+                        }
+                    },
+                );
+            bar = bar.child(button);
+            available = true;
+        }
     }
     available.then_some(bar)
 }

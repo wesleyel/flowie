@@ -1,5 +1,6 @@
 //! One catalog backs the command palette, context menus and shortcut reference.
 use super::{Insertion, Panel, Placement, State, Tx, switch_panel};
+use crate::format_bar::ColorCommand;
 use flowie_doc::api::{ExportFormat, TextFormat};
 
 #[cfg(test)]
@@ -63,6 +64,7 @@ pub(crate) enum Action {
     Cut,
     PasteRows,
     Inline(TextFormat),
+    TextColor(ColorCommand),
     Collapse,
     Expand,
     Search,
@@ -163,6 +165,15 @@ pub(super) const COMMANDS: &[Action] = &[
     Action::Inline(TextFormat::Highlight),
     Action::Inline(TextFormat::Link),
     Action::Inline(TextFormat::Math),
+    Action::TextColor(ColorCommand::Cycle),
+    Action::TextColor(ColorCommand::Set(Some(0))),
+    Action::TextColor(ColorCommand::Set(Some(1))),
+    Action::TextColor(ColorCommand::Set(Some(2))),
+    Action::TextColor(ColorCommand::Set(Some(3))),
+    Action::TextColor(ColorCommand::Set(Some(4))),
+    Action::TextColor(ColorCommand::Set(Some(5))),
+    Action::TextColor(ColorCommand::Set(Some(6))),
+    Action::TextColor(ColorCommand::Set(None)),
     Action::Kind("bullet"),
     Action::Kind("paragraph"),
     Action::Kind("todo"),
@@ -237,6 +248,7 @@ impl Action {
             PasteRows => ("paste-rows", "clipboard-paste", "Paste after selection", "在选区后粘贴"),
             Collapse => ("collapse", "chevron-right", "Collapse branch", "折叠分支"),
             Expand => ("expand", "chevron-down", "Expand branch", "展开分支"),
+            TextColor(command) => command.info(),
             Inline(format) => match format {
                 TextFormat::Bold => ("bold", "bold", "Bold", "加粗"),
                 TextFormat::Italic => ("italic", "italic", "Italic", "斜体"),
@@ -297,7 +309,7 @@ impl Action {
             }
             Complete => ("complete", "check", "Mark complete", "标为已完成"),
             Note => ("note", "sticky-note", "Edit note", "编辑备注"),
-            Format => ("format", "pilcrow", "Change type", "更改类型"),
+            Format => ("format", "pilcrow", "Format", "格式"),
             Kind(kind) => {
                 let (icon, en, zh) = match kind {
                     "todo" => ("square-check", "To-do", "待办"),
@@ -340,6 +352,7 @@ impl Action {
             FindNext | FindPrevious => !s.filter.is_empty() && !s.rows.is_empty(),
             TextSize(1) => s.prefs.font_size < 22.,
             TextSize(-1) => s.prefs.font_size > 14.,
+            TextColor(_) => s.can_color_text(row_targets(s).map(|t| t.roots.as_slice())),
             Inline(_) => {
                 !s.trash
                     && s.field_key.as_ref().and_then(|key| s.fields.get(key)).is_some_and(|edit| !edit.is_composing())
@@ -357,7 +370,8 @@ impl Action {
                 !s.trash && (!s.selected.is_empty() || row_target(s).is_some())
             }
             Note | OpenRow => !s.trash && row_target(s).is_some(),
-            Kind(_) | Format => {
+            Format => Kind("bullet").available(s) || TextColor(ColorCommand::Cycle).available(s),
+            Kind(_) => {
                 !s.trash
                     && row_targets(s).map_or_else(
                         || row_target(s).and_then(|id| s.row_by_id.get(id)).is_some_and(|&i| s.rows[i].kind != "image"),
@@ -428,7 +442,7 @@ impl Action {
             }
             Format => {
                 s.overlay.formatting = true;
-                tx.focus("row-bullet", true);
+                tx.focus(if Kind("bullet").available(s) { "row-bullet" } else { "row-color-cycle" }, true);
                 return;
             }
             _ => {}
@@ -480,6 +494,7 @@ impl Action {
                 crate::formula::shortcut(s, true, tx);
             }
             Inline(format) => s.format(format, tx),
+            TextColor(command) => s.color_text(command, context.as_ref().map(|t| t.roots.as_slice()), tx),
             NewPage => s.new_page(tx),
             FindHere => s.find_here(tx),
             Create => s.add_bullet(tx),

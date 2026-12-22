@@ -83,7 +83,7 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
 pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
     let formatting = s.overlay.formatting;
     let (key, title, prefix, groups) = if formatting {
-        ("row-formats", s.tr("Change type", "更改类型"), "row", FORMAT)
+        ("row-formats", s.tr("Format", "格式"), "row", FORMAT)
     } else if matches!(panel, Panel::Row(_)) {
         ("row-menu", s.tr("Bullet actions", "条目操作"), "row", ROW)
     } else {
@@ -110,6 +110,12 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
         .focus_group_axis(FocusGroupAxis::Vertical)
         .tab_always(true)
         .w_full();
+    if formatting
+        && let Some(t) = row_targets(s)
+        && s.can_color_text(Some(&t.roots))
+    {
+        items = items.child(crate::format_bar::row_colors(s, p, narrow, &t.roots)).child(rule(p).my(5.));
+    }
     let mut count = 0;
     for group in groups {
         let mut start_group = count > 0;

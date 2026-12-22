@@ -1,6 +1,7 @@
 //! Inline / commands, [[links]], #tags, and @mentions use Flowie's existing parser.
 use crate::{
     State,
+    format_bar::ColorCommand,
     styles::{Palette, font, icon},
 };
 use flowie_doc::{
@@ -16,6 +17,7 @@ pub(crate) enum Choice {
     Template(flowie_core::NodeId),
     Templates,
     Math(bool),
+    Color(u8),
     Replace(String),
     Link(String),
     Page(String),
@@ -108,6 +110,24 @@ impl State {
                             action: Choice::Templates,
                         });
                     }
+                    if color_entry_allowed(edit, &trigger) {
+                        for command in ColorCommand::ALL {
+                            let ColorCommand::Set(Some(c)) = command else { continue };
+                            let (id, glyph, en, zh) = command.info();
+                            let alias = c == 6 && needle == "grey";
+                            if alias || format!("{id} {zh} 文字颜色").contains(&needle) {
+                                let choice = Suggestion { label: self.tr(en, zh).into(), glyph, action: Choice::Color(c) };
+                                // "numbered" also matches "red". Exact template
+                                // abbreviations still outrank built-in colours.
+                                if alias || flowie_core::markup::COLORS[c as usize] == needle || zh.strip_suffix("文字") == Some(&needle)
+                                {
+                                    list.insert(exact, choice);
+                                } else {
+                                    list.push(choice);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             InlineTriggerKind::Link => {
@@ -175,6 +195,7 @@ impl State {
                 crate::formula::slash(self, *display, trigger.start, trigger.end, tx);
                 return;
             }
+            Choice::Color(c) => format!("{{{}}}{{/}}", flowie_core::markup::COLORS[*c as usize]),
             Choice::Replace(tag) => tag.clone(),
             Choice::Link(target) => match self.doc.link(target, self.tr("Untitled", "未命名")) {
                 Ok(link) => link,
@@ -203,6 +224,9 @@ impl State {
             return;
         } else if matches!(item.action, Choice::Query) {
             edit.set_caret(a + "{{query ".len());
+            self.isolated_field_change(&id, false);
+        } else if matches!(item.action, Choice::Color(_)) {
+            edit.set_caret(a + insert.len() - "{/}".len());
             self.isolated_field_change(&id, false);
         } else {
             self.field_changed(&id, false);
@@ -261,6 +285,12 @@ impl State {
             .preserve_focus_on_press(true)
             .scroll(ScrollSpec { stick_bottom: false });
         for (i, item) in items.iter().enumerate() {
+            let glyph = match item.action {
+                Choice::Color(c) => {
+                    rune::el().size(16., 16.).center().child(rune::el().size(12., 12.).radius(6.).fill(crate::markup::ink(p, c)))
+                }
+                _ => icon(item.glyph, 16., if i == index { p.accent } else { p.muted }),
+            };
             list = list.child(
                 row()
                     .key(format!("suggest-{i}"))
@@ -278,10 +308,20 @@ impl State {
                     .fill(if i == index { p.tint } else { p.paper })
                     .hover(p.hover)
                     .on_press(move |s: &mut State, tx: &mut Tx| s.choose(i, tx))
-                    .child(icon(item.glyph, 16., if i == index { p.accent } else { p.muted }))
+                    .child(glyph)
                     .child(text(item.label.clone()).font(font(14., 460.)).color(p.text).grow(1.).min_w(0.).truncate()),
             );
         }
         Some(list)
     }
+}
+
+fn color_entry_allowed(edit: &rune::TextEdit, trigger: &api::InlineTrigger) -> bool {
+    use flowie_core::markup::{SpanKind, parse_markup};
+    let at = from_utf16(&edit.text, trigger.start as usize);
+    !parse_markup(&edit.text).spans.iter().any(|span| {
+        span.range.contains(&at)
+            && (matches!(span.kind, SpanKind::Code | SpanKind::Link { .. } | SpanKind::Math { .. })
+                || span.kind == SpanKind::Style && edit.text[span.open.clone()].starts_with('{'))
+    })
 }

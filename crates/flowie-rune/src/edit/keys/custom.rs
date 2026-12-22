@@ -2,6 +2,7 @@
 //! action IDs can dispatch a command. The editor and the native text controls
 //! retain their structural, clipboard, selection and journal shortcuts.
 use super::{Action, Action::*, Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, TextFormat, Tx, bindings};
+use crate::format_bar::ColorCommand;
 use flowie_editor::shortcuts::{canonicalize_stroke, is_character_producing_stroke, split_stroke};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -42,6 +43,15 @@ pub(crate) const FORMATTING: &[(Action, &str)] = &[
     (Inline(TextFormat::Strikethrough), "rune.strike"),
     (Inline(TextFormat::Link), "link"),
     (Inline(TextFormat::Math), "math"),
+    (TextColor(ColorCommand::Cycle), "color-cycle"),
+    (TextColor(ColorCommand::Set(Some(0))), "color-red"),
+    (TextColor(ColorCommand::Set(Some(1))), "color-orange"),
+    (TextColor(ColorCommand::Set(Some(2))), "color-yellow"),
+    (TextColor(ColorCommand::Set(Some(3))), "color-green"),
+    (TextColor(ColorCommand::Set(Some(4))), "color-blue"),
+    (TextColor(ColorCommand::Set(Some(5))), "color-purple"),
+    (TextColor(ColorCommand::Set(Some(6))), "color-gray"),
+    (TextColor(ColorCommand::Set(None)), "color-none"),
     (Kind("bullet"), "kind-bullet"),
     (Kind("paragraph"), "kind-text"),
     (Kind("todo"), "kind-todo"),

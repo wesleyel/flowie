@@ -231,7 +231,7 @@ impl State {
             return;
         }
         let Some(edit) = self.field_key.as_ref().and_then(|key| self.fields.get_mut(key)) else { return };
-        if edit.is_composing() || edit.has_extra_carets() {
+        if edit.is_composing() || edit.has_extra_carets() || crate::markup::link_source(edit) {
             return;
         }
         let (a, b) = edit.range();

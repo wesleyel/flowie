@@ -40,6 +40,56 @@ fn write(s: &mut State, p: Value) -> Value {
 }
 
 #[test]
+fn current_reports_selected_subtrees_once_in_display_order() {
+    let mut s = notebook("- Parent\n  - Child\n    - Deep\n- Other\n- Final");
+    let ids: Vec<_> = s.rows.iter().map(|row| row.id.clone()).collect();
+    let mut tx = Tx::default();
+    for i in [4, 2, 1, 0] {
+        s.select(&ids[i], false, &mut tx);
+    }
+    let result = call(&mut s, "current", json!({})).unwrap();
+    assert!(result.contains("Selected bullets:"));
+    assert!(result.find("Parent").unwrap() < result.find("Final").unwrap());
+    for label in ["Child", "Deep", "Other"] {
+        assert!(!result.contains(label), "{result}");
+    }
+    // A selected grandchild under an unselected branch is a root too.
+    s.select(&ids[0], false, &mut tx);
+    s.select(&ids[1], false, &mut tx);
+    assert!(selected_roots(&s).eq([s.rows[2].node, s.rows[4].node]));
+    s.selected.clear();
+    s.selected.insert(ROOT.to_string());
+    s.selected.insert("missing".to_string());
+    let result = call(&mut s, "current", json!({})).unwrap();
+    assert!(!result.contains("Selected bullets:"));
+}
+
+#[test]
+fn current_deduplicates_mirror_children_after_resolving_visual_nesting() {
+    let mut s = notebook("- Original\n  - Leaf\n");
+    let source = s.rows[0].node;
+    let leaf = s.rows[1].node;
+    let tree = &mut s.doc.ws.tree;
+    let mirror = tree.create_mirror(source, ROOT, 1).unwrap();
+    tree.set_collapsed(mirror, false);
+    s.doc.ws.commit_with_imports(None, None, None);
+    s.refresh(true);
+    assert_eq!(s.rows.len(), 4);
+    assert!(s.rows[3].node.is_virtual());
+    let mut tx = Tx::default();
+    for i in [3, 1] {
+        let id = s.rows[i].id.clone();
+        s.select(&id, false, &mut tx);
+    }
+    assert!(selected_roots(&s).eq([leaf]));
+    s.select_all_rows(&mut tx);
+    assert!(selected_roots(&s).eq([source, mirror]));
+    let result = call(&mut s, "current", json!({})).unwrap();
+    assert!(!result.contains("Leaf"));
+    assert_eq!(result.lines().filter(|line| line.starts_with("- ")).count(), 2);
+}
+
+#[test]
 fn mixed_commands_are_one_undo_and_stale_or_failed_writes_leave_no_changes() {
     let mut s = notebook("- 原节点");
     let base = s.rows[0].id.clone();

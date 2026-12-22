@@ -110,6 +110,29 @@ impl Document for State {
     }
 }
 
+/// Use the visible occurrence to determine nesting, then resolve aliases.
+/// Looking up the selected indices avoids materializing a string key for
+/// every row of a large page just to describe two selected bullets.
+fn selected_roots(s: &State) -> impl Iterator<Item = NodeId> + '_ {
+    let mut positions: Vec<_> = s.selected.iter().filter_map(|key| s.row_by_id.get(key).copied()).collect();
+    positions.sort_unstable();
+    let tree = &s.doc.ws.tree;
+    let mut end = 0;
+    let mut seen = flowie_core::NodeIdSet::default();
+    positions.into_iter().filter_map(move |i| {
+        if i < end {
+            return None;
+        }
+        let id = s.rows.get(i)?.node;
+        if !tree.contains(id) {
+            return None;
+        }
+        end = s.branches.get(i)?.end;
+        let real = tree.resolve(id);
+        (real != ROOT && tree.contains(real) && seen.insert(real)).then_some(real)
+    })
+}
+
 fn current(s: &State) -> String {
     let tree = &s.doc.ws.tree;
     let page = s.current();
@@ -125,14 +148,16 @@ fn current(s: &State) -> String {
         out.push_str("View: Trash\n");
     }
     let stored = |id: &str| id.parse().ok().map(|id| tree.resolve(id)).filter(|&id| id != ROOT && tree.contains(id));
-    if !s.selected.is_empty() {
-        out.push_str("Selected bullets:\n");
-        for id in s.rows.iter().filter(|r| s.selected.contains(&r.id)).filter_map(|r| stored(&r.id)) {
-            out.push_str(&format!("- {}  — in {}\n", s.line_for(id), s.path_of(id)));
-        }
-    } else if let Some(id) = s.editing.as_deref().and_then(stored) {
+    if let Some(id) = s.editing.as_deref().and_then(stored) {
         let note = if s.note_mode { " (note)" } else { "" };
         out.push_str(&format!("Focused bullet{note}: {}  — in {}\n", s.line_for(id), s.path_of(id)));
+    } else if !s.selected.is_empty() && !s.trash {
+        for (i, id) in selected_roots(s).enumerate() {
+            if i == 0 {
+                out.push_str("Selected bullets:\n");
+            }
+            out.push_str(&format!("- {}  — in {}\n", s.line_for(id), s.path_of(id)));
+        }
     }
     match &s.prefs.agent.folder {
         Some(folder) => out.push_str(&format!("Images: reading from {}\n", folder.display())),

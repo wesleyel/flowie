@@ -1,17 +1,20 @@
 //! Markdown is the portable form. Keep only the last successful write in memory
 //! so a same-document round trip also restores folded branches and images.
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use flowie_core::{BlockKind, Item, Tree, io, tree::virtual_id};
-use flowie_editor::clipboard::{inside_math_span, items_to_plain_text};
+use flowie_editor::clipboard::{inside_math_span, is_structured_outline_text, items_to_plain_text};
 use rune::ClipboardContent;
 
 use super::{Caret, NodeId, ROOT, State, Tx, api};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(crate) struct Clipboard {
     serial: u64,
-    saved: Option<(u64, String, Vec<Item>)>,
+    saved: Option<(u64, String, Arc<[Item]>)>,
 }
 
 impl Clipboard {
@@ -22,7 +25,7 @@ impl Clipboard {
     pub(crate) fn cancel_pending(&mut self) {
         self.serial = self.serial.wrapping_add(1);
     }
-    fn lookup(&mut self, tree: u64, text: &str) -> Option<Vec<Item>> {
+    fn lookup(&mut self, tree: u64, text: &str) -> Option<Arc<[Item]>> {
         let (source, markdown, items) = self.saved.as_ref()?;
         if *source == tree && (markdown == text || text.contains("\r\n") && markdown == &text.replace("\r\n", "\n")) {
             return Some(items.clone());
@@ -133,7 +136,7 @@ impl State {
                 s.hint(s.tr("Couldn't copy to the clipboard", "无法写入剪贴板"));
                 return;
             }
-            s.copied.saved = Some((tree, markdown, items));
+            s.copied.saved = Some((tree, markdown, items.into()));
             if let Some((destination, ids)) = destination {
                 if destination.unchanged(s, tx) && ids.iter().all(|id| s.row_by_id.contains_key(id)) {
                     s.apply_row_action(ids, "delete", tx);
@@ -196,53 +199,92 @@ impl State {
             return;
         };
         let text = content.text();
-        let copied = self.copied.lookup(self.doc.ws.tree.instance_id(), text);
-        if copied.is_none() && self.paste_images(content, tx) {
+        if let Some(items) = self.copied.lookup(self.doc.ws.tree.instance_id(), text) {
+            self.insert_paste(&head, &items, None, tx);
             return;
         }
-        if text.is_empty() || text.contains('\0') {
+        if self.paste_images(content, tx) || text.is_empty() || text.contains('\0') {
             return;
         }
-        let items = copied
-            .or_else(|| crate::compose::markdown::recognize("", text))
+        let items = crate::compose::markdown::recognize("", text)
             .unwrap_or_else(|| text.lines().map(|line| Item { text: line.to_owned(), ..Item::default() }).collect());
         self.insert_paste(&head, &items, None, tx);
     }
 
-    /// Let Rune handle ordinary text, code, notes, prose and composition. An
-    /// empty editor already has a path for externally pasted Markdown outlines.
+    /// Preserve copied branches even in code. Treat external source code as
+    /// literal text, including lines that look like a Markdown list.
     pub(crate) fn paste_field(&mut self, content: &ClipboardContent, tx: &mut Tx) -> bool {
         let Some(id) = self.editing.clone() else { return false };
-        if self.blocked || self.trash || self.overlay.visible() || self.find.is_some() {
+        if self.blocked || self.reading_mode || self.trash || self.overlay.visible() || self.find.is_some() || self.math.is_some() {
             return false;
         }
+        let Some(node) = id.parse().ok().and_then(|id| self.doc.ws.tree.get(id)) else { return false };
+        let kind = self.doc.ws.tree.kind(node.id);
+        let code = !self.note_mode && kind == BlockKind::Code;
         let Some(edit) = self.field_key.as_ref().and_then(|key| self.fields.get(key)) else { return false };
-        let (a, b) = edit.range();
         if edit.is_composing() || edit.has_extra_carets() {
             return false;
         }
-        if self.note_mode || self.root.as_ref() == Some(&id) || self.field_code() {
-            // Preserve the field's normal text paste, including clipboard
-            // items with an alternate image. Pure screenshots get a sibling.
-            return content.text().is_empty() && self.paste_images(content, tx);
+        let text = content.text();
+        let copied = self.copied.lookup(self.doc.ws.tree.instance_id(), text);
+        if !self.note_mode && self.root.as_ref() == Some(&id) {
+            return text.is_empty() && self.paste_images(content, tx);
         }
-        if inside_math_span(&edit.text, &(a..b), false) || !content.text().is_empty() && crate::markup::link_source(edit) {
+        if !code && !text.is_empty() && crate::markup::link_source(edit) {
             return false;
         }
         let at = edit.focus;
+        if let Some(items) = copied {
+            return !self.note_mode && self.insert_paste(&id, &items, Some(at), tx);
+        }
+        let (a, b) = edit.range();
+        let in_math = inside_math_span(&edit.text, &(a..b), code);
+        if text.is_empty() {
+            return (self.note_mode || !in_math) && self.paste_images(content, tx);
+        }
         let empty = edit.text.is_empty();
-        let text = content.text();
-        let copied = self.copied.lookup(self.doc.ws.tree.instance_id(), text);
-        if copied.is_none() && self.paste_images(content, tx) {
+        let literal = self.note_mode || code || in_math;
+        // Prefer text to alternate image representations inside literal fields.
+        if !literal && self.paste_images(content, tx) {
             return true;
         }
-        let items = copied.or_else(|| {
-            if empty || !text.contains(['\n', '\r']) {
-                return None;
+        if !text.contains(['\n', '\r']) {
+            return false;
+        }
+        let normalized;
+        let lines = if text.contains('\r') {
+            normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            normalized.as_str()
+        } else {
+            text
+        };
+        let fenced = !code && !in_math && lines.trim_start().starts_with("$$") && io::is_fenced_display_math_block(lines);
+        let prose = matches!(kind, BlockKind::Quote | BlockKind::Paragraph);
+        if literal || fenced || prose && !is_structured_outline_text(lines) {
+            // Drop one clipboard line terminator, retaining intentional blank
+            // lines and indentation within the snippet.
+            let snippet = if fenced {
+                lines.trim()
+            } else if lines.trim_matches('\n').is_empty() {
+                lines
+            } else {
+                lines.strip_suffix('\n').unwrap_or(lines)
+            };
+            if snippet == text {
+                return false;
             }
-            crate::compose::markdown::recognize("", text)
-        });
-        let Some(items) = items else { return false };
+            let Some(edit) = self.field_key.as_ref().and_then(|key| self.fields.get_mut(key)) else { return false };
+            // Rune's paste hook still triggers the ordinary input and caret
+            // callbacks, which isolate this replacement as one undo step.
+            edit.paste(snippet);
+            return true;
+        }
+        // The normal empty-bullet composition path also preserves any old
+        // children and can focus the last visible imported descendant.
+        if empty && !prose {
+            return false;
+        }
+        let Some(items) = crate::compose::markdown::recognize("", lines) else { return false };
         self.insert_paste(&id, &items, Some(at), tx)
     }
 
@@ -302,7 +344,13 @@ fn insert(tree: &mut Tree, node: NodeId, items: &[Item], editing: bool) -> Resul
         let mut row = target.clone();
         row.text.clone_from(&first.text);
         row.note.clone_from(&first.note);
-        row.kind = first.kind;
+        let keep_prose = rest.is_empty()
+            && matches!(row.kind, BlockKind::Quote | BlockKind::Paragraph)
+            && matches!(first.kind, BlockKind::Bullet | BlockKind::Paragraph)
+            && first.image.is_empty();
+        if !keep_prose {
+            row.kind = first.kind;
+        }
         row.image.clone_from(&first.image);
         row.completed = first.completed;
         row.collapsed = first.collapsed;

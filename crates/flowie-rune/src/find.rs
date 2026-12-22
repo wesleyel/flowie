@@ -58,7 +58,7 @@ impl State {
         tx.focus(FIELD, false);
     }
 
-    fn update_find(&mut self, tx: &mut Tx) {
+    pub(crate) fn update_find(&mut self, tx: &mut Tx) {
         tx.instant();
         let Some(search) = self.find.as_ref() else { return };
         let input = &search.input;

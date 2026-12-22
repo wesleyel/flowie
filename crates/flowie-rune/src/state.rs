@@ -5,7 +5,7 @@ use crate::{
     sidebar::SidebarState,
     storage::{self, Storage},
 };
-use flowie_core::{NodeId, ROOT, markup::plain_text};
+use flowie_core::{NodeId, markup::plain_text};
 use flowie_doc::api::{BulletView, Outline, TrashView};
 use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
@@ -189,7 +189,7 @@ impl State {
         if doc.import_text(include_str!("../examples/river.md"), None).is_err() {
             return;
         }
-        let Some(id) = doc.ws.tree.children(ROOT).get(1).map(ToString::to_string) else { return };
+        let Some(id) = doc.ws.tree.children(flowie_core::ROOT).get(1).map(ToString::to_string) else { return };
         let _ = doc.set_starred(&id, true);
         let mut sample = Self::new(Storage::default(), doc, false);
         sample.prefs.zh = true;
@@ -412,23 +412,10 @@ impl State {
                 return;
             }
         }
-        self.nav_revision = Some(version);
-        let mut stack: Vec<_> = tree.children(ROOT).iter().rev().map(|&id| (id, 0usize)).collect();
+        let previous = self.nav_revision.replace(version);
         self.sidebar.invalidate();
-        self.tree.clear();
-        self.tree.reserve(tree.len());
         self.row_by_id.clear();
-        let positions = self.nav_by_id.reset(tree.len());
-        while let Some((id, depth)) = stack.pop() {
-            let node = tree.node(id);
-            let source = if node.mirror == ROOT { node } else { tree.get(node.mirror).unwrap_or(node) };
-            let children = tree.children(id);
-            let title = plain_text(source.text.lines().next().unwrap_or(""));
-            positions.insert(id, self.tree.len());
-            self.tree.push(NavItem::from_node(id, title, depth, children.len()));
-            stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
-        }
-        NavItem::set_ends(&mut self.tree);
+        NavItem::sync_order(&mut self.tree, &mut self.nav_by_id, tree, previous);
         if let Some(id) = self.root.as_deref() {
             self.sidebar.reveal(&self.tree, self.nav_by_id.get(id).copied());
         }

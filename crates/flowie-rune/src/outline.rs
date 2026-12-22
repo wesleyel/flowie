@@ -4,6 +4,7 @@ mod grid;
 mod heights;
 mod index;
 mod key;
+mod navigation;
 mod row;
 #[cfg(test)]
 mod tests;

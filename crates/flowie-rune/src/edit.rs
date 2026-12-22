@@ -364,6 +364,7 @@ impl State {
             self.search_fold([id], value, tx);
             return;
         }
+        self.resume_saved_folds();
         let Ok(node) = id.parse() else { return };
         let tree = &mut self.doc.ws.tree;
         if !tree.contains(node)
@@ -625,6 +626,7 @@ impl State {
         if self.trash || !self.filter.is_empty() {
             return;
         }
+        self.resume_saved_folds();
         let Ok(page) = self.root.as_deref().map(str::parse).transpose() else { return };
         let tree = &mut self.doc.ws.tree;
         let levels = if depth == u32::MAX { usize::MAX } else { depth as usize };

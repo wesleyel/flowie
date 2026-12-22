@@ -18,6 +18,8 @@ The desktop database defaults to `Flowie Rune/flowie.sqlite` under the system's 
 
 A new notebook opens an editable introduction in Chinese or English. Set `FLOWIE_LANG=zh-CN` or `FLOWIE_LANG=en` before the first launch to override detection. Language, theme, accent, size and spacing are also available under Appearance.
 
+To open a stored item in the current notebook, pass `flowie://node/<UUID>?expand=keep` to the desktop executable at launch. The `all` and `none` values temporarily expand or fold the branch for that visit. The original `flowie:<UUID>` links also work. Opening links from other apps depends on the host's URL handling. Running this executable does not register a system-wide handler or redirect an existing GPUI installation.
+
 ## Working with an outline
 
 | Action | Windows and Linux |

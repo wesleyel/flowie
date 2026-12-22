@@ -10,5 +10,7 @@ fn main() {
     }
     #[cfg(target_os = "linux")]
     rune::set_app_id("org.flowie.rune");
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    rune::url_schemes(["flowie"]);
     flowie_rune::app().run()
 }

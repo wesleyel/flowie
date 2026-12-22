@@ -44,36 +44,8 @@ impl OpenRequest {
         if let Some(path) = path_from_url(url) {
             return is_package(&path).then_some(Self::Package(path));
         }
-        let (scheme, rest) = url.split_once(':')?;
-        if !scheme.eq_ignore_ascii_case("flowie") {
-            return None;
-        }
-
-        // Match the complete spelling before any decoding or path normalization.
-        let (raw, expand) = if let Some(authority) = rest.strip_prefix("//") {
-            let (host, path) = authority.split_once('/')?;
-            if !host.eq_ignore_ascii_case("node") {
-                return None;
-            }
-            match path.split_once('?') {
-                None => (path, NodeLinkExpansion::Keep),
-                Some((id, "expand=keep")) => (id, NodeLinkExpansion::Keep),
-                Some((id, "expand=all")) => (id, NodeLinkExpansion::All),
-                Some((id, "expand=none")) => (id, NodeLinkExpansion::None),
-                _ => return None,
-            }
-        } else {
-            // Existing internal links use flowie:<full id> without parameters.
-            (rest, NodeLinkExpansion::Keep)
-        };
-
-        // NodeId::from_str strips arbitrary hyphens. Accept only standard UUID positions here.
-        let dashed = raw.len() == 36 && [8, 13, 18, 23].iter().all(|&i| raw.as_bytes()[i] == b'-');
-        if raw.len() != 32 && !dashed {
-            return None;
-        }
-        let id: NodeId = raw.parse().ok()?;
-        (id != ROOT && !id.is_virtual()).then_some(Self::Node(id, expand))
+        let link = flowie_doc::links::NodeLink::parse(url)?;
+        Some(Self::Node(link.id, link.expand))
     }
 }
 

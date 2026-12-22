@@ -56,6 +56,28 @@ impl RowIndex {
         self.get(id).is_some()
     }
 
+    /// A deep link projects saved rows with a temporary fold override.
+    /// Register virtual keys before describing descendants of a mirror.
+    pub(crate) fn project_link(&mut self, doc: &mut Outline, root: NodeId, collapsed: bool, navigation: Navigation<'_>) -> Vec<RowView> {
+        self.clear();
+        let (records, virtuals) = flowie_core::flatten::flatten_outline(&doc.ws.tree, root, doc.hide_completed(), Some(collapsed));
+        doc.ws.tree.add_virtuals(virtuals);
+        self.positions.independent(records.len());
+        let mut numbering = Numbering::default();
+        let mut views = Vec::with_capacity(records.len());
+        for row in records {
+            let Some(data) = doc.describe_row(row, &mut numbering) else { continue };
+            let item = navigation.by_id.0.get(&row.id).map(|&i| &navigation.items[i]);
+            let mut view = RowView::materialize(item, data);
+            if view.has_children || doc.ws.tree.is_inline_query(row.id) {
+                view.collapsed = collapsed;
+            }
+            self.positions.insert(row.id);
+            views.push(view);
+        }
+        views
+    }
+
     /// A freshly resolved query includes unread imports and active templates,
     /// which can change without a tree revision.
     pub(crate) fn matches(&self, doc: &Outline, root: Option<&str>, query: &Query) -> Option<&[usize]> {

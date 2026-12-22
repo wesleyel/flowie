@@ -3,9 +3,10 @@
 use std::{cell::OnceCell, ops::Range};
 
 use flowie_core::{
-    NodeId, ROOT,
+    NodeId,
     markup::{self, Kind},
 };
+use flowie_doc::links::NodeLink;
 use rune::{Color, El, Link, LinkPaint, Span, TextDecoration, Tx};
 
 use crate::{State, styles::Palette};
@@ -13,6 +14,7 @@ use crate::{State, styles::Palette};
 #[derive(Debug, PartialEq)]
 enum Destination {
     Page(NodeId),
+    Node(NodeLink),
     Filter(String),
     Web(String),
 }
@@ -20,6 +22,9 @@ enum Destination {
 fn destination(url: &str) -> Option<Destination> {
     if let Some(id) = markup::internal_link_id(url) {
         return Some(Destination::Page(id.parse().ok()?));
+    }
+    if let Some(link) = NodeLink::parse(url) {
+        return Some(Destination::Node(link));
     }
     // Only show the web affordance for absolute browser addresses. Rune's URL
     // opener additionally validates the authority, port and percent escapes.
@@ -44,7 +49,8 @@ impl Destination {
             return;
         }
         match self {
-            Self::Page(id) => s.go((*id != ROOT).then(|| id.to_string()), tx),
+            Self::Page(id) => s.follow_internal(*id, tx),
+            Self::Node(link) => s.follow_link(*link, tx),
             Self::Filter(query) => s.apply_filter(query.clone(), tx),
             Self::Web(url) => {
                 let failed = s.tr("Couldn’t open the link", "无法打开链接");
@@ -190,7 +196,7 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
                 action = destination(url);
                 let reference = if completed { Token::Done } else { Token::Reference };
                 match &action {
-                    Some(Destination::Page(_)) => span = reference.chip(span, p),
+                    Some(Destination::Page(_) | Destination::Node(_)) => span = reference.chip(span, p),
                     Some(Destination::Web(_)) => {
                         let (ink, _) = reference.colors(p);
                         span = span.color(ink).underline(ink.alpha(if completed { 0.32 } else { 0.58 }));
@@ -301,7 +307,7 @@ fn attach_links(s: &State, mut base: El, links: Vec<(Range<usize>, Destination)>
         let id = format!("{key}-link-{}", destinations.len());
         let link = Link::new(range, id).hover(hover).pressed(LinkPaint::new().bg(p.selected).color(p.text));
         let link = match &target {
-            Destination::Page(_) => link.help(s.tr("Open page", "打开页面")),
+            Destination::Page(_) | Destination::Node(_) => link.help(s.tr("Open page", "打开页面")),
             Destination::Filter(query) if query.starts_with("date:") => {
                 link.role("button").help(format!("{} · {}", s.tr("Filter by date", "按日期筛选"), &query[5..]))
             }

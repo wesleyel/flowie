@@ -44,14 +44,7 @@ pub fn row_metrics_with(kind: BlockKind, spacing: LineSpacing, content: &Content
     (m.size, spacing.scale_line_h(m.line_height), m.top_pad + spacing.extra_row_pad() + section_gap(kind, content))
 }
 
-/// How an external node link presents this visit, without editing any saved folds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NodeLinkExpansion {
-    #[default]
-    Keep,
-    All,
-    None,
-}
+pub use flowie_doc::links::NodeLinkExpansion;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollRow {

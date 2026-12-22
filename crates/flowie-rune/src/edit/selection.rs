@@ -225,6 +225,7 @@ impl State {
             self.search_fold(roots.iter().map(String::as_str), collapsed, tx);
             return;
         }
+        self.resume_saved_folds();
         let ws = &mut self.doc.ws;
         let before = ws.tree.revision();
         for id in roots.iter().filter_map(|s| s.parse().ok()) {

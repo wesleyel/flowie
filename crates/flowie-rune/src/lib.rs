@@ -15,6 +15,7 @@ mod exchange;
 mod find;
 mod format_bar;
 mod formula;
+mod links;
 mod markup;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
@@ -70,9 +71,15 @@ pub fn app() -> App<State> {
         handle.set_color_scheme(state.prefs.scheme());
         state.app_handle = Some(handle);
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-        agent::start(&mut state);
+        {
+            if let Some(arg) = std::env::args_os().nth(1) {
+                links::compact_argument(&mut state, &arg);
+            }
+            agent::start(&mut state);
+        }
         state
     })
+    .on_open_url(links::incoming)
     .on_key_capture(State::keys)
     .on_focus(|s, focused, _| {
         if !focused {

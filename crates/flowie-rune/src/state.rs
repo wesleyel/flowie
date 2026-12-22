@@ -110,6 +110,7 @@ pub struct State {
     pub(crate) sync: crate::sync::Sync,
     pub(crate) prefs: Prefs,
     pub(crate) root: Option<String>,
+    pub(crate) link_preview: Option<crate::links::Preview>,
     pub(crate) page: Option<BulletView>,
     pub(crate) rows: Vec<RowView>,
     pub(crate) branches: Vec<crate::outline::BranchInfo>,
@@ -227,6 +228,7 @@ impl State {
             store,
             prefs,
             root,
+            link_preview: None,
             page: None,
             rows: Vec::new(),
             branches: Vec::new(),
@@ -461,7 +463,12 @@ impl State {
             let tree = &self.doc.ws.tree;
             let current = self.nav_revision.is_some_and(|(id, structure, _)| id == tree.instance_id() && structure == tree.structure_rev());
             let nav = Navigation { items: &self.tree, by_id: &self.nav_by_id, current };
-            match self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone(), nav) {
+            let rows = if let Some((root, collapsed)) = self.preview_folds() {
+                Ok(self.row_by_id.project_link(&mut self.doc, root, collapsed, nav))
+            } else {
+                self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone(), nav)
+            };
+            match rows {
                 Ok(rows) => self.rows = rows,
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -523,6 +530,9 @@ impl State {
         }
     }
     fn navigate(&mut self, dest: Location, tx: &mut Tx, from: Option<Location>) {
+        self.navigate_with_preview(dest, tx, from, None);
+    }
+    fn navigate_with_preview(&mut self, dest: Location, tx: &mut Tx, from: Option<Location>, preview: Option<crate::links::Preview>) {
         if !dest.trash && dest.root.as_ref().is_some_and(|id| self.doc.bullet(id).is_err()) {
             self.hint(self.tr("This page is no longer available", "此页面已不可用"));
             return;
@@ -544,6 +554,7 @@ impl State {
             self.forward.clear();
         }
         self.root = dest.root;
+        self.link_preview = preview;
         self.trash = dest.trash;
         self.filter = dest.filter;
         self.search_expanded = Arc::default();
@@ -558,7 +569,11 @@ impl State {
         self.restore_scroll(dest.scroll, dest.anchor, tx);
     }
     pub(crate) fn go(&mut self, root: Option<String>, tx: &mut Tx) {
-        self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0., anchor: None }, tx, Some(self.here()));
+        self.go_with_preview(root, None, tx);
+    }
+    pub(crate) fn go_with_preview(&mut self, root: Option<String>, preview: Option<crate::links::Preview>, tx: &mut Tx) {
+        let dest = Location { root, trash: false, filter: String::new(), scroll: 0., anchor: None };
+        self.navigate_with_preview(dest, tx, Some(self.here()), preview);
     }
     /// An undo/redo follows its edit without adding another Back entry.
     pub(crate) fn history_page(&mut self, root: Option<String>, tx: &mut Tx) {

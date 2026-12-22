@@ -59,6 +59,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Moving sibling branches** — Moving a branch among its siblings keeps large, expanded pages responsive.
   - **Tag changes** — Right-click a tag or press F2 to see its references. Rename it throughout the notebook, including notes and nested tags, in a single undoable step.
   - **Separate notebooks** — Notebooks with the same name and different file extensions now keep their permissions, preferences and math drafts separate.
+  - **Resuming sync** — Opening the same notebook in the desktop clients resumes from the same server position without sending the entire outline again.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

@@ -135,6 +135,20 @@ impl Workspace {
     /// [`set_sync_remote`]: Self::set_sync_remote
     /// [`resend_all`]: Self::resend_all
     pub fn use_remote(&mut self, remote: &str) -> bool {
+        // A notebook opened in Rune can later return to a URL-based host.
+        // Reuse an existing opaque cursor and never treat that spelling
+        // change as a new backend. Leave ordinary URL and iCloud stores alone.
+        let alias = remote
+            .split_once("://")
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            .map(|_| flowie_core::store::server_cursor_key(remote))
+            .filter(|key| {
+                self.sync.last_remote.as_ref() == Some(key)
+                    || self.sync.cursors.contains_key(key)
+                        && !self.sync.cursors.contains_key(remote)
+                        && self.sync.last_remote.as_deref() != Some(remote)
+            });
+        let remote = alias.as_deref().unwrap_or(remote);
         self.set_sync_remote(remote);
         let same = match &self.sync.last_remote {
             Some(last) => last == remote,
@@ -369,6 +383,26 @@ mod tests {
         let (mut ws, _) = Workspace::open(db, ImageDir::beside(db), |_| {}).unwrap();
         ws.set_sync_remote("memory");
         ws
+    }
+
+    #[test]
+    fn returning_to_a_url_host_resumes_the_same_server_without_requeueing_the_tree() {
+        let raw = "https://example.test/path#outline";
+        let key = flowie_core::store::server_cursor_key(raw);
+        let mut ws = Workspace::new(Tree::new());
+        ws.tree.create_at(ROOT, 0, "pending");
+        ws.sync.cursors.insert(key.clone(), "first".into());
+        assert!(!ws.use_remote(raw));
+        assert_eq!(ws.cursor().as_deref(), Some("first"));
+        assert!(!ws.sync.has_unsent());
+        ws.set_cursor("second".into());
+        assert!(!ws.use_remote(&key));
+        assert!(!ws.use_remote(raw));
+        assert_eq!(ws.cursor().as_deref(), Some("second"));
+        assert!(!ws.sync.cursors.contains_key(raw));
+        assert!(ws.use_remote("https://example.test/other#outline"));
+        assert!(ws.sync.has_unsent());
+        assert!(ws.cursor().is_none());
     }
 
     /// Push everything, then pull everything.

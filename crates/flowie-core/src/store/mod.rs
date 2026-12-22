@@ -232,6 +232,13 @@ pub fn reclaim_free_pages(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// A private cursor key for the exact HTTP server URL and zone originally
+/// used by the desktop clients. Distinct proxy paths must stay distinct.
+pub fn server_cursor_key(remote: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("rune-server-v1:{:x}", Sha256::digest(remote.as_bytes()))
+}
+
 /// What sync keeps between runs: the records waiting to be sent, the backend's version of
 /// each record last seen (etag, `flowie_sync::NodeRecord` JSON), and where pulling left off
 /// on each backend.

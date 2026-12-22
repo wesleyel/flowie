@@ -52,6 +52,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Selected bullets in MCP** — Local assistants see selected branches in page order, with each nested item covered by its selected parent. Repeated views of the same child count once.
   - **Desktop Quick Capture shortcut** — Opt in to capture ideas from another app. If a shortcut is already taken, retry or restore your last working keys. A pending draft warns you before you close the window.
   - **Pasting into code** — Copy branches from this notebook into a code block without losing their hierarchy, notes, or task states. Code snippets from other apps still paste as text.
+  - **Delete by word** — Use Ctrl or Option with Backspace or Delete to remove the adjacent word without breaking nearby formatting, links, or formulas.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

@@ -2,6 +2,8 @@ use super::*;
 use crate::tests::{Window, command, commit, empty, frame, key, window};
 use rune::{Ime, Key};
 
+mod word;
+
 fn line(text: &str, kind: &str, selected: (u32, u32)) -> Window {
     let mut s = empty();
     let id = s.doc.create(None, 0, text).unwrap().focus.unwrap().id;

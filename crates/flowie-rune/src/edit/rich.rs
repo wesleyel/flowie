@@ -16,6 +16,7 @@ use crate::markup::Folds;
 
 #[cfg(test)]
 mod tests;
+mod word;
 
 pub(super) fn enter(tree: &mut Tree, id: NodeId, selection: Range<usize>, root: NodeId) -> Caret {
     let row = tree.node(id);
@@ -96,8 +97,10 @@ impl State {
     /// input key handler. Select the visible grapheme for Rune to delete,
     /// leaving change notifications, native history and the IME path intact.
     pub(super) fn folded_key(&mut self, key: &str, id: &str, note: bool, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
-        if !e.mods.is_empty()
-            || !matches!(e.key, Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Enter | Key::Escape)
+        if !e.mods.is_empty() {
+            return self.delete_folded_word(key, id, note, e, tx);
+        }
+        if !matches!(e.key, Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Enter | Key::Escape)
             || !note && self.row_by_id.get(id).is_some_and(|&i| self.rows[i].kind == "code")
         {
             return None;

@@ -923,6 +923,9 @@ fn node_ids() {
     assert_eq!(a.to_string().parse::<NodeId>(), Ok(a));
     let hyphenated = uuid::Uuid::from_u128(a.0).hyphenated().to_string();
     assert_eq!(hyphenated.parse::<NodeId>(), Ok(a));
+    assert_eq!(a.to_string().to_ascii_uppercase().parse::<NodeId>(), Ok(a));
+    assert!(format!("+{}", "a".repeat(31)).parse::<NodeId>().is_err());
+    assert!(format!("{}-", "0".repeat(31)).parse::<NodeId>().is_err());
     assert!("123".parse::<NodeId>().is_err());
     assert_eq!(serde_json::to_string(&a).unwrap(), format!("\"{a}\""));
     assert_eq!(serde_json::from_str::<NodeId>(&format!("\"{a}\"")).unwrap(), a);

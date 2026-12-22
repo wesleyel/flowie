@@ -14,6 +14,34 @@ fn texts(outline: &mut Outline) -> Vec<(String, u16)> {
 }
 
 #[test]
+fn projection_keeps_roles_virtual_keys_and_numbering_aligned() {
+    use flowie_core::SearchRole::{Ancestor, Match};
+
+    let mut outline = Outline::in_memory();
+    let root = add(&mut outline, None, 0, "root");
+    let branch = add(&mut outline, Some(&root), 0, "parent");
+    let a = add(&mut outline, Some(&branch), 0, "hit one");
+    let b = add(&mut outline, Some(&branch), 1, "hit two");
+    for id in [&a, &b] {
+        outline.set_kind(id, "numbered").unwrap();
+    }
+    let mirror = outline.ws.tree.create_mirror(parse(&root).unwrap(), ROOT, 1).unwrap().to_string();
+    let root = Some(mirror.as_str());
+    let query = outline.parse_query("hit");
+    let rows = outline.page_projection(root, Some(query), None, Arc::default()).unwrap();
+    let (ids, views): (Vec<_>, Vec<_>) = outline.describe_rows(&rows).unzip();
+    assert_eq!(ids, rows);
+    assert_eq!(ids.iter().map(|r| r.role).collect::<Vec<_>>(), [Ancestor, Match, Match]);
+    for (row, view) in ids.iter().zip(&views) {
+        assert!(row.id.is_virtual());
+        assert_eq!(view.id, row.id.to_string());
+        assert_eq!(view.depth, row.depth);
+    }
+    assert_eq!(views.iter().map(|r| r.number).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(views, outline.page_matching(root, Some("hit")).unwrap());
+}
+
+#[test]
 fn edits_show_on_the_page_and_undo() {
     let mut outline = Outline::in_memory();
     let a = add(&mut outline, None, 0, "first");
@@ -369,6 +397,27 @@ fn saved_searches_list_the_pref() {
     assert!(outline.saved_searches().is_empty());
     outline.ws.set_pref("saved_searches", "is:todo\n\n#work");
     assert_eq!(outline.saved_searches(), ["is:todo", "#work"]);
+}
+
+#[test]
+fn expanded_filter_projects_direct_children_and_keeps_edits_without_mutating_saved_folds() {
+    let mut outline = Outline::in_memory();
+    let a = add(&mut outline, None, 0, "target");
+    let b = add(&mut outline, Some(&a), 0, "child");
+    let c = add(&mut outline, Some(&b), 0, "editing");
+    let done = add(&mut outline, Some(&a), 1, "hidden");
+    outline.set_completed(&done, true).unwrap();
+    outline.set_hide_completed(true);
+    outline.set_collapsed(&a, true).unwrap();
+    let revision = outline.ws.tree.revision();
+    let expanded = Arc::new(HashSet::from([parse(&a).unwrap()]));
+    let rows = outline.page_matching_expanded(None, Some("target"), None, expanded.clone()).unwrap();
+    assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["target", "child"]);
+    let kept = outline.page_matching_expanded(None, Some("target"), Some(&c), expanded).unwrap();
+    assert_eq!(kept.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["target", "child", "editing"]);
+    assert_eq!(outline.page_matching(None, Some("target")).unwrap().len(), 1);
+    assert_eq!(outline.page(None).unwrap().len(), 1);
+    assert_eq!(outline.ws.tree.revision(), revision);
 }
 
 #[test]

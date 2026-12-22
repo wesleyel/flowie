@@ -5,7 +5,9 @@
 //! as on the wire; text offsets are UTF-16 code units (what UIKit and JavaScript count).
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use flowie_core::images::ImageDir;
 use flowie_core::search::Query;
@@ -100,9 +102,8 @@ impl Outline {
         ViewOptions { hide_completed: self.hide_completed, query, ..Default::default() }
     }
 
-    fn page_rows(&mut self, root: NodeId, query: Option<Query>, keep_visible: Option<NodeId>) -> Vec<Row> {
-        let view = ViewOptions { keep_visible, ..self.view(query) };
-        let (rows, virtuals) = flatten_mapped(&self.ws.tree, root, &view);
+    fn page_rows(&mut self, root: NodeId, view: &ViewOptions) -> Vec<Row> {
+        let (rows, virtuals) = flatten_mapped(&self.ws.tree, root, view);
         self.ws.tree.add_virtuals(virtuals);
         rows
     }
@@ -124,7 +125,9 @@ impl Outline {
         self.page_matching(root, None)
     }
 
-    fn parse_query(&self, raw: &str) -> Query {
+    /// Resolve a search expression against this outline's unread imports and
+    /// active templates. Inline results use the same predicates as page filters.
+    pub fn parse_query(&self, raw: &str) -> Query {
         let mut q = Query::parse(raw);
         if q.needs_new() {
             let unread = self.ws.imports.values().filter(|r| r.seen_at.is_none()).map(|r| r.root).collect();
@@ -145,16 +148,48 @@ impl Outline {
     /// Keep the active row (for example the empty second half of a split) in a filtered
     /// outline until focus changes. The filter and document are otherwise unchanged.
     pub fn page_matching_keeping(&mut self, root: Option<&str>, query: Option<&str>, active: Option<&str>) -> Result<Vec<RowView>, Error> {
-        let root = self.page_root(root)?;
+        self.page_matching_expanded(root, query, active, Arc::default())
+    }
+
+    /// Also show direct children of branches expanded in the current search.
+    /// Expansion is local to this projection. The document's fold flags are untouched.
+    pub fn page_matching_expanded(
+        &mut self,
+        root: Option<&str>,
+        query: Option<&str>,
+        active: Option<&str>,
+        search_expanded: Arc<HashSet<NodeId>>,
+    ) -> Result<Vec<RowView>, Error> {
         let query = query.filter(|q| !q.trim().is_empty()).map(|q| self.parse_query(q));
-        let keep = query.as_ref().and(active).map(parse).transpose()?;
+        let rows = self.page_projection(root, query, active, search_expanded)?;
+        let mut out = Vec::with_capacity(rows.len());
+        out.extend(self.describe_rows(&rows).map(|(_, view)| view));
+        Ok(out)
+    }
+
+    /// Ordered row identities and search roles for a client that maintains
+    /// its own row index. Registers virtual IDs exactly as [`Self::page`] does.
+    pub fn page_projection(
+        &mut self,
+        root: Option<&str>,
+        query: Option<Query>,
+        active: Option<&str>,
+        search_expanded: Arc<HashSet<NodeId>>,
+    ) -> Result<Vec<Row>, Error> {
+        let root = self.page_root(root)?;
+        let keep_visible = query.as_ref().and(active).map(parse).transpose()?;
         let hide_completed = self.hide_completed;
+        let view = ViewOptions { hide_completed, query, keep_visible, search_expanded };
+        Ok(self.page_rows(root, &view))
+    }
+
+    /// Materialize a projection from this document, sharing one numbering
+    /// pass. Pair each surviving row with its identity before string conversion.
+    pub fn describe_rows<'a>(&'a self, rows: &'a [Row]) -> impl Iterator<Item = (Row, RowView)> + 'a {
         let mut numbering = Numbering::default();
-        Ok(self
-            .page_rows(root, query, keep)
-            .into_iter()
-            .filter_map(|row| rows::row_view(&self.ws, &mut numbering, row.id, row.depth, hide_completed))
-            .collect())
+        rows.iter().filter_map(move |&row| {
+            rows::row_view(&self.ws, &mut numbering, row.id, row.depth, self.hide_completed).map(|view| (row, view))
+        })
     }
 
     /// [`page`](Self::page) as one byte buffer, which Swift reads into rows far faster than
@@ -194,7 +229,7 @@ impl Outline {
                 Some(depth) => Some(depth),
                 None => {
                     if page.is_none() {
-                        page = Some(self.page_rows(root, None, None));
+                        page = Some(self.page_rows(root, &self.view(None)));
                     }
                     page.as_ref().and_then(|rows| rows.iter().find(|row| row.id == id)).map(|row| row.depth)
                 }
@@ -390,12 +425,11 @@ impl Outline {
         self.ws.history.can_redo()
     }
 
-    /// Fold or unfold a bullet with children, as the desktop's fold toggle: its children leave
-    /// or join the page. Nothing changes for a bullet without children. An undo step; folding
-    /// doesn't sync (each device keeps its own).
+    /// Fold or unfold a branch or inline search result list. Ordinary leaves
+    /// are unchanged. Each device keeps its own undoable folds.
     pub fn set_collapsed(&mut self, id: &str, collapsed: bool) -> Result<EditOutcome, Error> {
         self.edit_row(id, |ws, id| {
-            if ws.tree.has_children(ws.tree.source(id)) && ws.tree.node(id).collapsed != collapsed {
+            if (ws.tree.has_children(ws.tree.source(id)) || ws.tree.is_inline_query(id)) && ws.tree.node(id).collapsed != collapsed {
                 ws.tree.set_collapsed(id, collapsed);
                 ws.commit_with_imports(None, None, None);
             }

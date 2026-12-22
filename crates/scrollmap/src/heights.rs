@@ -38,36 +38,44 @@ pub struct Fenwick {
 impl Fenwick {
     /// Build a Fenwick tree from initial item heights in $O(n)$ time.
     pub fn new(values: Vec<f64>) -> Fenwick {
-        if values.is_empty() {
-            return Fenwick::default();
-        }
-        let len = values.len();
-        let num_chunks = len.div_ceil(CHUNK_TARGET);
-        let mut chunks = Vec::with_capacity(num_chunks);
-        let mut chunk_starts = Vec::with_capacity(num_chunks + 1);
-        let mut chunk_sums = Vec::with_capacity(num_chunks);
-        let mut start = 0usize;
-        chunk_starts.push(0);
-        for slice in values.chunks(CHUNK_TARGET) {
-            let sum: f64 = slice.iter().copied().sum();
-            chunks.push(slice.to_vec());
-            chunk_sums.push(sum);
-            start += slice.len();
-            chunk_starts.push(start);
-        }
-        let block_tree = Self::build_block_tree(&chunk_sums);
-        Fenwick { chunks, chunk_starts, chunk_sums, block_tree, len }
+        let mut tree = Fenwick::default();
+        tree.reset_from_slice(&values);
+        tree
     }
 
-    fn build_block_tree(chunk_sums: &[f64]) -> Vec<f64> {
-        let mut tree = chunk_sums.to_vec();
+    fn reset_from_slice<T: Copy + Into<f64>>(&mut self, values: &[T]) {
+        self.len = values.len();
+        let count = self.len.div_ceil(CHUNK_TARGET);
+        self.chunks.resize_with(count, Vec::new);
+        self.chunk_starts.clear();
+        self.chunk_sums.clear();
+        if values.is_empty() {
+            self.block_tree.clear();
+            return;
+        }
+        self.chunk_starts.reserve(count + 1);
+        self.chunk_sums.reserve(count);
+        let mut start = 0usize;
+        self.chunk_starts.push(0);
+        for (chunk, slice) in self.chunks.iter_mut().zip(values.chunks(CHUNK_TARGET)) {
+            chunk.clear();
+            chunk.extend(slice.iter().copied().map(Into::<f64>::into));
+            self.chunk_sums.push(chunk.iter().copied().sum());
+            start += slice.len();
+            self.chunk_starts.push(start);
+        }
+        self.rebuild_block_tree();
+    }
+
+    fn rebuild_block_tree(&mut self) {
+        self.block_tree.clone_from(&self.chunk_sums);
+        let tree = &mut self.block_tree;
         for i in 0..tree.len() {
             let j = i | (i + 1);
             if j < tree.len() {
                 tree[j] += tree[i];
             }
         }
-        tree
     }
 
     #[inline]
@@ -275,7 +283,7 @@ impl Fenwick {
             self.chunk_starts.push(start);
         }
         self.len = start;
-        self.block_tree = Self::build_block_tree(&self.chunk_sums);
+        self.rebuild_block_tree();
     }
 }
 
@@ -329,7 +337,14 @@ pub struct HeightMap {
 impl HeightMap {
     /// Replace all heights and clear any pending frozen updates.
     pub fn reset(&mut self, values: Vec<f64>) {
-        self.sums = Fenwick::new(values);
+        self.reset_from_slice(&values);
+    }
+
+    /// Refill the existing chunks from borrowed heights, clearing pending
+    /// measurements. Accepts both `f32` layout snapshots and `f64` measurements
+    /// without allocating an intermediate document-sized conversion buffer.
+    pub fn reset_from_slice<T: Copy + Into<f64>>(&mut self, values: &[T]) {
+        self.sums.reset_from_slice(values);
         self.pending.clear();
     }
 
@@ -439,51 +454,56 @@ impl HeightMap {
 pub fn wrap_lines(text: &str, width: f32, mut advance: impl FnMut(char) -> f32) -> usize {
     let width = width.max(0.);
     let (mut lines, mut x) = (1usize, 0f32);
-    let (mut word, mut word_w) = (Vec::new(), 0f32);
-    let place = |word: &mut Vec<f32>, word_w: &mut f32, lines: &mut usize, x: &mut f32| {
-        if word.is_empty() {
-            return;
-        }
-        if *x > 0. && *x + *word_w > width {
+    // Track how the word would split on a fresh line as we read it.
+    // Even a document-sized unbroken word needs constant scratch space.
+    struct Word {
+        full: f32,
+        tail: f32,
+        breaks: usize,
+    }
+    let mut pending: Option<Word> = None;
+    let place = |pending: &mut Option<Word>, lines: &mut usize, x: &mut f32| {
+        let Some(word) = pending.take() else { return };
+        if *x > 0. && *x + word.full > width {
             *lines += 1;
             *x = 0.;
         }
-        if *word_w > width {
-            for &w in word.iter() {
-                if w > 0. && *x > 0. && *x + w > width {
-                    *lines += 1;
-                    *x = 0.;
-                }
-                *x += w;
-            }
+        if word.full > width {
+            *lines += word.breaks;
+            *x = word.tail;
         } else {
-            *x += *word_w;
+            *x += word.full;
         }
-        word.clear();
-        *word_w = 0.;
     };
     for ch in text.chars() {
         if ch == '\n' {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
+            place(&mut pending, &mut lines, &mut x);
             lines += 1;
             x = 0.;
             continue;
         }
         let w = advance(ch);
         if ch.is_whitespace() {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
+            place(&mut pending, &mut lines, &mut x);
             x += w;
         } else if is_cjk(ch) {
-            place(&mut word, &mut word_w, &mut lines, &mut x);
-            word.push(w);
-            word_w = w;
-            place(&mut word, &mut word_w, &mut lines, &mut x);
+            place(&mut pending, &mut lines, &mut x);
+            if x > 0. && x + w > width {
+                lines += 1;
+                x = 0.;
+            }
+            x += w;
         } else {
-            word.push(w);
-            word_w += w;
+            let word = pending.get_or_insert(Word { full: 0., tail: if x > 0. { 0. } else { x }, breaks: 0 });
+            word.full += w;
+            if w > 0. && word.tail > 0. && word.tail + w > width {
+                word.breaks += 1;
+                word.tail = 0.;
+            }
+            word.tail += w;
         }
     }
-    place(&mut word, &mut word_w, &mut lines, &mut x);
+    place(&mut pending, &mut lines, &mut x);
     lines
 }
 
@@ -513,6 +533,41 @@ mod tests {
         }
         let (i, into) = f.find(values[..321].iter().sum::<f64>() + 0.5);
         assert_eq!((i, into), (321, 0.5));
+    }
+
+    #[test]
+    fn borrowed_estimates_reuse_chunks_and_clear_frozen_measurements() {
+        let mut map = HeightMap::default();
+        map.reset_from_slice(&[17.5_f32; 900]);
+        let storage = map.sums.chunks[0].as_ptr();
+        map.freeze(true);
+        map.set(512, 500.);
+        map.reset_from_slice(&[21.25_f32; 800]);
+        assert_eq!(storage, map.sums.chunks[0].as_ptr());
+        map.freeze(false);
+        assert_eq!(map.sums.total(), 800. * 21.25);
+        assert_eq!(map.sums.find(512. * 21.25), (512, 0.));
+        map.reset_from_slice::<f32>(&[]);
+        assert_eq!(map.sums.total(), 0.);
+        map.reset_from_slice(&[13.5_f64; 810]);
+        assert_eq!(map.sums.prefix(809), 809. * 13.5);
+    }
+
+    #[test]
+    fn variable_advances_wrap_a_long_word_from_a_fresh_line() {
+        let mut calls = 0;
+        let lines = wrap_lines("a abcd界\ne", 5., |ch| {
+            calls += 1;
+            if ch == 'c' {
+                6.
+            } else {
+                1.
+            }
+        });
+        // "a " / "ab" / "c" / "d界" / "e"
+        assert_eq!(lines, 5);
+        assert_eq!(calls, 8);
+        assert_eq!(wrap_lines(&"w".repeat(100_000), 100., |_| 1.), 1000);
     }
 
     #[test]

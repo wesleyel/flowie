@@ -61,11 +61,19 @@ impl std::str::FromStr for NodeId {
     type Err = ();
 
     fn from_str(s: &str) -> Result<NodeId, ()> {
-        let hex: String = s.chars().filter(|c| *c != '-').collect();
+        // Display and all page rows already use 32 consecutive hex bytes.
+        // Keep the existing UUID spelling rules on the compatibility path.
+        let compact: String;
+        let hex = if s.len() == 32 {
+            s
+        } else {
+            compact = s.chars().filter(|c| *c != '-').collect();
+            &compact
+        };
         if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(());
         }
-        u128::from_str_radix(&hex, 16).map(NodeId).map_err(|_| ())
+        u128::from_str_radix(hex, 16).map(NodeId).map_err(|_| ())
     }
 }
 

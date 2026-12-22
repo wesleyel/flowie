@@ -9,22 +9,41 @@ use wasm_bindgen_futures::spawn_local;
 
 enum Incoming {
     Text(String),
+    Store(Attachments),
+}
+
+enum Attachments {
     Images(Vec<Vec<u8>>),
+    Screenshot(rune::ClipboardImage),
     Package(Package),
 }
 
-async fn limited(file: &FileHandle, limit: u64, zh: bool) -> Result<Vec<u8>, String> {
-    if file.size().is_none_or(|size| size <= limit) {
-        // Blob.slice bounds the allocation even when a provider reports no size.
-        let bytes = file.read_range(0, limit as usize + 1).await.map_err(|e| e.to_string())?;
-        if bytes.len() as u64 <= limit {
-            return Ok(bytes);
+enum Source {
+    Picked(FileHandle),
+    Pasted(rune::WebFile),
+}
+
+async fn limited(file: &Source, limit: u64, zh: bool) -> Result<Vec<u8>, String> {
+    match file {
+        Source::Picked(file) if file.size().is_none_or(|size| size <= limit) => {
+            // Blob.slice bounds the allocation even when a provider reports no size.
+            let bytes = file.read_range(0, limit as usize + 1).await.map_err(|e| e.to_string())?;
+            if bytes.len() as u64 <= limit {
+                return Ok(bytes);
+            }
         }
+        Source::Pasted(file) if file.size() <= limit => {
+            return file
+                .read(limit as usize)
+                .await
+                .ok_or_else(|| if zh { "无法读取粘贴的图片。" } else { "Couldn't read the pasted image." }.into());
+        }
+        _ => {}
     }
     Err(if zh { "文件超过导入大小限制" } else { "File exceeds the import size limit" }.into())
 }
 
-async fn stage(target: &Target, files: Vec<FileHandle>, images: bool, zh: bool) -> Result<Incoming, String> {
+async fn stage(target: &Target, files: Vec<Source>, images: bool, zh: bool) -> Result<Incoming, String> {
     target.check()?;
     if images {
         let mut entries = Vec::with_capacity(files.len());
@@ -38,11 +57,11 @@ async fn stage(target: &Target, files: Vec<FileHandle>, images: bool, zh: bool) 
             }
             entries.push(bytes);
         }
-        Ok(Incoming::Images(entries))
-    } else if extension_in(Path::new(files[0].name()), &["flowie"]) {
+        Ok(Incoming::Store(Attachments::Images(entries)))
+    } else if matches!(&files[0], Source::Picked(f) if extension_in(Path::new(f.name()), &["flowie"])) {
         let bytes = limited(&files[0], PACKAGE_LIMIT, zh).await?;
         target.check()?;
-        Package::read(&bytes).map(Incoming::Package).map_err(|e| e.to_string())
+        Package::read(&bytes).map(Attachments::Package).map(Incoming::Store).map_err(|e| e.to_string())
     } else {
         let bytes = limited(&files[0], TEXT_LIMIT, zh).await?;
         String::from_utf8(bytes).map(Incoming::Text).map_err(|_| if zh { "请选择 UTF-8 文本。" } else { "Choose UTF-8 text." }.into())
@@ -50,6 +69,24 @@ async fn stage(target: &Target, files: Vec<FileHandle>, images: bool, zh: bool) 
 }
 
 pub(super) fn read(s: &mut State, files: Vec<FileHandle>, target: Target, images: bool) {
+    read_files(s, files.into_iter().map(Source::Picked).collect(), target, images);
+}
+
+pub(super) fn paste_files(s: &State, files: Vec<rune::WebFile>, target: Target) {
+    read_files(s, files.into_iter().map(Source::Pasted).collect(), target, true);
+}
+
+pub(super) fn paste_image(s: &mut State, image: &rune::ClipboardImage, target: Target) {
+    if image.png().len() > flowie_core::images::MAX_BYTES {
+        s.error = Some(s.tr("Image exceeds the import size limit", "图片超过导入大小限制").into());
+        return;
+    }
+    // ClipboardImage is an Arc-backed PNG. Keep it alive through the
+    // IndexedDB write without duplicating its full payload in wasm memory.
+    store(s, target, Attachments::Screenshot(image.clone()));
+}
+
+fn read_files(s: &State, files: Vec<Source>, target: Target, images: bool) {
     let Some(handle) = s.app_handle.clone() else { return };
     let zh = s.prefs.zh;
     spawn_local(async move {
@@ -63,23 +100,26 @@ pub(super) fn read(s: &mut State, files: Vec<FileHandle>, target: Target, images
             }
             match result {
                 Ok(Incoming::Text(text)) => s.import_outline_text(&text, tx),
-                Ok(Incoming::Images(files)) => store(s, target, files, None),
-                Ok(Incoming::Package(package)) => store(s, target, Vec::new(), Some(package)),
+                Ok(Incoming::Store(files)) => store(s, target, files),
                 Err(e) => s.error = Some(e),
             }
         });
     });
 }
 
-fn store(s: &State, target: Target, files: Vec<Vec<u8>>, package: Option<Package>) {
+fn store(s: &State, target: Target, files: Attachments) {
     let Some(handle) = s.app_handle.clone() else { return };
     spawn_local(async move {
         if target.check().is_err() {
             return;
         }
-        let result = match &package {
-            Some(p) => images::keep(p.images.iter().map(|(name, bytes)| (Some(name.as_str()), bytes.as_slice()))).await,
-            None => images::keep(files.iter().map(|bytes| (None, bytes.as_slice()))).await,
+        let (result, package) = match files {
+            Attachments::Package(p) => {
+                let result = images::keep(p.images.iter().map(|(name, bytes)| (Some(name.as_str()), bytes.as_slice()))).await;
+                (result, Some(p))
+            }
+            Attachments::Images(files) => (images::keep(files.iter().map(|bytes| (None, bytes.as_slice()))).await, None),
+            Attachments::Screenshot(image) => (images::keep([(None, image.png())]).await, None),
         };
         if target.check().is_err() {
             return;
@@ -95,13 +135,12 @@ fn store(s: &State, target: Target, files: Vec<Vec<u8>>, package: Option<Package
                     return;
                 }
             };
-            let result = if let Some(package) = package {
-                s.doc.import_stored_package(&package, target.root.as_deref(), true, blobs)
+            if let Some(package) = package {
+                let result = s.doc.import_stored_package(&package, target.root.as_deref(), true, blobs);
+                s.import_result(result, tx);
             } else {
-                let count = blobs.len() as u32;
-                s.doc.insert_stored_images(blobs, None, target.root.as_deref()).map(|outcome| ImportOutcome { count, outcome })
-            };
-            s.import_result(result, tx);
+                s.insert_images(&target, blobs, tx);
+            }
         });
     });
 }

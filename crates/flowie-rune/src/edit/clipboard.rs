@@ -170,51 +170,67 @@ impl State {
     pub(super) fn paste_selection(&mut self, tx: &mut Tx) {
         let destination = Destination::capture(self);
         tx.read_clipboard(move |s: &mut State, content, tx| {
-            if !destination.unchanged(s, tx) {
-                return;
+            if destination.unchanged(s, tx) {
+                s.paste_outline_content(content, tx);
             }
-            let Some(head) = destination.head else { return };
-            let text = content.text();
-            if text.is_empty() || text.contains('\0') {
-                return;
-            }
-            let items = s
-                .copied
-                .lookup(destination.tree, text)
-                .or_else(|| crate::compose::markdown::recognize("", text))
-                .unwrap_or_else(|| text.lines().map(|line| Item { text: line.to_owned(), ..Item::default() }).collect());
-            s.insert_paste(&head, &items, None, tx);
         });
+    }
+
+    /// Native paste menus and browser paste events can arrive without a key
+    /// event. Use the same clipboard precedence as the keyboard shortcut.
+    pub(crate) fn paste_outline_content(&mut self, content: &ClipboardContent, tx: &mut Tx) {
+        let Some(head) = self.selection_head.clone() else {
+            self.paste_images(content, tx);
+            return;
+        };
+        let text = content.text();
+        let copied = self.copied.lookup(self.doc.ws.tree.instance_id(), text);
+        if copied.is_none() && self.paste_images(content, tx) {
+            return;
+        }
+        if text.is_empty() || text.contains('\0') {
+            return;
+        }
+        let items = copied
+            .or_else(|| crate::compose::markdown::recognize("", text))
+            .unwrap_or_else(|| text.lines().map(|line| Item { text: line.to_owned(), ..Item::default() }).collect());
+        self.insert_paste(&head, &items, None, tx);
     }
 
     /// Let Rune handle ordinary text, code, notes, prose and composition. An
     /// empty editor already has a path for externally pasted Markdown outlines.
     pub(crate) fn paste_field(&mut self, content: &ClipboardContent, tx: &mut Tx) -> bool {
         let Some(id) = self.editing.clone() else { return false };
-        if self.blocked
-            || self.trash
-            || self.note_mode
-            || self.root.as_ref() == Some(&id)
-            || self.overlay.visible()
-            || self.find.is_some()
-            || self.field_code()
-        {
+        if self.blocked || self.trash || self.overlay.visible() || self.find.is_some() {
             return false;
         }
         let Some(edit) = self.field_key.as_ref().and_then(|key| self.fields.get(key)) else { return false };
         let (a, b) = edit.range();
-        if edit.is_composing() || edit.has_extra_carets() || inside_math_span(&edit.text, &(a..b), false) {
+        if edit.is_composing() || edit.has_extra_carets() {
             return false;
         }
+        if self.note_mode || self.root.as_ref() == Some(&id) || self.field_code() {
+            // Preserve the field's normal text paste, including clipboard
+            // items with an alternate image. Pure screenshots get a sibling.
+            return content.text().is_empty() && self.paste_images(content, tx);
+        }
+        if inside_math_span(&edit.text, &(a..b), false) {
+            return false;
+        }
+        let at = edit.focus;
+        let empty = edit.text.is_empty();
         let text = content.text();
-        let items = self.copied.lookup(self.doc.ws.tree.instance_id(), text).or_else(|| {
-            if edit.text.is_empty() || !text.contains(['\n', '\r']) {
+        let copied = self.copied.lookup(self.doc.ws.tree.instance_id(), text);
+        if copied.is_none() && self.paste_images(content, tx) {
+            return true;
+        }
+        let items = copied.or_else(|| {
+            if empty || !text.contains(['\n', '\r']) {
                 return None;
             }
             crate::compose::markdown::recognize("", text)
         });
         let Some(items) = items else { return false };
-        let at = edit.focus;
         self.insert_paste(&id, &items, Some(at), tx)
     }
 

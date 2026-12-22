@@ -41,32 +41,62 @@ impl Outline {
             infos.push(info);
         }
 
-        Ok(self.commit_images(infos, at_node, page_root))
+        self.commit_images(infos, at_node, page_root, true, None)
     }
 
     /// The browser stores and verifies the image files before handing their
     /// metadata to the same undoable operation as the native file picker.
     pub fn insert_stored_images(&mut self, infos: Vec<BlobInfo>, at: Option<&str>, page: Option<&str>) -> Result<EditOutcome, Error> {
         let (at_node, page_root) = self.image_target(at, page)?;
+        self.commit_images(infos, at_node, page_root, true, None)
+    }
+
+    /// Editor paste / picker placement differs from the explicit caption API:
+    /// insert after the anchor (last selected row or current editor), reusing
+    /// only the active, empty plain bullet. Keep the original undo caret.
+    pub fn insert_editor_images(
+        &mut self,
+        infos: Vec<BlobInfo>,
+        anchor: Option<&str>,
+        page: Option<&str>,
+        before: Option<Caret>,
+    ) -> Result<EditOutcome, Error> {
+        let (at, page_root) = self.image_target(anchor, page)?;
+        let reuse = at.is_some_and(|id| {
+            let n = self.ws.tree.node(self.ws.tree.resolve(id));
+            !id.is_virtual()
+                && before.is_some_and(|c| c.node == id && !c.in_note)
+                && n.kind == BlockKind::Bullet
+                && n.text.is_empty()
+                && !n.completed
+                && !self.is_template(&id.to_string())
+        });
+        self.commit_images(infos, at, page_root, reuse, before)
+    }
+
+    fn commit_images(
+        &mut self,
+        infos: Vec<BlobInfo>,
+        at_node: Option<NodeId>,
+        page_root: NodeId,
+        reuse_anchor: bool,
+        before: Option<Caret>,
+    ) -> Result<EditOutcome, Error> {
         if infos
             .iter()
             .any(|b| !images::is_name(&b.name) || b.size == 0 || b.size > images::MAX_BYTES as u64 || b.width == 0 || b.height == 0)
         {
             return Err(Error::Storage { message: "invalid stored image metadata".into() });
         }
-        Ok(self.commit_images(infos, at_node, page_root))
-    }
-
-    fn commit_images(&mut self, infos: Vec<BlobInfo>, at_node: Option<NodeId>, page_root: NodeId) -> EditOutcome {
         if infos.is_empty() {
-            return EditOutcome::default();
+            return Ok(EditOutcome::default());
         }
-        self.tracked(false, |ws| {
+        Ok(self.tracked(false, |ws| {
             let (parent, mut index, mut reuse) = match at_node {
                 Some(id) => {
                     let real = ws.tree.resolve(id);
                     let n = ws.tree.node(real);
-                    let reuse = (n.kind != BlockKind::Image && n.mirror == ROOT).then_some(real);
+                    let reuse = (reuse_anchor && n.kind != BlockKind::Image && n.mirror == ROOT).then_some(real);
                     (ws.tree.parent(real), ws.tree.index_in_parent(real) + 1, reuse)
                 }
                 None => {
@@ -92,9 +122,9 @@ impl Outline {
             let last_id = last?;
             ws.tree.set_collapsed(parent, false);
             let after = Some(Caret::text(last_id, ws.tree.node(last_id).text.len()));
-            ws.commit_with_imports(None, after, None);
+            ws.commit_with_imports(before, after, None);
             after
-        })
+        }))
     }
 
     /// Export page `root` (`None`: Home) as Markdown, plain text, or OPML.

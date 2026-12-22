@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use flowie_core::{Caret, images::BlobInfo};
 use flowie_doc::api::{ExportFormat, ImportOutcome};
 use rune::{El, FileDialogOptions, FileHandle, Tx};
 
@@ -22,12 +23,24 @@ fn accepted(path: &Path) -> bool {
     extension_in(path, TEXT) || extension_in(path, IMAGES) || extension_in(path, &["flowie"])
 }
 
+fn image_file(file: &FileHandle) -> bool {
+    extension_in(Path::new(file.name()), IMAGES) || matches!(file.mime(), Some("image/png" | "image/jpeg"))
+}
+
 pub(crate) fn drop_target(el: El) -> El {
-    el.accepts_files(accepted).on_drop_file_handles(|s: &mut State, files, tx| {
-        if available(s) {
-            s.receive_files(files.to_vec(), tx);
-        }
-    })
+    el.accepts_files(accepted)
+        .on_drop_file_handles(|s: &mut State, files, tx| {
+            if available(s) {
+                s.receive_files(files.to_vec(), tx);
+            }
+        })
+        .on_paste_content(|s: &mut State, content, tx| {
+            // Focused inputs own their paste. A paste from the system menu
+            // can also reach the outline without an active text field.
+            if s.editing.is_none() && !tx.text_focused() && available(s) {
+                s.paste_outline_content(content, tx);
+            }
+        })
 }
 
 fn filename(title: &str, extension: &str) -> String {
@@ -60,12 +73,47 @@ fn available(s: &State) -> bool {
         && !s.fields.values().any(rune::TextEdit::is_composing)
 }
 
+#[derive(PartialEq)]
+struct Destination {
+    anchor: Option<String>,
+    before: Option<Caret>,
+    range: Option<(usize, usize)>,
+    selected: std::collections::HashSet<String>,
+    filter: String,
+    revision: u64,
+}
+
+impl Destination {
+    fn capture(s: &State) -> Self {
+        let edit = s.field_key.as_ref().and_then(|key| s.fields.get(key));
+        let before = s.editing.as_ref().and_then(|id| Some(Caret { node: id.parse().ok()?, offset: edit?.focus, in_note: s.note_mode }));
+        // A reversed selection still inserts after its bottommost visible
+        // row. The zoomed page title is never a sibling insertion point.
+        let anchor = s
+            .selected
+            .iter()
+            .filter_map(|id| Some((s.row_by_id.get(id)?, id)))
+            .max_by_key(|(index, _)| *index)
+            .map(|(_, id)| id)
+            .or_else(|| s.editing.as_ref().filter(|id| s.root.as_ref() != Some(id) && s.row_by_id.contains_key(id)));
+        Self {
+            anchor: anchor.cloned(),
+            before,
+            range: edit.map(rune::TextEdit::range),
+            selected: s.selected.clone(),
+            filter: s.filter.clone(),
+            revision: s.doc.ws.tree.revision(),
+        }
+    }
+}
+
 struct Target {
     root: Option<String>,
     revision: u64,
     field: Option<String>,
     ticket: std::sync::Weak<()>,
     export: bool,
+    destination: Option<Destination>,
 }
 
 impl Target {
@@ -73,7 +121,8 @@ impl Target {
         let latest = if export { &mut s.transfers.export } else { &mut s.transfers.import };
         *latest = Arc::new(());
         let ticket = Arc::downgrade(latest);
-        Self { root: s.root.clone(), revision: s.revision, field: s.field_key.clone(), ticket, export }
+        let destination = (!export).then(|| Destination::capture(s));
+        Self { root: s.root.clone(), revision: s.revision, field: s.field_key.clone(), ticket, export, destination }
     }
 
     fn begin(s: &mut State, export: bool) -> Option<Self> {
@@ -98,7 +147,12 @@ impl Target {
         if !self.ticket.ptr_eq(&Arc::downgrade(latest)) {
             return false;
         }
-        if !available(s) || s.root != self.root || s.revision != self.revision || s.field_key != self.field {
+        if !available(s)
+            || s.root != self.root
+            || s.revision != self.revision
+            || s.field_key != self.field
+            || self.destination.as_ref().is_some_and(|d| *d != Destination::capture(s))
+        {
             s.hint(s.tr("The page changed. Please try again.", "页面已更改，请重试。"));
             false
         } else {
@@ -134,10 +188,65 @@ impl State {
         let mut options = FileDialogOptions::new().add_to_recent(false).filter("PNG / JPEG", IMAGES);
         options.title = self.tr("Insert images", "插入图片").into();
         tx.pick_files(options, move |s: &mut State, chosen, tx| match chosen {
-            Ok(Some(files)) if target.still_current(s) => s.receive_files(files, tx),
+            Ok(Some(files)) if target.still_current(s) => {
+                // A provider may ignore the extension filter. Never let a
+                // non-image result become an unintended outline import.
+                if files.iter().all(image_file) {
+                    s.receive_files(files, tx);
+                } else {
+                    s.error = Some(s.tr("Choose a PNG or JPEG image.", "请使用 PNG 或 JPEG 图片。").into());
+                }
+            }
             Err(e) if target.still_current(s) => s.error = Some(e.to_string()),
             _ => {}
         });
+    }
+
+    /// Only use image data and file capabilities supplied by Rune in this
+    /// paste event. Text resembling a path or a URL is never opened.
+    pub(crate) fn paste_images(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
+        if !self.images_available() || !available(self) {
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !content.files().is_empty() && content.files().iter().all(|p| p.is_absolute() && extension_in(p, IMAGES)) {
+            let files = content.files().iter().map(FileHandle::from_path).collect();
+            self.receive_files(files, tx);
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !content.web_files().is_empty()
+            && content
+                .web_files()
+                .iter()
+                .all(|f| matches!(f.mime(), "image/png" | "image/jpeg") || extension_in(Path::new(f.name()), IMAGES))
+        {
+            // The browser may additionally provide the first file's PNG.
+            // Taking the original handles preserves ordering and avoids duplicates.
+            let target = Target::new(self, false);
+            web::paste_files(self, content.web_files().to_vec(), target);
+            return true;
+        }
+        let Some(image) = content.image() else { return false };
+        let target = Target::new(self, false);
+        #[cfg(not(target_arch = "wasm32"))]
+        native::store(self, target, native::Images::Clipboard(image.clone()), tx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = tx;
+            web::paste_image(self, image, target);
+        }
+        true
+    }
+
+    fn insert_images(&mut self, target: &Target, blobs: Vec<BlobInfo>, tx: &mut Tx) {
+        let Some(destination) = &target.destination else { return };
+        let count = blobs.len() as u32;
+        let result = self
+            .doc
+            .insert_editor_images(blobs, destination.anchor.as_deref(), target.root.as_deref(), destination.before)
+            .map(|outcome| ImportOutcome { count, outcome });
+        self.import_result(result, tx);
     }
 
     pub(crate) fn paste_outline(&mut self, tx: &mut Tx) {
@@ -183,7 +292,7 @@ impl State {
         if files.is_empty() || !available(self) {
             return;
         }
-        let images = self.images_available() && files.iter().all(|f| extension_in(Path::new(f.name()), IMAGES));
+        let images = self.images_available() && files.iter().all(image_file);
         if !images && (files.len() != 1 || !accepted(Path::new(files[0].name())) || extension_in(Path::new(files[0].name()), IMAGES)) {
             self.error = Some(
                 if self.images_available() {
@@ -268,6 +377,9 @@ mod web;
 #[cfg(any(target_arch = "wasm32", test))]
 mod bundle;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod image_tests;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::fs::File;
@@ -281,6 +393,42 @@ mod native {
         Text(String),
         Package(TempPath),
         Images(Vec<TempPath>),
+    }
+
+    pub(super) enum Images {
+        Files(Vec<TempPath>),
+        Clipboard(rune::ClipboardImage),
+    }
+
+    /// Keep hashing, fsync and clipboard PNG storage off the input thread.
+    /// Every file has already been bounded and checked before the first put.
+    pub(super) fn store(s: &mut State, target: Target, images: Images, tx: &mut Tx) {
+        let Some(dir) = s.doc.ws.image_dir.clone() else { return };
+        let ticket = target.ticket.clone();
+        io_task(
+            s,
+            tx,
+            move || {
+                let put = |bytes: &[u8]| {
+                    if ticket.strong_count() == 0 {
+                        return Err(io::Error::other("File request cancelled"));
+                    }
+                    dir.put(bytes).map_err(io::Error::other)
+                };
+                match images {
+                    Images::Clipboard(image) => Ok(vec![put(image.png())?]),
+                    Images::Files(paths) => paths.into_iter().map(|path| put(&std::fs::read(path)?)).collect(),
+                }
+            },
+            move |s, result, tx| {
+                if target.still_current(s) {
+                    match result {
+                        Ok(blobs) => s.insert_images(&target, blobs, tx),
+                        Err(e) => s.error = Some(e.to_string()),
+                    }
+                }
+            },
+        );
     }
 
     pub(super) enum Export {
@@ -372,13 +520,7 @@ mod native {
                         let result = s.doc.import_package_at_path(&path.to_string_lossy(), target.root.as_deref(), true);
                         s.import_result(result, tx);
                     }
-                    Ok(Import::Images(paths)) => {
-                        let names = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
-                        let count = names.len() as u32;
-                        let result =
-                            s.doc.insert_images(&names, None, target.root.as_deref()).map(|outcome| ImportOutcome { count, outcome });
-                        s.import_result(result, tx);
-                    }
+                    Ok(Import::Images(paths)) => store(s, target, Images::Files(paths), tx),
                 }
             },
         );

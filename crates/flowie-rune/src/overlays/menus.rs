@@ -1,4 +1,4 @@
-use super::actions::{Action, Item};
+use super::actions::{Action, Item, row_targets};
 use super::{
     Palette, Panel, State, Tx, clickable, close_button, escape, heading, icon, icon_button, label, row, rule, scrollable, surface,
 };
@@ -16,7 +16,8 @@ const PAGE: &[&[Action]] = &[
 
 const ROW: &[&[Action]] = &[
     &[Action::OpenRow, Action::Star, Action::Complete, Action::Note, Action::Format],
-    &[Action::CopyLink, Action::Duplicate, Action::MoveTo, Action::MirrorTo],
+    &[Action::Copy, Action::CopyPlain, Action::CopyLink, Action::Cut],
+    &[Action::Duplicate, Action::MoveTo, Action::MirrorTo],
     &[Action::InsertMirror, Action::InsertTemplate, Action::ToggleTemplate],
     &[Action::Indent, Action::Outdent, Action::MoveUp, Action::MoveDown],
     &[Action::Delete],
@@ -88,10 +89,7 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
     } else {
         ("page-menu", s.tr("Page actions", "页面操作"), "more", PAGE)
     };
-    let active = match panel {
-        Panel::Row(id) => s.rows.iter().find(|row| row.id == *id),
-        _ => None,
-    };
+    let active_kind = row_targets(s).and_then(|targets| targets.kind.as_deref());
     let mut card = surface(key, title, p, !narrow).padding(7.);
     if narrow || formatting {
         let mut header = row().center_y().w_full().pl(if formatting { 0. } else { 11. }).gap(4.).pb(4.);
@@ -116,14 +114,14 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
     for group in groups {
         let mut start_group = count > 0;
         for &action in *group {
-            if !action.available(s) || action == Action::Format && active.is_some_and(|row| row.kind == "image") {
+            if !action.available(s) {
                 continue;
             }
             if start_group {
                 items = items.child(rule(p).my(5.));
                 start_group = false;
             }
-            let checked = matches!(action, Action::Kind(kind) if active.is_some_and(|row| row.kind == kind));
+            let checked = matches!(action, Action::Kind(kind) if active_kind == Some(kind));
             let mut line = entry(s, action.item(s), p, checked, narrow, prefix);
             if count == 0 {
                 line = line.autofocus();

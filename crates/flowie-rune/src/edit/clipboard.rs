@@ -34,6 +34,9 @@ struct Destination {
     tree: u64,
     revision: u64,
     page: Option<String>,
+    filter: String,
+    caret: Option<api::FocusView>,
+    note: bool,
     head: Option<String>,
     selected: HashSet<String>,
 }
@@ -44,6 +47,9 @@ impl Destination {
             tree: s.doc.ws.tree.instance_id(),
             revision: s.doc.ws.tree.revision(),
             page: s.root.clone(),
+            filter: s.filter.clone(),
+            caret: s.current_focus(),
+            note: s.note_mode,
             head: s.selection_head.clone(),
             selected: s.selected.clone(),
         }
@@ -59,11 +65,16 @@ impl Destination {
             && !s.overlay.visible()
             && s.find.is_none()
             && s.sidebar.calendar.is_none()
-            && s.editing.is_none()
-            && !tx.text_focused()
+            && s.math.is_none()
+            && self.caret == s.current_focus()
+            && self.note == s.note_mode
+            && s.editing.as_deref() == self.caret.as_ref().map(|c| c.id.as_str())
+            && (!tx.text_focused() || tx.focused() == s.field_key.as_deref())
+            && !s.field_key.as_ref().and_then(|k| s.fields.get(k)).is_some_and(|edit| edit.is_composing())
             && s.doc.ws.tree.instance_id() == self.tree
             && s.doc.ws.tree.revision() == self.revision
             && s.root == self.page
+            && s.filter == self.filter
             && s.selection_head == self.head
             && s.selected == self.selected
     }
@@ -104,7 +115,9 @@ impl State {
         }
         let serial = self.copied.serial;
         let tree = self.doc.ws.tree.instance_id();
-        let destination = cut.then(|| Destination::capture(self));
+        // A context click outside a selection can cut an entirely different
+        // branch. Check the old selection, then delete only what was copied.
+        let destination = cut.then(|| (Destination::capture(self), ids.to_vec()));
         let markdown = io::to_markdown(&items);
         tx.copy_then(markdown.clone(), move |s: &mut State, result, tx| {
             if s.copied.serial != serial || s.doc.ws.tree.instance_id() != tree {
@@ -115,9 +128,9 @@ impl State {
                 return;
             }
             s.copied.saved = Some((tree, markdown, items));
-            if let Some(destination) = destination {
-                if destination.unchanged(s, tx) {
-                    s.selected_action("delete", tx);
+            if let Some((destination, ids)) = destination {
+                if destination.unchanged(s, tx) && ids.iter().all(|id| s.row_by_id.contains_key(id)) {
+                    s.apply_row_action(ids, "delete", tx);
                 } else {
                     s.hint(s.tr("Selection changed. Copied without removing items.", "已复制。选区已变化，原条目保留。"));
                 }

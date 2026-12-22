@@ -53,6 +53,7 @@ pub(crate) struct Overlay {
     // Page editing is inactive while the palette has focus. Reuse the matching
     // documents across cursor movement, hovering and resizing.
     results: OnceCell<Vec<palette::ResultItem>>,
+    row_targets: OnceCell<actions::RowTargets>,
     formatting: bool,
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     mcp_feedback: appearance::agent::Feedback,

@@ -69,7 +69,7 @@ fn selection(s: &State) -> Option<&TextEdit> {
     if selected.trim().is_empty() || selected.contains(['\r', '\n']) {
         return None;
     }
-    if s.root.as_deref() != Some(id) && !s.rows.iter().any(|r| r.id == id && r.kind != "code") {
+    if s.root.as_deref() != Some(id) && s.row_by_id.get(id).is_none_or(|&i| s.rows[i].kind == "code") {
         return None;
     }
     Some(edit)

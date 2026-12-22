@@ -5,8 +5,8 @@ use rune::Tx;
 use std::{collections::HashSet, sync::Arc};
 
 use super::{
-    Panel, State,
-    actions::{Action, row_target},
+    State,
+    actions::{Action, row_target, row_targets},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,9 @@ impl Placement {
         if s.blocked || s.trash {
             return None;
         }
-        let roots = if matches!(s.overlay.panel, Some(Panel::Row(_))) || s.selected.is_empty() {
+        let roots = if let Some(targets) = row_targets(s) {
+            targets.roots.clone()
+        } else if s.selected.is_empty() {
             vec![row_target(s)?.to_owned()]
         } else {
             let ids: Vec<_> = s.rows.iter().filter(|r| s.selected.contains(&r.id)).map(|r| r.id.clone()).collect();

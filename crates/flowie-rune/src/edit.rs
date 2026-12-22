@@ -383,12 +383,16 @@ impl State {
     pub(crate) fn duplicate(&mut self, id: &str, tx: &mut Tx) {
         let offset = self.current_focus().filter(|f| f.id == id).map(|f| if self.note_mode { 0 } else { f.start });
         let mut result = self.doc.duplicate(id);
-        if let Some(at) = offset
-            && let Ok(out) = &mut result
-            && let Some(focus) = &mut out.focus
-        {
-            focus.start = at.min(focus.end);
-            focus.end = focus.start;
+        if let Ok(out) = &mut result {
+            if let Some(at) = offset
+                && let Some(focus) = &mut out.focus
+            {
+                focus.start = at.min(focus.end);
+                focus.end = focus.start;
+            } else if self.editing.is_some() {
+                // A context click on another bullet leaves the editor in place.
+                out.focus = None;
+            }
         }
         self.finish_edit(result, tx);
     }
@@ -481,7 +485,11 @@ impl State {
         self.restore_focus(tx);
     }
     pub(crate) fn selected_action(&mut self, action: &str, tx: &mut Tx) {
-        let mut ids: Vec<_> = self.rows.iter().filter(|r| self.selected.contains(&r.id)).map(|r| r.id.clone()).collect();
+        let ids = self.rows.iter().filter(|r| self.selected.contains(&r.id)).map(|r| r.id.clone()).collect();
+        self.apply_row_action(ids, action, tx);
+    }
+
+    pub(crate) fn apply_row_action(&mut self, mut ids: Vec<String>, action: &str, tx: &mut Tx) {
         if ids.is_empty() {
             return;
         }

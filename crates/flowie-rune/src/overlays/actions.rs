@@ -2,6 +2,52 @@
 use super::{Insertion, Panel, Placement, State, Tx, switch_panel};
 use flowie_doc::api::{ExportFormat, TextFormat};
 
+#[cfg(test)]
+mod tests;
+
+/// Resolve a context click once, including when entering the type submenu.
+/// The clicked row stays the popover anchor even for a selected descendant.
+pub(super) struct RowTargets {
+    tree: u64,
+    revision: u64,
+    pub(super) roots: Vec<String>,
+    selected: bool,
+    pub(super) kind: Option<String>,
+    has_image: bool,
+    all_done: bool,
+}
+
+impl RowTargets {
+    fn new(s: &State, clicked: &str) -> Self {
+        let selected = s.selected.contains(clicked);
+        let roots = if !s.row_by_id.contains_key(clicked) {
+            Vec::new()
+        } else if selected && s.selected.len() > 1 {
+            let ids = s.rows.iter().filter(|r| s.selected.contains(&r.id)).map(|r| r.id.clone()).collect::<Vec<_>>();
+            s.doc.block_roots(&ids, s.root.as_deref()).unwrap_or_default()
+        } else {
+            vec![clicked.to_owned()]
+        };
+        let rows = || roots.iter().filter_map(|id| s.row_by_id.get(id).map(|&i| &s.rows[i]));
+        let kind = rows().next().filter(|first| rows().all(|r| r.kind == first.kind)).map(|first| first.kind.clone());
+        let has_image = rows().any(|r| r.kind == "image");
+        let all_done = !roots.is_empty() && rows().all(|r| r.completed);
+        Self { tree: s.doc.ws.tree.instance_id(), revision: s.doc.ws.tree.revision(), roots, selected, kind, has_image, all_done }
+    }
+
+    fn stale(&self, s: &State) -> bool {
+        self.tree != s.doc.ws.tree.instance_id()
+            || self.revision != s.doc.ws.tree.revision()
+            || self.roots.is_empty()
+            || self.roots.iter().any(|id| !s.row_by_id.contains_key(id))
+    }
+}
+
+pub(super) fn row_targets(s: &State) -> Option<&RowTargets> {
+    let Some(Panel::Row(clicked)) = &s.overlay.panel else { return None };
+    Some(s.overlay.row_targets.get_or_init(|| RowTargets::new(s, clicked)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Back,
@@ -180,8 +226,10 @@ impl Action {
             TextSize(1) => ("font-larger", "plus", "Increase text size", "增大字号"),
             TextSize(_) => ("font-smaller", "minus", "Decrease text size", "减小字号"),
             Flush => ("save", "save", "Save changes", "保存更改"),
+            Copy if row_targets(s).is_some() => ("copy", "copy", "Copy", "复制"),
             Copy => ("copy", "copy", "Copy selected items", "复制选中条目"),
             CopyPlain => ("copy-plain", "clipboard-type", "Copy as plain text", "复制为纯文本"),
+            Cut if row_targets(s).is_some() => ("cut", "scissors", "Cut", "剪切"),
             Cut => ("cut", "scissors", "Cut selected items", "剪切选中条目"),
             PasteRows => ("paste-rows", "clipboard-paste", "Paste after selection", "在选区后粘贴"),
             Collapse => ("collapse", "chevron-right", "Collapse branch", "折叠分支"),
@@ -238,7 +286,10 @@ impl Action {
             SelectAll => ("select-all", "list", "Select all bullets", "全选条目"),
             OpenRow => ("open", "arrow-right", "Open as page", "打开为页面"),
             CopyLink => ("copy-link", "link", "Copy link", "复制链接"),
-            Complete if target(s).and_then(|id| s.doc.bullet(id).ok()).is_some_and(|b| b.completed) => {
+            Complete
+                if row_targets(s)
+                    .map_or_else(|| target(s).and_then(|id| s.doc.bullet(id).ok()).is_some_and(|b| b.completed), |t| t.all_done) =>
+            {
                 ("complete", "circle", "Mark incomplete", "标为未完成")
             }
             Complete => ("complete", "check", "Mark complete", "标为已完成"),
@@ -296,17 +347,25 @@ impl Action {
                             .and_then(|id| id.parse().ok())
                             .is_some_and(|node| s.doc.ws.tree.contains(node) && s.doc.ws.tree.kind(node) == flowie_core::BlockKind::Code))
             }
-            Copy | Cut | PasteRows => !s.trash && !s.selected.is_empty(),
-            CopyPlain => !s.trash && (!s.selected.is_empty() || s.field_key.is_some()),
+            Copy | Cut => !s.trash && (row_targets(s).is_some() || !s.selected.is_empty()),
+            PasteRows => !s.trash && !s.selected.is_empty(),
+            CopyPlain => !s.trash && (row_targets(s).is_some() || !s.selected.is_empty() || s.field_key.is_some()),
             Collapse | Expand | Complete | Duplicate | MoveUp | MoveDown | Indent | Outdent | Delete => {
                 !s.trash && (!s.selected.is_empty() || row_target(s).is_some())
             }
             Note | OpenRow => !s.trash && row_target(s).is_some(),
-            Kind(_) | Format => row_target(s).and_then(|id| s.row_by_id.get(id)).is_some_and(|&i| s.rows[i].kind != "image"),
+            Kind(_) | Format => {
+                !s.trash
+                    && row_targets(s).map_or_else(
+                        || row_target(s).and_then(|id| s.row_by_id.get(id)).is_some_and(|&i| s.rows[i].kind != "image"),
+                        |t| !t.has_image,
+                    )
+            }
             Undo => s.doc.can_undo(),
             Redo => s.doc.can_redo(),
             Trash => !s.trash,
-            Star | CopyLink => !s.trash && target(s).is_some_and(|id| s.doc.bullet(id).is_ok()),
+            Star => !s.trash && target(s).is_some_and(|id| s.doc.bullet(id).is_ok()),
+            CopyLink => !s.trash && link_target(s).is_some_and(|id| s.doc.bullet(id).is_ok()),
             MoveTo | MirrorTo => !s.blocked && !s.trash && (!s.selected.is_empty() || row_target(s).is_some()),
             InsertMirror | InsertTemplate => Insertion::available(s, self),
             ToggleTemplate => {
@@ -333,6 +392,11 @@ impl Action {
 
     pub fn run(self, s: &mut State, tx: &mut Tx) {
         use Action::*;
+        if row_targets(s).is_some_and(|t| t.stale(s)) {
+            s.close_panel(tx);
+            s.hint(s.tr("The outline has changed. Open the menu again.", "大纲已变化，请重新打开菜单。"));
+            return;
+        }
         if !self.available(s) {
             return;
         }
@@ -367,26 +431,39 @@ impl Action {
             }
             _ => {}
         }
-        let id = target(s).map(str::to_owned);
-        let selected = !s.selected.is_empty() && !matches!(s.overlay.panel, Some(Panel::Row(_)));
+        let id = if self == CopyLink { link_target(s) } else { target(s) }.map(str::to_owned);
+        let context = s.overlay.row_targets.take();
+        let selected = context.as_ref().map_or(!s.selected.is_empty(), |t| t.selected);
         if s.overlay.visible() {
             s.close_panel(tx);
         }
-        if selected {
-            match self {
-                Copy => return s.selected_action("copy", tx),
-                CopyPlain => return s.selected_action("copy-plain", tx),
-                Cut => return s.selected_action("cut", tx),
-                PasteRows => return s.selected_action("paste", tx),
-                MoveUp => return s.selected_action("up", tx),
-                MoveDown => return s.selected_action("down", tx),
-                Duplicate => return s.selected_action("duplicate", tx),
-                Complete => return s.selected_action("complete", tx),
-                Delete => return s.selected_action("delete", tx),
-                Indent => return s.selected_action("indent", tx),
-                Outdent => return s.selected_action("outdent", tx),
+        if let (Kind(kind), Some(t)) = (self, &context) {
+            let next = if t.kind.as_deref() == Some(kind) { "bullet" } else { kind };
+            let result = s.doc.set_kind_many(&t.roots, next);
+            return s.finish_edit(result, tx);
+        }
+        if selected || context.is_some() && matches!(self, Copy | CopyPlain | Cut) {
+            let action = match self {
+                Copy => Some("copy"),
+                CopyPlain => Some("copy-plain"),
+                Cut => Some("cut"),
+                PasteRows => Some("paste"),
+                MoveUp => Some("up"),
+                MoveDown => Some("down"),
+                Duplicate => Some("duplicate"),
+                Complete => Some("complete"),
+                Delete => Some("delete"),
+                Indent => Some("indent"),
+                Outdent => Some("outdent"),
                 Collapse | Expand => return s.fold_selected(self == Collapse, tx),
-                _ => {}
+                _ => None,
+            };
+            if let Some(action) = action {
+                return if let Some(targets) = context {
+                    s.apply_row_action(targets.roots, action, tx)
+                } else {
+                    s.selected_action(action, tx)
+                };
             }
         }
         match self {
@@ -455,14 +532,21 @@ impl Action {
 }
 
 pub(super) fn row_target(s: &State) -> Option<&str> {
-    let id = match &s.overlay.panel {
-        Some(Panel::Row(id)) => id.as_str(),
-        _ if s.selected.len() == 1 => s.selected.iter().next()?.as_str(),
-        _ => s.editing.as_deref()?,
+    let id = if let Some(targets) = row_targets(s) {
+        let [id] = targets.roots.as_slice() else { return None };
+        id.as_str()
+    } else if s.selected.len() == 1 {
+        s.selected.iter().next()?.as_str()
+    } else {
+        s.editing.as_deref()?
     };
     s.row_by_id.contains_key(id).then_some(id)
 }
 
 fn target(s: &State) -> Option<&str> {
     if matches!(s.overlay.panel, Some(Panel::Row(_))) { row_target(s) } else { row_target(s).or(s.root.as_deref()) }
+}
+
+fn link_target(s: &State) -> Option<&str> {
+    if let Some(t) = row_targets(s) { t.roots.first().map(String::as_str) } else { target(s) }
 }

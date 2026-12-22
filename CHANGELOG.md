@@ -26,6 +26,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Browser sync** — Use Server sync to share your notebook and its images between the web and other devices. Your device token stays in memory. Refreshing or closing the tab stops sync.
   - **Item links** — Links to an item can open it with its saved folds, fully expanded, or fully collapsed. The choice applies only to that visit.
   - **Sidebar navigation** — Opening a page near the end of a long notebook now reveals its parent pages faster.
+  - **Sync retries** — If the server accepts only part of a batch, Flowie retries the remaining items at increasing intervals. Incomplete replies can no longer leave items waiting indefinitely.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

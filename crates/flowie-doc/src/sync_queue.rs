@@ -19,8 +19,8 @@ pub enum Call {
     Fetch { cursor: Option<String>, wait: Duration },
 }
 
-/// One completed call. Supply attempted IDs on failure so the engine can
-/// release in-flight records. Only report durable image blobs.
+/// One completed call. Supply attempted IDs even on success so the engine
+/// can release missing acknowledgements. Only report durable image blobs.
 pub enum Answer {
     Saved(Result<Vec<SaveResult>, String>, Vec<String>),
     Fetched(Result<(ChangeBatch, Vec<BlobInfo>), String>),
@@ -52,6 +52,31 @@ fn backoff(failures: u32) -> Duration {
     }
 }
 
+/// A successful HTTP status need not mean every row was accepted. Never
+/// leave an ID in flight if a reply omitted it, repeated it, or named an
+/// unrelated row. A server may return valid acknowledgements out of order.
+fn checked_results(ids: &[String], mut results: Vec<SaveResult>) -> Result<Vec<SaveResult>, String> {
+    fn key(result: &SaveResult) -> &str {
+        match result {
+            SaveResult::Saved { id, .. } | SaveResult::Failed { id, .. } => id,
+            SaveResult::Conflict { server } => &server.id,
+        }
+    }
+    if !ids.iter().map(String::as_str).eq(results.iter().map(key)) {
+        let mut pending: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
+        if !results.iter().all(|r| pending.remove(key(r))) || !pending.is_empty() {
+            return Err("Invalid sync response".to_owned());
+        }
+    }
+    // Neither the engine nor the status indicator needs a remote error body.
+    for result in &mut results {
+        if let SaveResult::Failed { error, .. } = result {
+            *error = "Sync request failed".to_owned();
+        }
+    }
+    Ok(results)
+}
+
 impl SyncQueue {
     /// Apply completed calls, then schedule at most one call per direction.
     /// The transport waits for the supplied delay before each request and
@@ -68,17 +93,22 @@ impl SyncQueue {
         let mut images = false;
         for answer in answers {
             match answer {
-                Answer::Saved(Ok(results), _) => {
+                Answer::Saved(reply, ids) => {
                     self.saving = false;
-                    self.save_failures = 0;
+                    let results = match reply.and_then(|results| checked_results(&ids, results)) {
+                        Ok(results) => results,
+                        Err(error) => ids.into_iter().map(|id| SaveResult::Failed { id, error: error.clone() }).collect(),
+                    };
+                    if let Some(error) = results.iter().find_map(|r| match r {
+                        SaveResult::Failed { error, .. } => Some(error),
+                        _ => None,
+                    }) {
+                        self.save_failures = self.save_failures.saturating_add(1);
+                        self.error = Some(error.clone());
+                    } else {
+                        self.save_failures = 0;
+                    }
                     self.engine.on_saved(ws, results);
-                }
-                Answer::Saved(Err(error), ids) => {
-                    self.saving = false;
-                    self.save_failures = self.save_failures.saturating_add(1);
-                    let failed = ids.into_iter().map(|id| SaveResult::Failed { id, error: error.clone() }).collect();
-                    self.engine.on_saved(ws, failed);
-                    self.error = Some(error);
                 }
                 Answer::Fetched(Ok((batch, blobs))) => {
                     self.fetching = false;
@@ -210,10 +240,82 @@ mod tests {
         let mut requests = step(&mut queue, &mut local.ws, vec![]);
         let (_, Call::Save(saves)) = requests.pop().unwrap() else { panic!("save blocked by long poll") };
         assert_eq!(queue.phase(&local.ws), SyncPhase::Syncing);
-        assert!(step(&mut queue, &mut local.ws, vec![Answer::Saved(Ok(server.modify(saves)), vec![])]).is_empty());
+        let ids = saves.iter().map(|save| save.id.clone()).collect();
+        assert!(step(&mut queue, &mut local.ws, vec![Answer::Saved(Ok(server.modify(saves)), ids)]).is_empty());
         assert_eq!(queue.phase(&local.ws), SyncPhase::Synced);
         local.create(None, 0, "later").unwrap();
         assert!(matches!(step(&mut queue, &mut local.ws, vec![]).as_slice(), [(_, Call::Save(_))]));
+    }
+
+    #[test]
+    fn partial_failures_wait_and_retry_only_the_rejected_record() {
+        let mut doc = Outline::in_memory();
+        doc.create(None, 0, "accepted").unwrap();
+        let waiting = doc.create(None, 1, "retry later").unwrap().focus.unwrap().id;
+        let mut queue = SyncQueue::default();
+        let calls = step(&mut queue, &mut doc.ws, vec![]);
+        let [(_, Call::Save(saves)), (_, Call::Fetch { .. })] = calls.as_slice() else { panic!("expected save and fetch") };
+        assert!(saves.len() >= 2);
+        let ids = saves.iter().map(|save| save.id.clone()).collect();
+        let mut server = MemoryServer::new();
+        let accepted = saves.iter().filter(|save| save.id != waiting).cloned().collect();
+        let mut results = server.modify(accepted);
+        let rejected = || SaveResult::Failed { id: waiting.clone(), error: "private server detail".to_owned() };
+        results.push(rejected());
+        results.reverse();
+        let mut retry = step(&mut queue, &mut doc.ws, vec![Answer::Saved(Ok(results), ids)]);
+        for seconds in [1, 2] {
+            assert_eq!(queue.phase(&doc.ws), SyncPhase::Offline("Sync request failed".to_owned()));
+            assert_eq!(retry.len(), 1);
+            let (delay, Call::Save(records)) = retry.pop().unwrap() else { panic!("missing retry") };
+            assert_eq!(delay.as_secs(), seconds);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].id, waiting);
+            let reply = if seconds == 1 { vec![rejected()] } else { server.modify(records) };
+            retry = step(&mut queue, &mut doc.ws, vec![Answer::Saved(Ok(reply), vec![waiting.clone()])]);
+        }
+        assert!(retry.is_empty() && !doc.ws.sync.has_unsent());
+        assert_eq!(queue.save_failures, 0);
+        let batch = server.changes(None, BATCH);
+        step(&mut queue, &mut doc.ws, vec![Answer::Fetched(Ok((batch, vec![])))]);
+        assert_eq!(queue.phase(&doc.ws), SyncPhase::Synced);
+    }
+
+    #[test]
+    fn incomplete_or_duplicated_replies_cannot_leave_saves_stuck() {
+        let mut doc = Outline::in_memory();
+        doc.create(None, 0, "a").unwrap();
+        doc.create(None, 1, "b").unwrap();
+        let mut queue = SyncQueue::default();
+        let calls = step(&mut queue, &mut doc.ws, vec![]);
+        let [(_, Call::Save(saves)), (_, Call::Fetch { .. })] = calls.as_slice() else { panic!("expected save and fetch") };
+        let ids: Vec<_> = saves.iter().map(|save| save.id.clone()).collect();
+        assert!(ids.len() >= 2);
+        let mut server = MemoryServer::new();
+        let mut results = server.modify(saves.clone());
+        let in_order = results.clone();
+        results.reverse();
+        checked_results(&ids, results.clone()).unwrap();
+        results[0] = results[1].clone();
+        assert!(checked_results(&ids, results).is_err());
+        let broken = Answer::Saved(Ok(in_order.into_iter().skip(1).collect()), ids.clone());
+        let retry = step(&mut queue, &mut doc.ws, vec![broken]);
+        let [(delay, Call::Save(records))] = retry.as_slice() else { panic!("missing retry") };
+        assert_eq!(*delay, Duration::from_secs(1));
+        assert_eq!(records.len(), ids.len());
+        // The first write succeeded remotely, so the retry delivers conflicts.
+        let conflicts = server.modify(records.clone());
+        checked_results(&ids, conflicts.clone()).unwrap();
+        // A conflict updates the base and merge result. Only the new
+        // conditional save can clear the local dirty state.
+        let followup = step(&mut queue, &mut doc.ws, vec![Answer::Saved(Ok(conflicts), ids)]);
+        let [(delay, Call::Save(merged))] = followup.as_slice() else { panic!("merged records should be sent again") };
+        assert!(delay.is_zero());
+        assert!(merged.iter().all(|record| record.etag.is_some()));
+        let ids = merged.iter().map(|record| record.id.clone()).collect();
+        let saved = Answer::Saved(Ok(server.modify(merged.clone())), ids);
+        assert!(step(&mut queue, &mut doc.ws, vec![saved]).is_empty());
+        assert!(!doc.ws.sync.has_unsent());
     }
 
     #[test]

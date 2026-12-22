@@ -92,10 +92,7 @@ impl Client {
         let request = ModifyRequest { saves };
         let body = serde_json::to_vec(&request).map_err(|_| FAILED)?;
         let bytes = self.request("POST", &path, Some(&body), JSON_LIMIT).await?.ok_or(FAILED)?;
-        let mut reply: ModifyResponse = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
-        // Every attempted ID needs exactly one acknowledgement. Never leave
-        // records pending in the engine because the server truncated a reply.
-        super::check_results(&request.saves, &mut reply.results)?;
+        let reply: ModifyResponse = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
         Ok(reply.results)
     }
 

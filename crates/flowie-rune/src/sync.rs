@@ -121,28 +121,6 @@ fn changes_path(cursor: Option<&str>, limit: usize, wait: std::time::Duration) -
     format!("/v1/zones/{ZONE}/changes?{}", query.finish())
 }
 
-#[cfg(any(test, target_family = "wasm"))]
-fn check_results(saves: &[flowie_sync::Envelope], results: &mut [flowie_sync::SaveResult]) -> Result<(), String> {
-    use flowie_sync::SaveResult;
-    if saves.len() != results.len() {
-        return Err("Incomplete sync response".into());
-    }
-    for (sent, received) in saves.iter().zip(results) {
-        let id = match received {
-            SaveResult::Saved { id, .. } => id.as_str(),
-            SaveResult::Conflict { server } => server.id.as_str(),
-            SaveResult::Failed { id, error } => {
-                *error = "Sync request failed".into();
-                id.as_str()
-            }
-        };
-        if sent.id != id {
-            return Err("Mismatched sync response".into());
-        }
-    }
-    Ok(())
-}
-
 fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
 }

@@ -24,25 +24,6 @@ fn browser_fetch_keeps_an_opaque_cursor_in_one_query_parameter() {
 }
 
 #[test]
-fn browser_acknowledgements_cover_every_id_and_do_not_expose_server_diagnostics() {
-    let mut doc = Outline::in_memory();
-    doc.create(None, 0, "first").unwrap();
-    doc.create(None, 1, "second").unwrap();
-    let mut engine = Engine::new();
-    let saves = engine.next_saves(&doc.ws, 200);
-    assert!(saves.len() >= 2);
-    let mut results = MemoryServer::new().modify(saves.clone());
-    check_results(&saves, &mut results).unwrap();
-    assert!(check_results(&saves, &mut results[1..]).is_err());
-    results.swap(0, 1);
-    assert!(check_results(&saves, &mut results).is_err());
-    results[0] = SaveResult::Conflict { server: saves[0].clone() };
-    results[1] = SaveResult::Failed { id: saves[1].id.clone(), error: "sensitive response body".to_string() };
-    check_results(&saves, &mut results).unwrap();
-    assert!(matches!(&results[1], SaveResult::Failed { error, .. } if error == "Sync request failed"));
-}
-
-#[test]
 fn validate_endpoints_before_contacting_a_server() {
     assert_eq!(endpoint(" https://EXAMPLE.org:443/flowie/ ").as_deref(), Some("https://example.org/flowie"));
     for value in ["http://localhost:7979", "http://127.0.0.1", "http://[::1]:8000/base"] {

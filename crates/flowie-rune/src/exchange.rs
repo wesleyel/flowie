@@ -11,13 +11,15 @@ use crate::State;
 const TEXT: &[&str] = &["md", "markdown", "txt", "opml"];
 const IMAGES: &[&str] = &["jpg", "jpeg", "png"];
 const TEXT_LIMIT: u64 = 32 << 20;
+// Match the archive reader's unpacked budget for imports and batches.
+const PACKAGE_LIMIT: u64 = 256 << 20;
 
 fn extension_in(path: &Path, extensions: &[&str]) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 fn accepted(path: &Path) -> bool {
-    extension_in(path, TEXT) || (!cfg!(target_arch = "wasm32") && (extension_in(path, IMAGES) || extension_in(path, &["flowie"])))
+    extension_in(path, TEXT) || extension_in(path, IMAGES) || extension_in(path, &["flowie"])
 }
 
 pub(crate) fn drop_target(el: El) -> El {
@@ -63,15 +65,15 @@ struct Target {
     root: Option<String>,
     revision: u64,
     field: Option<String>,
-    ticket: Arc<()>,
+    ticket: std::sync::Weak<()>,
     export: bool,
 }
 
 impl Target {
     fn new(s: &mut State, export: bool) -> Self {
-        let ticket = Arc::new(());
         let latest = if export { &mut s.transfers.export } else { &mut s.transfers.import };
-        *latest = ticket.clone();
+        *latest = Arc::new(());
+        let ticket = Arc::downgrade(latest);
         Self { root: s.root.clone(), revision: s.revision, field: s.field_key.clone(), ticket, export }
     }
 
@@ -83,11 +85,18 @@ impl Target {
         Some(Self::new(s, export))
     }
 
+    // Replacing this picker or dropping the workspace also tells an ongoing
+    // browser batch to stop between reads, without reaching into Rune state.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn check(&self) -> Result<(), String> {
+        if self.ticket.strong_count() == 0 { Err("File request cancelled".into()) } else { Ok(()) }
+    }
+
     // An async picker or read can finish after the user navigates to a new
     // page, starts editing, or opens another dialog. Never redirect the import.
     fn still_current(&self, s: &mut State) -> bool {
         let latest = if self.export { &s.transfers.export } else { &s.transfers.import };
-        if !Arc::ptr_eq(&self.ticket, latest) {
+        if !self.ticket.ptr_eq(&Arc::downgrade(latest)) {
             return false;
         }
         if !available(s) || s.root != self.root || s.revision != self.revision || s.field_key != self.field {
@@ -101,7 +110,7 @@ impl Target {
 
 impl State {
     pub(crate) fn images_available(&self) -> bool {
-        !cfg!(target_arch = "wasm32") && self.doc.ws.image_dir.is_some()
+        if cfg!(target_arch = "wasm32") { self.app_handle.is_some() && !self.blocked } else { self.doc.ws.image_dir.is_some() }
     }
 
     pub(crate) fn pick_outline(&mut self, tx: &mut Tx) {
@@ -109,9 +118,7 @@ impl State {
         let mut options = FileDialogOptions::new().add_to_recent(false);
         options.title = self.tr("Import outline", "导入大纲").into();
         let mut extensions = TEXT.to_vec();
-        if !cfg!(target_arch = "wasm32") {
-            extensions.push("flowie");
-        }
+        extensions.push("flowie");
         options = options.filter(self.tr("Outlines", "大纲文件"), &extensions);
         tx.pick_file(options, move |s: &mut State, chosen, tx| match chosen {
             Ok(Some(file)) if target.still_current(s) => s.receive_files(vec![file], tx),
@@ -195,7 +202,7 @@ impl State {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = tx;
-            web::read(self, files[0].clone(), target);
+            web::read(self, files, target, images);
         }
     }
 
@@ -205,8 +212,7 @@ impl State {
             Some(ExportFormat::Markdown) => ("Markdown", "md"),
             Some(ExportFormat::PlainText) => (self.tr("Plain text", "纯文本"), "txt"),
             Some(ExportFormat::Opml) => ("OPML", "opml"),
-            None if !cfg!(target_arch = "wasm32") => ("Flowie", "flowie"),
-            None => return,
+            None => ("Flowie", "flowie"),
         };
         let Some(target) = Target::begin(self, true) else { return };
         let mut options = FileDialogOptions::new().add_to_recent(false).filter(name, &[ext]);
@@ -237,13 +243,15 @@ impl State {
                         #[cfg(not(target_arch = "wasm32"))]
                         native::save(s, file, native::Export::Text(text), tx);
                         #[cfg(target_arch = "wasm32")]
-                        web::save(s, file, text);
+                        web::save(s, file, text.into_bytes());
                     }
                     Err(e) => s.error = Some(e.to_string()),
                 }
             } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 native::save_package(s, file, tx);
+                #[cfg(target_arch = "wasm32")]
+                web::save_package(s, file, target);
             }
             #[cfg(target_arch = "wasm32")]
             let _ = tx;
@@ -256,53 +264,10 @@ impl State {
 }
 
 #[cfg(target_arch = "wasm32")]
-mod web {
-    use super::*;
-    use wasm_bindgen_futures::spawn_local;
+mod web;
 
-    pub(super) fn read(s: &mut State, file: FileHandle, target: Target) {
-        let Some(handle) = s.app_handle.clone() else {
-            return;
-        };
-        if file.size().is_some_and(|len| len > TEXT_LIMIT) {
-            s.error = Some(s.tr("Choose a file up to 32 MiB.", "请选择不超过 32 MiB 的文件。").into());
-            return;
-        }
-        spawn_local(async move {
-            let result = file.read().await;
-            handle.update(move |s, tx| {
-                if !target.still_current(s) {
-                    return;
-                }
-                match result {
-                    Ok(bytes) => match std::str::from_utf8(&bytes) {
-                        Ok(text) => s.import_outline_text(text, tx),
-                        Err(_) => s.error = Some(s.tr("Choose UTF-8 text.", "请选择 UTF-8 文本。").into()),
-                    },
-                    Err(e) => s.error = Some(e.to_string()),
-                }
-            });
-        });
-    }
-
-    pub(super) fn save(s: &mut State, file: FileHandle, text: String) {
-        let Some(handle) = s.app_handle.clone() else {
-            return;
-        };
-        let ticket = s.transfers.export.clone();
-        spawn_local(async move {
-            let result = file.write(text.as_bytes()).await;
-            handle.update(move |s, _| {
-                if Arc::ptr_eq(&ticket, &s.transfers.export) {
-                    match result {
-                        Ok(()) => s.exported(),
-                        Err(e) => s.error = Some(e.to_string()),
-                    }
-                }
-            });
-        });
-    }
-}
+#[cfg(any(target_arch = "wasm32", test))]
+mod bundle;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -312,9 +277,6 @@ mod native {
     use tempfile::{NamedTempFile, TempPath};
 
     use super::*;
-
-    // Flowie's archive reader enforces a 256 MiB unpacked budget.
-    const PACKAGE_LIMIT: u64 = 256 << 20;
 
     enum Import {
         Text(String),
@@ -629,6 +591,19 @@ mod tests {
         let pending = Target::new(&mut a, false);
         a.activate(&id, true);
         assert!(!pending.still_current(&mut a));
+    }
+
+    #[test]
+    fn replacing_a_picker_or_unloading_the_notebook_releases_pending_reads() {
+        let mut s = crate::tests::empty();
+        let old = Target::new(&mut s, false);
+        let export = Target::new(&mut s, true);
+        let current = Target::new(&mut s, false);
+        assert!(old.check().is_err());
+        assert!(current.check().is_ok() && export.check().is_ok());
+        s.shutdown();
+        assert!(current.check().is_err() && export.check().is_err());
+        assert!(!current.still_current(&mut s) && !export.still_current(&mut s));
     }
 
     #[test]

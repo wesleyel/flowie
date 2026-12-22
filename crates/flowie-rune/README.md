@@ -48,6 +48,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 cargo build --release --locked --lib -p flowie-rune --target wasm32-unknown-unknown
 python3 crates/flowie-rune/web/build.py --wasm target/wasm32-unknown-unknown/release/flowie_rune.wasm --out target/rune-site
 python3 crates/flowie-rune/web/serve.py target/rune-site --open
+node --test crates/flowie-rune/web/storage.test.mjs
 ```
 
 Use the same browser profile and origin, by default `http://127.0.0.1:41736/`. The loader takes a Web Lock, opens the IndexedDB snapshot and then starts Rune. User settings and a recovery copy use browser storage. The desktop notebook is separate. Use the file menu to export before clearing site data, leaving a temporary profile or changing the host or port. Local serving is sufficient and there is no npm step.
@@ -61,7 +62,9 @@ python3 -m unittest discover -s crates/flowie-rune/desktop
 python3 -m unittest discover -s crates/flowie-rune/mobile
 ```
 
-Use Markdown, OPML or text to transfer outlines between clients. Imports append to the current page. Native clients also support JPEG/PNG and Flowie packages. Native self-hosted sync is opt-in per session. It syncs edits, deletions and images in both directions. Use an HTTPS server you trust, or a local loopback endpoint for development. The device token stays in memory. The web preview uses local browser storage and file exchange.
+Use Markdown, OPML or text to transfer outlines between clients. Imports append to the current page. Choose **Insert images** to add PNG or JPEG files. Use a Flowie package to carry the outline and its images together. The browser stores pictures in the same IndexedDB database as the notebook.
+
+On native hosts, use **Server sync** for two-way synchronization. Use a trusted HTTPS server or a loopback endpoint for local development. The device token stays in memory. Browser notebooks support local storage and file exchange.
 
 ## Reproducing the interface
 

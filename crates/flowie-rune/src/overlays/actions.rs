@@ -381,7 +381,7 @@ impl Action {
             Exchange | Import | Paste => !s.trash && !s.blocked,
             Images => !s.trash && !s.blocked && s.images_available(),
             Export | Save(_) => !s.trash && s.page.as_ref().map_or(!s.tree.is_empty(), |p| p.has_children),
-            Package => !cfg!(target_arch = "wasm32") && !s.trash && !s.tree.is_empty(),
+            Package => !s.trash && !s.tree.is_empty(),
             ClearFilter => !s.trash && !s.filter.is_empty(),
             SaveSearch => !s.blocked && !s.trash && !s.filter.trim().is_empty(),
             ClearSearchHistory => !s.blocked && !s.prefs.recent_searches.is_empty(),

@@ -136,7 +136,7 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
 pub(super) fn exchange(s: &State, p: Palette, narrow: bool) -> El {
     use Action::*;
     let title = Exchange.item(s).label(s);
-    let file_types = if cfg!(target_arch = "wasm32") { "Markdown · OPML · TXT" } else { "Markdown · OPML · TXT · .flowie" };
+    let file_types = "Markdown · OPML · TXT · .flowie";
     let incoming = [(Import, file_types), (Paste, ""), (Images, "PNG · JPEG")];
     let outgoing = [
         (Save(ExportFormat::Markdown), ".md"),

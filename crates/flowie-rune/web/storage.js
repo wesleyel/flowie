@@ -16,16 +16,59 @@ function connect() {
 
 // Resolve only after the transaction commits, not when an individual request
 // succeeds. Overlapping readwrite transactions on the same store run in order.
-function transaction(db, save) {
+function transaction(db, save, key = "current") {
   return new Promise((resolve, reject) => {
     const tx = save
       ? db.transaction(STORE, "readwrite", { durability: "strict" })
       : db.transaction(STORE);
     const store = tx.objectStore(STORE);
-    const request = save ? store.put(save, "current") : store.get("current");
+    const request = save ? store.put(save, key) : store.get(key);
     tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
     tx.oncomplete = () => resolve(request.result);
   });
+}
+
+// Keep the v1 database and its "current" record unchanged. Image names are
+// content hashes, never browser paths or URLs.
+function imageKey(name) {
+  if (typeof name !== "string" || !/^[0-9a-f]{64}\.(png|jpg|gif|webp|svg)$/.test(name)) {
+    throw new Error("Invalid Flowie image name");
+  }
+  return "image:" + name;
+}
+
+function imageBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > 50 * 1024 * 1024) {
+    throw new Error("Invalid Flowie image record");
+  }
+  return bytes;
+}
+
+// All puts run synchronously in the same task. The host never needs a
+// second copy of the whole package.
+function imageBatch(db) {
+  const tx = db.transaction(STORE, "readwrite", { durability: "strict" });
+  const store = tx.objectStore(STORE);
+  let failure;
+  const completion = new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(failure || tx.error || new Error("Image transaction aborted"));
+  });
+  return {
+    put(name, bytes) {
+      if (failure) return;
+      try {
+        // Structured clone also copies a view's entire backing buffer. Only
+        // give IndexedDB this attachment, never the surrounding Wasm memory.
+        const view = imageBytes(bytes);
+        store.put(view.byteLength === view.buffer.byteLength ? view : view.slice(), imageKey(name));
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    },
+    done() { return completion; },
+  };
 }
 
 function encode(bytes) {
@@ -134,6 +177,11 @@ export async function openStorage(snapshot, notify) {
   }
 
   return {
+    async readImage(name) {
+      const bytes = await transaction(db, undefined, imageKey(name));
+      return bytes === undefined ? undefined : imageBytes(bytes);
+    },
+    imageBatch() { return imageBatch(db); },
     takeDatabase() {
       if (original === undefined) throw new Error("Flowie is already open");
       const bytes = original?.bytes ?? null;

@@ -7,6 +7,8 @@ use flowie_doc::api::Outline;
 use sqlite_wasm_rs::vfs::{memvfs::MemVfsUtil, transfer::DbTransfer};
 use wasm_bindgen::{JsCast, prelude::*};
 
+pub(crate) mod images;
+
 const DB: &str = "flowie-rune.sqlite";
 const PREFS: &str = "flowie-rune:prefs:v1";
 

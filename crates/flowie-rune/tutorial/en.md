@@ -28,6 +28,9 @@
       - Save a branch as a template from its menu. Type /templates to set an abbreviation, then type / and the abbreviation to insert a copy.
       - Type /mirror and pick an item. Editing the mirror also updates the original.
       - Press Ctrl + K to search. Star your query to reopen it from the sidebar.
+    - Images and backups  [collapsed]
+      - Choose Insert images in the command palette to add PNG or JPEG files.
+      - Export a Flowie file to take the outline and its images to another device. On the web, export a backup before clearing site data.
     - Keyboard shortcuts  [collapsed]
       - Enter adds a bullet. Shift + Enter starts a new line.
       - Tab indents. Shift + Tab brings a bullet back one level.

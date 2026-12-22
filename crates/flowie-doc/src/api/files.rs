@@ -15,23 +15,18 @@ use super::{
 };
 
 impl Outline {
+    fn image_target(&self, at: Option<&str>, page: Option<&str>) -> Result<(Option<NodeId>, NodeId), Error> {
+        let at = at.map(|id| self.existing(id)).transpose()?.filter(|&node| node != ROOT);
+        let page = if at.is_none() { self.page_root(page)? } else { ROOT };
+        Ok((at, page))
+    }
+
     /// Insert image files from `paths`: validates each file, stores it in `image_dir` when backed
     /// by a database, reuses `at` when `at` is a non-image non-mirror bullet (preserving its text
     /// as caption), inserts any remaining images after it (or at the end of `page`), unfolds the
     /// parent, commits as one undo step, and focuses the last inserted image bullet.
     pub fn insert_images(&mut self, paths: &[String], at: Option<&str>, page: Option<&str>) -> Result<EditOutcome, Error> {
-        let at_node = match at {
-            Some(s) => {
-                let node = self.existing(s)?;
-                (node != ROOT).then_some(node)
-            }
-            None => None,
-        };
-        let page_root = if at_node.is_none() { self.page_root(page)? } else { ROOT };
-        if paths.is_empty() {
-            return Ok(EditOutcome::default());
-        }
-
+        let (at_node, page_root) = self.image_target(at, page)?;
         let mut infos = Vec::with_capacity(paths.len());
         for path in paths {
             let meta = std::fs::metadata(path).map_err(|e| Error::Storage { message: format!("{path}: {e}") })?;
@@ -46,7 +41,27 @@ impl Outline {
             infos.push(info);
         }
 
-        Ok(self.tracked(false, |ws| {
+        Ok(self.commit_images(infos, at_node, page_root))
+    }
+
+    /// The browser stores and verifies the image files before handing their
+    /// metadata to the same undoable operation as the native file picker.
+    pub fn insert_stored_images(&mut self, infos: Vec<BlobInfo>, at: Option<&str>, page: Option<&str>) -> Result<EditOutcome, Error> {
+        let (at_node, page_root) = self.image_target(at, page)?;
+        if infos
+            .iter()
+            .any(|b| !images::is_name(&b.name) || b.size == 0 || b.size > images::MAX_BYTES as u64 || b.width == 0 || b.height == 0)
+        {
+            return Err(Error::Storage { message: "invalid stored image metadata".into() });
+        }
+        Ok(self.commit_images(infos, at_node, page_root))
+    }
+
+    fn commit_images(&mut self, infos: Vec<BlobInfo>, at_node: Option<NodeId>, page_root: NodeId) -> EditOutcome {
+        if infos.is_empty() {
+            return EditOutcome::default();
+        }
+        self.tracked(false, |ws| {
             let (parent, mut index, mut reuse) = match at_node {
                 Some(id) => {
                     let real = ws.tree.resolve(id);
@@ -79,7 +94,7 @@ impl Outline {
             let after = Some(Caret::text(last_id, ws.tree.node(last_id).text.len()));
             ws.commit_with_imports(None, after, None);
             after
-        }))
+        })
     }
 
     /// Export page `root` (`None`: Home) as Markdown, plain text, or OPML.
@@ -138,6 +153,29 @@ impl Outline {
         include_images: bool,
         author_name: &str,
     ) -> Result<(), Error> {
+        let package = self.export_package_with(root, include_completion, include_notes, author_name, |name| {
+            if include_images {
+                self.ws.image_dir.as_ref().and_then(|d| d.read(name).ok())
+            } else {
+                None
+            }
+        })?;
+        let bytes = package.to_bytes();
+        if let Some(dir) = Path::new(dest_path).parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| Error::Storage { message: e.to_string() })?;
+        }
+        std::fs::write(dest_path, bytes).map_err(|e| Error::Storage { message: e.to_string() })
+    }
+
+    /// Export using attachments supplied by a host without filesystem paths.
+    pub fn export_package_with(
+        &self,
+        root: Option<&str>,
+        include_completion: bool,
+        include_notes: bool,
+        author_name: &str,
+        read: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<Package, Error> {
         let parent = self.page_root(root)?;
         let tree = &self.ws.tree;
         let (roots, raw_title) = if parent == ROOT {
@@ -156,21 +194,11 @@ impl Outline {
             ..Default::default()
         };
         let opts = ExportOptions { include_completed: include_completion };
-        let mut package = Package::export_with(tree, &roots, opts, meta, |name| {
-            if include_images {
-                self.ws.image_dir.as_ref().and_then(|d| d.read(name).ok())
-            } else {
-                None
-            }
-        });
+        let mut package = Package::export_with(tree, &roots, opts, meta, read);
         if !include_notes {
             package = package.without_notes();
         }
-        let bytes = package.to_bytes();
-        if let Some(dir) = Path::new(dest_path).parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| Error::Storage { message: e.to_string() })?;
-        }
-        std::fs::write(dest_path, bytes).map_err(|e| Error::Storage { message: e.to_string() })
+        Ok(package)
     }
 
     fn read_package(&self, path: &str) -> Result<Package, Error> {
@@ -248,10 +276,36 @@ impl Outline {
     pub fn import_package_at_path(&mut self, path: &str, parent: Option<&str>, keep_completion: bool) -> Result<ImportOutcome, Error> {
         let parent = self.page_root(parent)?;
         let package = self.read_package(path)?;
+        self.import_package_with(&package, parent, keep_completion, |doc| doc.store_package_images(&package))
+    }
+
+    /// Import a validated package after the host has durably stored every
+    /// attachment, in the same name order as the package's images.
+    pub fn import_stored_package(
+        &mut self,
+        package: &Package,
+        parent: Option<&str>,
+        keep_completion: bool,
+        blobs: Vec<BlobInfo>,
+    ) -> Result<ImportOutcome, Error> {
+        let parent = self.page_root(parent)?;
+        if !package.images.keys().eq(blobs.iter().map(|b| &b.name)) {
+            return Err(Error::Storage { message: "stored images do not match the package".into() });
+        }
+        self.import_package_with(package, parent, keep_completion, |_| Ok(blobs))
+    }
+
+    fn import_package_with(
+        &mut self,
+        package: &Package,
+        parent: NodeId,
+        keep_completion: bool,
+        store: impl FnOnce(&Self) -> Result<Vec<BlobInfo>, Error>,
+    ) -> Result<ImportOutcome, Error> {
         self.flush()?;
-        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+        let comparison = compare_package(package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
             .map_err(|e| Error::Storage { message: e.to_string() })?;
-        let blobs = self.store_package_images(&package)?;
+        let blobs = store(self)?;
         let count = package.outline.nodes.len() as u32;
         let already = comparison.already;
         let before_comp = comparison.before;
@@ -266,7 +320,7 @@ impl Outline {
             let (roots, id_map) = package.insert_into_mapped(&mut ws.tree, target, index, opts);
             ws.tree.set_collapsed(parent, false);
             let before = if already { ImportState { roots: roots.clone(), ..Default::default() } } else { before_comp };
-            let after_state = package_import_state(&package, &id_map, flowie_core::tree::now_millis());
+            let after_state = package_import_state(package, &id_map, flowie_core::tree::now_millis());
             let focus = roots.first().map(|&id| Caret::text(id, ws.tree.node(ws.tree.source(id)).text.len()));
             ws.commit_with_imports(None, focus, Some((before, after_state)));
             focus

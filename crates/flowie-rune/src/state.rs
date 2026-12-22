@@ -104,7 +104,6 @@ pub struct State {
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
     pub(crate) recovery: crate::formula::recovery::Recovery,
     pub(crate) queries: crate::query::Queries,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) images: crate::picture::Cache,
     pub(crate) doc: Outline,
     pub(crate) store: Storage,
@@ -225,7 +224,6 @@ impl State {
             #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
             recovery: Default::default(),
             queries: Default::default(),
-            #[cfg(not(target_family = "wasm"))]
             images: Default::default(),
             doc,
             store,
@@ -319,6 +317,7 @@ impl State {
     pub(crate) fn shutdown(&mut self) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         crate::agent::stop(self);
+        self.transfers = Default::default();
         self.flush();
     }
 

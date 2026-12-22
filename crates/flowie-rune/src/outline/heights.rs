@@ -238,15 +238,12 @@ fn estimate(s: &State, r: &RowView, m: Metrics, grid: Grid, i: usize) -> f32 {
         let font = scaled(size, 13., 20., 400.);
         h += 2. + lines(&r.note, layout.room, font, false) * font.line_height;
     }
-    if r.image.is_some() {
-        #[cfg(not(target_family = "wasm"))]
-        let picture = r
-            .image
-            .as_ref()
-            .filter(|info| info.path.is_some() && s.doc.ws.image_dir.is_some())
-            .map_or(44., |info| crate::picture::bounds(info.width, info.height, layout.room).1);
-        #[cfg(target_family = "wasm")]
-        let picture = 44.;
+    if let Some(info) = &r.image {
+        let picture = if cfg!(target_family = "wasm") || info.path.is_some() && s.doc.ws.image_dir.is_some() {
+            crate::picture::bounds(info.width, info.height, layout.room).1
+        } else {
+            44.
+        };
         h += picture + 6.;
     }
     h

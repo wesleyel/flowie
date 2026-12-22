@@ -427,7 +427,7 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
         body = body.pl(12.).child(el().pin(Some(0.), Some(4.), None, Some(4.)).w(2.5).radius(1.).fill(p.selected));
     }
     if let Some(info) = &r.image {
-        body = body.child(crate::picture::picture(s, info, p, room).key("picture").mb(6.));
+        body = body.child(crate::picture::picture(s, &r.id, info, p, room).key("picture").mb(6.));
     }
     let main = query.map(|q| q.key("inline-query")).unwrap_or_else(|| editor(s, p, m, &r.id, &r.text, Field::Text(r), room));
     body = body.child(main);

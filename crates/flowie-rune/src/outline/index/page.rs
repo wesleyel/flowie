@@ -10,6 +10,12 @@ use flowie_doc::{
 };
 use std::ops::Range;
 
+// Numbering depends on preceding siblings. Image metadata can also change
+// outside the edited range. Neither can be refreshed as an isolated row.
+pub(super) fn needs_metadata(kind: BlockKind) -> bool {
+    matches!(kind, BlockKind::Numbered | BlockKind::Image)
+}
+
 impl Navigation<'_> {
     pub(super) fn scope(&self, doc: &Outline, root: Option<&str>) -> Option<Range<usize>> {
         if !self.current || doc.ws.tree.has_mirrors() {
@@ -24,12 +30,15 @@ impl Navigation<'_> {
         Some(slot + 1..self.items[slot].end as usize)
     }
 
-    pub(super) fn visible(&self, doc: &Outline, positions: &mut PagePositions, scope: Range<usize>) -> Vec<RowView> {
+    /// Determine eligibility for local updates during the physical walk,
+    /// before any later edit needs to check the entire page.
+    pub(super) fn visible(&self, doc: &Outline, positions: &mut PagePositions, scope: Range<usize>) -> (Vec<RowView>, bool) {
         let mut views = Vec::new();
+        let mut local = true;
         let mut numbers = Numbering::default();
         let mut slot = scope.start;
         positions.share(self.by_id, scope.clone());
-        let Some(first) = self.items.get(slot) else { return views };
+        let Some(first) = self.items.get(slot) else { return (views, local) };
         while slot < scope.end {
             let item = &self.items[slot];
             let node = doc.ws.tree.node(item.node);
@@ -43,11 +52,12 @@ impl Navigation<'_> {
                 // roots. Never grow past the number of rows still possible.
                 views.reserve_exact(views.capacity().max(64).min(scope.end - slot));
             }
+            local &= !needs_metadata(node.kind);
             views.push(item.describe(doc, node, depth, &mut numbers));
             positions.push(slot);
             slot = if node.collapsed || depth == u16::MAX { item.end as usize } else { slot + 1 };
         }
-        views
+        (views, local)
     }
 }
 
@@ -55,7 +65,7 @@ impl NavItem {
     /// A physical item already knows its child count. Read the current
     /// record once, including fold flags which have an independent lifetime.
     pub(super) fn describe(&self, doc: &Outline, node: &Node, depth: u16, numbers: &mut Numbering) -> RowView {
-        let row = if matches!(node.kind, BlockKind::Numbered | BlockKind::Image) {
+        let row = if needs_metadata(node.kind) {
             let row = Row { id: node.id, depth, role: SearchRole::None };
             doc.describe_row(row, numbers).expect("physical row belongs to this document")
         } else {

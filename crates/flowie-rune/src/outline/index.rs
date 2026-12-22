@@ -147,8 +147,8 @@ impl RowIndex {
         if let Some(range) = scope.clone() {
             match query {
                 None => {
-                    let rows = navigation.visible(doc, &mut self.positions, range);
-                    if root.is_none() && !doc.hide_completed() && rows.len() == navigation.items.len() {
+                    let (rows, local) = navigation.visible(doc, &mut self.positions, range);
+                    if local && root.is_none() && !doc.hide_completed() && rows.len() == navigation.items.len() {
                         self.home = Some(patch::Snapshot::new(&doc.ws.tree));
                     }
                     return Ok(rows);

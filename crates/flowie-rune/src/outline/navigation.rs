@@ -102,6 +102,8 @@ impl Change {
 
     fn apply(self, items: &mut Vec<NavItem>, slots: &mut NodeIdMap<usize>, tree: &Tree) {
         let id = self.id;
+        let new_parent = tree.parent(id);
+        let mut siblings = None;
         match (self.old, self.dest) {
             (None, Some((at, depth))) => {
                 items.insert(at, NavItem::from_node(id, String::new(), depth, 0));
@@ -136,6 +138,10 @@ impl Change {
                     for item in &mut items[at..at + length] {
                         item.depth = item.depth - base + depth;
                     }
+                } else if self.old_parent == new_parent {
+                    // Both ends lie between siblings of the same parent.
+                    // Ancestors still cover exactly the same interval.
+                    siblings = Some(affected.clone());
                 }
                 if at != old.start {
                     for i in affected {
@@ -145,7 +151,7 @@ impl Change {
             }
             (None, None) => unreachable!("validated change"),
         }
-        for parent in [self.old_parent, tree.parent(id)] {
+        for parent in [self.old_parent, new_parent] {
             if let Some(&slot) = slots.get(&parent) {
                 let children = tree.children(parent).len();
                 items[slot].has_children = children != 0;
@@ -157,6 +163,10 @@ impl Change {
                 items[slot].rename(&plain_text_cow(tree.node(label).text.lines().next().unwrap_or("")));
             }
         }
-        NavItem::set_ends(items);
+        if let Some(range) = siblings {
+            NavItem::set_ends_in(items, range);
+        } else {
+            NavItem::set_ends(items);
+        }
     }
 }

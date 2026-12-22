@@ -3,7 +3,11 @@
 use super::{Positions, heights::Width};
 use flowie_core::{BlockKind, NodeId};
 use flowie_doc::api::{ImageView, RowRef};
-use std::{cell::OnceCell, ops::Deref, rc::Rc};
+use std::{
+    cell::OnceCell,
+    ops::{Deref, Range},
+    rc::Rc,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Identity {
@@ -89,9 +93,17 @@ impl NavItem {
     /// Close each branch once. Its direct children get a backlink so revealing
     /// a distant page never needs to walk past all its preceding siblings.
     pub(crate) fn set_ends(items: &mut [Self]) {
-        for i in (0..items.len()).rev() {
+        let all = 0..items.len();
+        Self::set_ends_in(items, all);
+    }
+
+    /// The range must consist of complete sibling subtrees. Their roots keep
+    /// the same parent, and all offsets are absolute document positions.
+    pub(super) fn set_ends_in(items: &mut [Self], siblings: Range<usize>) {
+        let limit = siblings.end;
+        for i in siblings.rev() {
             let mut end = i + 1;
-            while end < items.len() && items[end].depth > items[i].depth {
+            while end < limit && items[end].depth > items[i].depth {
                 items[end].parent = i as u32;
                 end = items[end].end as usize;
             }

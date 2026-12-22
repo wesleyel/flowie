@@ -45,6 +45,35 @@ fn blank_rows_at_either_end_keep_unaffected_notes_and_first_heading_spacing() {
 }
 
 #[test]
+fn numbered_rows_and_images_disable_local_updates_until_the_next_plain_projection() {
+    for kind in [BlockKind::Numbered, BlockKind::Image] {
+        let mut s = fixture("- first\n- middle\n- last");
+        let id = s.rows[2].node;
+        let original = s.doc.ws.tree.node(id).clone();
+        let mut special = original.clone();
+        special.kind = kind;
+        if kind == BlockKind::Image {
+            special.image = format!("{}.png", "ab".repeat(32));
+        }
+        s.doc.ws.tree.put(special);
+        s.doc.ws.commit_with_imports(None, None, None);
+        s.refresh(true);
+        compare(&mut s);
+        s.doc.create(None, 0, "prefix").unwrap();
+        assert!(s.row_by_id.revision(&s.doc, &s.tree, &s.rows).is_none());
+        s.refresh(true);
+        compare(&mut s);
+        s.doc.ws.tree.put(original);
+        s.doc.ws.commit_with_imports(None, None, None);
+        s.refresh(true);
+        s.doc.create(None, 0, "next").unwrap();
+        assert!(s.row_by_id.revision(&s.doc, &s.tree, &s.rows).is_some());
+        s.refresh(true);
+        compare(&mut s);
+    }
+}
+
+#[test]
 fn moving_tasks_refreshes_both_ancestor_paths_including_unpainted_edits() {
     let mut s = fixture(&format!(
         "- {}\n  - {}\n    - task\n      - 子任务\n- {}\n- {}\n  - other",

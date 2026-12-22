@@ -1,9 +1,9 @@
 //! A fully expanded, unfiltered Home has one row per physical item in order.
 //! After a single edit only the changed branch and its parents need fresh
 //! display data. Other pages and edits use the complete projection.
-use super::{Navigation, RowIndex, RowView};
+use super::{Navigation, RowIndex, RowView, page::needs_metadata};
 use crate::outline::{Heights, NavItem};
-use flowie_core::{BlockKind, NodeId, Tree};
+use flowie_core::{NodeId, Tree};
 use flowie_doc::{api::Outline, numbering::Numbering};
 use std::ops::Range;
 
@@ -89,21 +89,15 @@ impl RowIndex {
             (Some(a), None) if a.len() == 1 => (a.start, a.start, a.end),
             _ => return None,
         };
-        // The numbering pass has state outside a moved branch. A large move
-        // is also cheaper to handle with the ordinary streaming traversal.
-        if end - start > 1024
-            || rows.len().checked_sub(tail)? + end != count
-            || rows.iter().any(|r| r.kind == "numbered" || r.image.is_some())
-        {
+        // The snapshot already excludes numbered rows and images. Recheck
+        // only the changing rows below, before committing any replacement.
+        if end - start > 1024 || rows.len().checked_sub(tail)? + end != count {
             return None;
         }
         let read = |i| {
             let item: &NavItem = &nav.items[i];
             let node = tree.node(item.node);
-            if (item.has_children && node.collapsed)
-                || item.depth > u16::MAX as usize
-                || matches!(node.kind, BlockKind::Numbered | BlockKind::Image)
-            {
+            if (item.has_children && node.collapsed) || item.depth > u16::MAX as usize || needs_metadata(node.kind) {
                 return None;
             }
             Some(item.describe(doc, node, item.depth as u16, &mut Numbering::default()))

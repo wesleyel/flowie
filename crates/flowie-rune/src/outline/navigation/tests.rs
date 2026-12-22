@@ -51,6 +51,26 @@ fn insert_remove_and_undo_reuse_titles_across_subtree_boundaries() {
 }
 
 #[test]
+fn swapping_unequal_sibling_subtrees_preserves_absolute_parent_and_end_offsets() {
+    let mut s = notebook();
+    let ids: Vec<_> = s.tree.iter().map(|r| r.id.clone()).collect();
+    // Nested branches followed by another root, then siblings at Home.
+    for (moved, following) in [(1, 3), (0, 4), (4, 7)] {
+        let start = s.nav_by_id[&ids[moved]];
+        s.doc.move_down(&ids[moved], None).unwrap();
+        check(&mut s);
+        assert_eq!(s.nav_by_id[&ids[following]], start);
+        s.doc.undo();
+        check(&mut s);
+        assert_eq!(s.nav_by_id[&ids[moved]], start);
+        s.doc.redo();
+        check(&mut s);
+        s.doc.undo();
+        check(&mut s);
+    }
+}
+
+#[test]
 fn moving_a_branch_across_its_former_ancestors_uses_post_removal_offsets() {
     let mut s = notebook();
     let ids: Vec<_> = s.tree.iter().map(|item| item.id.clone()).collect();

@@ -1,3 +1,4 @@
+use crate::edit::keys::custom::ShortcutPrefs;
 pub(crate) use crate::outline::NavItem;
 use crate::outline::{Navigation, RowView};
 use crate::{
@@ -32,6 +33,8 @@ pub(crate) struct Prefs {
     pub accent: usize,
     pub recent: Vec<String>,
     pub recent_searches: Vec<String>,
+    #[serde(skip_serializing_if = "ShortcutPrefs::is_empty")]
+    pub(crate) shortcuts: ShortcutPrefs,
     pub last: Option<String>,
 }
 impl Default for Prefs {
@@ -52,6 +55,7 @@ impl Default for Prefs {
             accent: 1,
             recent: Vec::new(),
             recent_searches: Vec::new(),
+            shortcuts: ShortcutPrefs::default(),
             last: None,
         }
     }

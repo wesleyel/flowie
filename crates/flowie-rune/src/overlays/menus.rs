@@ -72,7 +72,7 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
             }
         });
     } else if !narrow {
-        let keys = action.shortcut();
+        let keys = action.shortcut(s);
         if !keys.is_empty() {
             line = line.child(label(keys, 12., 420., p.muted));
         }

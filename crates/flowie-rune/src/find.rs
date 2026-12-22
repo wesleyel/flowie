@@ -173,10 +173,10 @@ impl State {
             self.cancel_find(tx);
             return true;
         }
-        match Action::from_event(e, tx) {
-            Some(Action::FindNext | Action::FindPrevious) if !self.filter.is_empty() => {
+        match Action::from_event(self, e, tx) {
+            Some(action @ (Action::FindNext | Action::FindPrevious)) if !self.filter.is_empty() => {
                 self.keep_filter(tx);
-                self.jump_match(!e.mods.shift, tx);
+                self.jump_match(action == Action::FindNext, tx);
             }
             Some(Action::FindHere) => {
                 if let Some(f) = &mut self.find {
@@ -184,9 +184,9 @@ impl State {
                 }
                 tx.focus(FIELD, false);
             }
-            Some(Action::Search | Action::Commands) => {
+            Some(action @ (Action::Search | Action::Commands)) => {
                 self.cancel_find(tx);
-                self.open(if e.mods.shift { Panel::Commands } else { Panel::Search }, tx)
+                self.open(if action == Action::Commands { Panel::Commands } else { Panel::Search }, tx)
             }
             _ if e.key == Key::Enter && e.mods.is_empty() => self.keep_filter(tx),
             _ => return false,

@@ -491,9 +491,10 @@ pub(crate) fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> Option<bool> {
             return Some(shortcut(s, false, tx));
         }
     }
-    let insert = e.key == Key::Command('e') && e.mods.shift;
-    if insert || e.key == Key::Function(2) && e.mods.is_empty() {
-        return Some(shortcut(s, insert, tx));
+    // Insert/edit is dispatched through Action::Inline(Math), including
+    // user overrides. F2 remains the dedicated edit-existing shortcut.
+    if e.key == Key::Function(2) && e.mods.is_empty() {
+        return Some(shortcut(s, false, tx));
     }
     None
 }

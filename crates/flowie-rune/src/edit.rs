@@ -11,7 +11,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Mods, TextEdit
 mod clipboard;
 pub(crate) use clipboard::Clipboard;
 mod history;
-mod keys;
+pub(crate) mod keys;
 mod rich;
 mod selection;
 #[cfg(test)]
@@ -840,11 +840,6 @@ impl State {
             return true;
         }
         if self.shortcut_key(e, tx, has_editor) {
-            return true;
-        }
-        // Keep Option+Left/Right as word navigation inside Mac text fields.
-        if !tx.text_focused() && tx.key_platform() == KeyPlatform::Mac && e.mods == Mods::ALT && matches!(e.key, Key::Left | Key::Right) {
-            self.move_history(e.key == Key::Left, tx);
             return true;
         }
         if has_editor

@@ -93,7 +93,7 @@ pub(crate) struct Tool {
 
 pub(crate) fn tools(s: &State) -> [Tool; 5] {
     let tool = |kind, glyph, delimiter, title| {
-        let shortcut = crate::overlays::Action::Inline(kind).shortcut();
+        let shortcut = crate::overlays::Action::Inline(kind).shortcut(s);
         Tool { kind, glyph, delimiter, title, shortcut }
     };
     [
@@ -166,8 +166,7 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
             .key(format!("format-{glyph}"))
             .role("button")
             .label(title)
-            .help(format!("{title}   {shortcut}"))
-            .shortcut_hint(shortcut)
+            .help(if shortcut.is_empty() { title.to_owned() } else { format!("{title}   {shortcut}") })
             .size(32., 32.)
             .center()
             .radius(crate::styles::CONTROL_RADIUS)
@@ -187,6 +186,9 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
                     s.format(kind, tx);
                 }
             });
+        if !shortcut.is_empty() {
+            button = button.shortcut_hint(shortcut);
+        }
         if active {
             button = button.fill(p.tint);
         } else if !enabled {

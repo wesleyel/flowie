@@ -4,21 +4,16 @@ use rune::{Color, El, LiveRegion, col, el, row, text};
 
 use super::actions::Action;
 use super::{Palette, Panel, State, clickable, heading, icon, icon_button, label, rule, scrollable, surface};
-use crate::{
-    format_bar,
-    styles::{ACCENTS, font},
-};
+use crate::styles::{ACCENTS, font};
 
 pub(super) fn sheet(s: &State, p: Palette, panel: &Panel, w: f32, narrow: bool) -> El {
-    let help = matches!(panel, Panel::Help);
-    let (key, scroll, action) = if help {
-        ("shortcut-help", "shortcuts-scroll", Action::Help)
-    } else {
-        ("appearance-panel", "appearance-scroll", Action::Appearance)
-    };
-    let title = action.item(s).label(s);
-    let contents = if help { shortcuts(s, p, w) } else { settings(s, p, w, narrow) };
-    surface(key, title, p, false).child(heading(s, p, title, narrow)).child(scrollable(scroll).child(contents))
+    if matches!(panel, Panel::Help) {
+        return super::shortcuts::sheet(s, p, w, narrow);
+    }
+    let title = Action::Appearance.item(s).label(s);
+    surface("appearance-panel", title, p, false)
+        .child(heading(s, p, title, narrow))
+        .child(scrollable("appearance-scroll").child(settings(s, p, w, narrow)))
 }
 
 fn radio_group(key: &'static str, title: &'static str) -> El {
@@ -266,94 +261,6 @@ fn toggle(key: &'static str, name: &'static str, on: bool, p: Palette) -> El {
     )
     .child(label(name, 15., 460., p.text).grow(1.).truncate())
     .child(track.child(el().size(16., 16.).radius(8.).fill(if p.dark { p.paper } else { Color::WHITE })))
-}
-
-fn shortcuts(s: &State, p: Palette, w: f32) -> El {
-    use Action::*;
-    let section = |name: &'static str| label(name, 14., 560., p.muted).role("heading").level(3).mb(5.);
-    let binding = |name: &'static str, stroke: String, glyph: Option<&'static str>| {
-        let stack = w < 355. && (stroke.chars().count() > 13 || (!s.prefs.zh && name.len() + stroke.len() > 24));
-        let keys = label(stroke, 13., 490., p.text).px(8.).py(3.).radius(6.).fill(p.rail).border(1., p.line);
-        let mut caption = row().center_y().min_w(0.).gap(9.);
-        if let Some(glyph) = glyph {
-            caption = caption.child(icon(glyph, 16., p.muted));
-        }
-        caption = caption.child(label(name, 15., 440., p.text).min_w(0.).shrink().truncate());
-        if stack {
-            col().w_full().gap(5.).py(6.).child(caption.w_full()).child(row().child(keys))
-        } else {
-            row().w_full().min_h(38.).gap(8.).center_y().child(caption.grow(1.).shrink()).child(keys)
-        }
-    };
-    let action = |a: Action| {
-        let item = a.item(s);
-        binding(item.label(s), a.shortcut(), None)
-    };
-    let mut contents = col()
-        .w_full()
-        .px(22.)
-        .pb(20.)
-        .child(section(s.tr("Navigation", "导航")))
-        .child(action(Search))
-        .child(action(FindHere))
-        .child(action(FindNext))
-        .child(action(FindPrevious))
-        .child(action(Commands))
-        .child(action(ToggleSidebar))
-        .child(action(ToggleDark))
-        .child(action(Back))
-        .child(action(Forward))
-        .child(action(OpenRow))
-        .child(action(ZoomOut))
-        .child(action(Home))
-        .child(action(Today))
-        .child(action(TextSize(1)))
-        .child(action(TextSize(-1)))
-        .child(action(TextSize(0)))
-        .child(action(Appearance))
-        .child(action(Help))
-        .child(rule(p).my(12.))
-        .child(section(s.tr("Text formatting", "文本格式")));
-    for tool in format_bar::tools(s) {
-        contents = contents.child(binding(tool.title, tool.shortcut, Some(tool.glyph)));
-    }
-    use flowie_doc::api::TextFormat;
-    use rune::{Chord, ChordKey, ChordMod};
-    let shift = |key| Chord::new(key).with(ChordMod::Shift);
-    let select = SelectAll.shortcut();
-    contents
-        .child(action(Inline(TextFormat::Link)))
-        .child(action(Inline(TextFormat::Math)))
-        .child(binding(s.tr("Edit formula at caret", "编辑光标处的公式"), "F2".into(), None))
-        .child(rule(p).my(12.))
-        .child(section(s.tr("Editing", "编辑")))
-        .child(action(Create))
-        .child(action(NewPage))
-        .child(action(Indent))
-        .child(action(Outdent))
-        .child(action(MoveUp))
-        .child(action(MoveDown))
-        .child(action(MoveTo))
-        .child(action(Collapse))
-        .child(action(Expand))
-        .child(binding(s.tr("Move between item and note", "在条目与备注间切换"), Note.shortcut(), None))
-        .child(binding(s.tr("Edit note", "编辑备注"), shift(ChordKey::Enter).with(ChordMod::Primary).label(), None))
-        .child(binding(s.tr("Extend selection", "扩展选区"), format!("{} / ↓", shift(ChordKey::Up).label()), None))
-        .child(binding(s.tr("Extend by page", "按页扩展选区"), format!("{} / PgDn", shift(ChordKey::PageUp).label()), None))
-        .child(binding(s.tr("Select all items", "全选条目"), format!("{select}, {select}"), None))
-        .child(binding(s.tr("Show one to three levels", "按层级展开"), format!("{}–3", Levels(1).shortcut()), None))
-        .child(action(Levels(u32::MAX)))
-        .child(binding(s.tr("New line in item", "条目内换行"), shift(ChordKey::Enter).label(), None))
-        .child(binding(s.tr("Toggle completion", "切换完成状态"), Complete.shortcut(), None))
-        .child(action(Copy))
-        .child(action(CopyPlain))
-        .child(action(Cut))
-        .child(action(PasteRows))
-        .child(action(Duplicate))
-        .child(action(Delete))
-        .child(action(Flush))
-        .child(action(Undo))
-        .child(action(Redo))
 }
 
 #[cfg(test)]

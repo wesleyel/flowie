@@ -17,6 +17,7 @@ mod menus;
 mod package;
 mod palette;
 mod placement;
+mod shortcuts;
 mod templates;
 
 pub(crate) use actions::Action;
@@ -52,6 +53,7 @@ pub(crate) struct Overlay {
     pub(crate) trigger: Option<String>,
     query: TextEdit,
     template_abbr: TextEdit,
+    recording: Option<shortcuts::Recording>,
     cursor: usize,
     // Page editing is inactive while the palette has focus. Reuse the matching
     // documents across cursor movement, hovering and resizing.
@@ -154,6 +156,10 @@ fn close_button(s: &State, p: Palette, touch: bool) -> El {
 }
 
 fn heading(s: &State, p: Palette, title: &'static str, narrow: bool) -> El {
+    heading_with_action(s, p, title, narrow, None)
+}
+
+fn heading_with_action(s: &State, p: Palette, title: &'static str, narrow: bool, action: Option<El>) -> El {
     row()
         .w_full()
         .h(if narrow { 56. } else { 52. })
@@ -162,6 +168,7 @@ fn heading(s: &State, p: Palette, title: &'static str, narrow: bool) -> El {
         .pr(12.)
         .gap(8.)
         .child(label(title, 18., 620., p.text).role("heading").level(2).truncate().grow(1.))
+        .children(action)
         .child(close_button(s, p, narrow))
 }
 
@@ -174,14 +181,20 @@ fn switch_panel(s: &mut State, next: Panel, tx: &mut Tx) {
 }
 
 fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.overlay.query.is_composing() || s.overlay.template_abbr.is_composing() || ev.mods.alt {
+    if s.overlay.query.is_composing() || s.overlay.template_abbr.is_composing() {
+        return false;
+    }
+    if s.overlay.recording.is_some() {
+        return shortcuts::key(s, ev, tx);
+    }
+    if tx.key_repeat() && s.overlay.panel == Some(Panel::Help) {
         return false;
     }
     if s.overlay.formatting && ev.mods.is_empty() && ev.key == rune::Key::Left {
         escape(s, tx);
         return true;
     }
-    let next = match Action::from_event(ev, tx) {
+    let next = match Action::from_event(s, ev, tx) {
         Some(Action::Commands) => Panel::Commands,
         Some(Action::Search) => Panel::Search,
         Some(Action::Appearance) => Panel::Appearance,
@@ -197,6 +210,9 @@ fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn escape(s: &mut State, tx: &mut Tx) {
+    if shortcuts::cancel(s, tx) {
+        return;
+    }
     if matches!(s.overlay.panel, Some(Panel::EditTemplate(..))) {
         switch_panel(s, Panel::Templates, tx);
     } else if s.overlay.formatting {

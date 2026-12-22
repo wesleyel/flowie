@@ -1,13 +1,17 @@
 //! The original Paper sidebar tool dock. Keep the four source SVGs at their
 //! native stroke weights and preserve the order, spacing and colour steps.
 
-use rune::{Color, Current, Cursor, Cx, El, Icon, KeyPlatform, Tx, col, el, icon, row};
+use rune::{Color, Current, Cursor, Cx, El, Icon, Tx, col, el, icon, row};
 
 use super::{
     Rail,
     landscape::{self, Landscape, blend},
 };
-use crate::{State, overlays::Panel, styles::Palette};
+use crate::{
+    State,
+    overlays::{Action, Panel},
+    styles::Palette,
+};
 
 static SETTINGS: Icon = Icon::svg("paper-settings", include_str!("../../../flowie-ui/assets/icons/settings.svg"));
 static TRASH: Icon = Icon::svg("paper-trash", include_str!("../../../flowie-ui/assets/icons/trash-2.svg"));
@@ -83,7 +87,6 @@ pub(super) fn footer(rail: Rail, s: &State, cx: &Cx<State>) -> El {
     let art = (s.prefs.landscape && landscape::visible(rail.width, viewport)).then(|| Landscape::new(p));
     let t = Tones::resolve(p, art);
     let (size, glyph, height) = if rail.touch { (44., 19., 52.) } else { (30., 16., 44.) };
-    let mac = KeyPlatform::current().mac();
     let button = |key: &'static str, svg: &'static Icon, label: &'static str, shortcut: &str, active: bool| {
         let hint = if shortcut.is_empty() || rail.touch { label.to_owned() } else { format!("{label}    {shortcut}") };
         let item = row()
@@ -115,12 +118,13 @@ pub(super) fn footer(rail: Rail, s: &State, cx: &Cx<State>) -> El {
         if active { item.current(Current::Page) } else { item }
     };
     let settings_open = s.overlay.appearance_open();
-    let settings = button("nav-workspace", &SETTINGS, s.tr("Settings", "设置"), if mac { "⌘," } else { "Ctrl+," }, settings_open)
+    let settings = button("nav-workspace", &SETTINGS, s.tr("Settings", "设置"), &Action::Appearance.shortcut(s), settings_open)
         .on_press(|s: &mut State, tx: &mut Tx| s.open(Panel::Appearance, tx));
-    let trash = button("nav-trash", &TRASH, s.tr("Trash", "回收站"), "", s.trash && !settings_open).on_press(State::show_trash);
-    let today = button("sidebar-dock-today", &TODAY, s.tr("Today's journal", "今日日记"), if mac { "⌘J" } else { "Ctrl+J" }, false)
-        .on_press(State::today);
-    let commands = button("nav-commands", &COMMANDS, s.tr("Command palette", "命令面板"), if mac { "⇧⌘K" } else { "Ctrl+Shift+K" }, false)
+    let trash = button("nav-trash", &TRASH, s.tr("Trash", "回收站"), &Action::Trash.shortcut(s), s.trash && !settings_open)
+        .on_press(State::show_trash);
+    let today =
+        button("sidebar-dock-today", &TODAY, s.tr("Today's journal", "今日日记"), &Action::Today.shortcut(s), false).on_press(State::today);
+    let commands = button("nav-commands", &COMMANDS, s.tr("Command palette", "命令面板"), &Action::Commands.shortcut(s), false)
         .on_press(|s: &mut State, tx: &mut Tx| s.open(Panel::Commands, tx));
 
     let dock = row()

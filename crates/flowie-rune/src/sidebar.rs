@@ -6,12 +6,12 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use flowie_core::markup::plain_text;
-use rune::{Color, Current, Cursor, Cx, El, GrowthSpec, Key, KeyEvent, KeyPlatform, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{Color, Current, Cursor, Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     NavItem, State, calendar,
-    overlays::Panel,
+    overlays::{Action, Panel},
     reorder,
     styles::{Palette, font, icon},
     window::{Frame, HEADER_HEIGHT},
@@ -249,8 +249,9 @@ impl Rail {
             .child(icon("search", 16., p.muted))
             .child(text(title).font(font(if self.touch { 16. } else { 14.5 }, 450.)).color(p.muted).grow(1.).min_w(0.).truncate())
             .on_press(|s: &mut State, tx: &mut Tx| s.open(Panel::Search, tx));
-        if !self.touch {
-            let hint = if KeyPlatform::current().mac() { "⌘ K" } else { "Ctrl K" };
+        if !self.touch
+            && let Some(hint) = Action::Search.shortcut_labels(s).next()
+        {
             button =
                 button.child(el().h(21.).px(6.).radius(5.).fill(p.rail).center().child(text(hint).font(font(11.5, 500.)).color(p.muted)));
         }

@@ -5,6 +5,8 @@ use crate::overlays::Action::{self, *};
 use ChordKey::{Backspace, Char, Down, Enter, Function, Left, Right, Tab, Up};
 use ChordMod::{Alt, Ctrl, Primary, Shift};
 
+pub(crate) mod custom;
+
 const fn primary(key: ChordKey) -> Chord {
     Chord::new(key).with(Primary)
 }
@@ -69,6 +71,8 @@ const COMMON: &[(Action, Chord)] = &[
 const APPLE: &[(Action, Chord)] = &[
     (Back, primary(Left).with(Alt)),
     (Forward, primary(Right).with(Alt)),
+    (Back, alt(Left)),
+    (Forward, alt(Right)),
     (Inline(TextFormat::Link), command('k').with(Alt)),
     (Levels(1), Chord::new(Char('1')).with(Ctrl)),
     (Levels(2), Chord::new(Char('2')).with(Ctrl)),
@@ -93,26 +97,37 @@ fn bindings(platform: KeyPlatform) -> impl Iterator<Item = (Action, Chord)> {
 }
 
 impl Action {
-    pub(crate) fn shortcut_labels(self) -> impl Iterator<Item = String> {
+    pub(crate) fn shortcut_labels(self, s: &State) -> impl Iterator<Item = String> + '_ {
         let platform = KeyPlatform::current();
-        bindings(platform).filter(move |(action, _)| *action == self).map(move |(_, chord)| chord.label_on(platform))
+        s.prefs.shortcuts.active(platform).filter(move |(action, _)| *action == self).map(move |(_, chord)| chord.label_on(platform))
     }
 
-    pub(crate) fn shortcut(self) -> String {
-        self.shortcut_labels().next().unwrap_or_default()
+    pub(crate) fn shortcut(self, s: &State) -> String {
+        self.shortcut_labels(s).next().unwrap_or_default()
     }
 
-    pub(crate) fn from_event(e: &KeyEvent, tx: &Tx) -> Option<Self> {
-        if !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.logo && !matches!(e.key, Key::Tab | Key::Function(3)) {
+    pub(crate) fn from_event(s: &State, e: &KeyEvent, tx: &Tx) -> Option<Self> {
+        // Option+Left/Right navigate history only outside Mac text fields.
+        // Inside a field the native editor owns movement by word.
+        if tx.text_focused()
+            && tx.key_platform() == KeyPlatform::Mac
+            && e.mods == rune::Mods::ALT
+            && matches!(e.key, Key::Left | Key::Right)
+        {
             return None;
         }
-        bindings(tx.key_platform()).find_map(|(action, chord)| chord.matches_tx(e, tx).then_some(action))
+        if tx.key_modifier_state().alt_graph()
+            || (!e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.logo && !matches!(e.key, Key::Tab | Key::Function(_)))
+        {
+            return None;
+        }
+        s.prefs.shortcuts.active(tx.key_platform()).find_map(|(action, chord)| chord.matches_tx(e, tx).then_some(action))
     }
 }
 
 impl State {
     pub(super) fn shortcut_key(&mut self, e: &KeyEvent, tx: &mut Tx, editing: bool) -> bool {
-        let Some(action) = Action::from_event(e, tx) else { return false };
+        let Some(action) = Action::from_event(self, e, tx) else { return false };
         let selecting = !self.selected.is_empty() && !tx.text_focused();
         match action {
             // Native input owns text selection and the clipboard. The second

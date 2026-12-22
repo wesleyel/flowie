@@ -155,7 +155,7 @@ fn result_items(s: &State) -> &[ResultItem] {
                 .filter_map(|a| {
                     let item = a.item(s);
                     // Search both languages even if the UI is in Chinese.
-                    let keys = a.shortcut_labels().collect::<Vec<_>>().join(" ");
+                    let keys = a.shortcut_labels(s).collect::<Vec<_>>().join(" ");
                     let aliases = match a {
                         Action::Appearance => "preferences appearance 外观设置 语言 字号 强调色 跟随系统",
                         Action::ToggleDark => "theme switch theme dark mode light mode 切换主题 明暗切换 浅色模式 深色模式 夜间模式",
@@ -166,7 +166,7 @@ fn result_items(s: &State) -> &[ResultItem] {
                     q.split_whitespace().all(|word| haystack.contains(word)).then(|| ResultItem {
                         key: format!("palette-cmd-{}", item.id),
                         title: item.label(s).into(),
-                        detail: a.shortcut(),
+                        detail: a.shortcut(s),
                         glyph: item.icon,
                         target: Target::Command(item.action),
                     })

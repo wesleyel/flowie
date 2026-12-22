@@ -18,12 +18,15 @@ def traces(group, real=False):
                               steps=2, markdown=real)
     fixture = dict(articles=options.articles, nodes=4096, depth=4, utf8_bytes=4096, codepoints=4000, sha256="a" * 64)
     docs = {}
-    for host in ("gpui", "rune") if group in rune.journeys.GROUPS else ("rune",):
+    for host in ("gpui", "rune") if group in rune.PAIRED else ("rune",):
         doc = dict(schema="flowie.rune.journeys.v1", focus=group, group=group, debug_assertions=False,
                    fixture=fixture.copy(), heap_after_open=15, text_matches=[630, 315], export_sha256="a" * 64,
                    pending_changes=0, document_state="opened", samples=2, warmup=1, edit_row=0 if real else 3,
                    window=[1280, 800], scroll_steps=2)
         doc["open"] = sample("open", ("load_snapshot", "open_view", "frame" if host == "rune" else "draw"), 1)
+        if group in rune.STRUCTURAL:
+            doc.update(edit_row=rune.STRUCTURAL[group], target_sha256="b" * 64,
+                       page_rows=12 if group == "article" else fixture["nodes"])
         names = rune.event_names(group, doc)
         doc["rounds"] = [[sample(n, rune.phases_for(host, group, n), t) for n in names]
                          for t in (10_000_000, 30_000_000, 1_000_000, 2_000_000)]
@@ -32,6 +35,23 @@ def traces(group, real=False):
 
 
 class Comparison(unittest.TestCase):
+    def test_structural_comparison_checks_the_same_leaf_and_history_in_both_views(self):
+        report = {}
+        for scope in ("structure", "article"):
+            docs, args = traces(scope)
+            data = rune.compare_group(scope, docs, report, args)
+            self.assertEqual(set(data), {"gpui", "rune"})
+            for field, bad in (("edit_row", 0), ("target_sha256", "f" * 64), ("page_rows", 1)):
+                copy = deepcopy(docs)
+                copy["rune"][field] = bad
+                with self.assertRaises(ValueError):
+                    rune.compare_group(scope, copy, report, args)
+            docs["gpui"]["rounds"][0].pop()
+            with self.assertRaises(ValueError):
+                rune.compare_group(scope, docs, report, args)
+        self.assertFalse(set(rune.options(["--markdown", __file__]).focus).intersection(rune.STRUCTURAL))
+        self.assertIn("article", rune.options([]).focus)
+
     def test_median_and_tails_exclude_first_and_warmup(self):
         docs, args = traces("edit")
         compared = rune.compare_group("edit", docs, {}, args)

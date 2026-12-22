@@ -18,7 +18,9 @@ else:
     import journeys
     from bench_support import ROOT, build_bench, describe, percentiles, run
 
-GROUPS = (*journeys.GROUPS, "scroll", "wide")
+STRUCTURAL = {"structure": 4, "article": 2}
+PAIRED = (*journeys.GROUPS, *STRUCTURAL)
+GROUPS = (*PAIRED, "scroll", "wide")
 SOURCES = ("articles", "nodes", "depth", "utf8_bytes", "codepoints", "sha256")
 
 
@@ -52,6 +54,8 @@ def check_sample(row, name, phases):
 
 
 def event_names(group, header):
+    if group in STRUCTURAL:
+        return ["enter", "undo_enter", "move_down", "undo_move"]
     if group == "scroll":
         return ["scroll"] * header["scroll_steps"] + ["jump"]
     if group == "wide":
@@ -69,6 +73,8 @@ def event_names(group, header):
 
 def phases_for(host, group, name):
     if host == "gpui":
+        if group in STRUCTURAL:
+            return ("apply", "draw")
         return journeys.ACTIONS[name][1]
     if group == "io":
         return tuple("frame" if phase == "draw" else phase for phase in journeys.ACTIONS[name][1])
@@ -95,9 +101,14 @@ def analyze(host, group, doc, runs, warmup, steps, state, articles):
             or articles is not None and (type(source["articles"]) is not int
                                          or source["nodes"] != 1 + 13 * articles or source["depth"] != 4)):
         raise ValueError("invalid input identity")
+    if group in STRUCTURAL:
+        if (articles is None or doc.get("page_rows") != (12 if group == "article" else source["nodes"])
+                or not isinstance(doc.get("target_sha256"), str)
+                or not re.fullmatch("[a-f0-9]{64}", doc["target_sha256"])):
+            raise ValueError("wrong structural target")
     if group != "io":
         if (doc.get("document_state") != state or doc.get("pending_changes") != 0
-                or doc.get("edit_row") != (0 if articles is None else 3)
+                or doc.get("edit_row") != STRUCTURAL.get(group, 0 if articles is None else 3)
                 or type(doc.get("heap_after_open")) is not int or doc["heap_after_open"] < 0):
             raise ValueError("unmatched editor state")
         check_sample(doc.get("open"), "open", ("load_snapshot" if state == "opened" else "import_text",
@@ -135,7 +146,7 @@ def analyze(host, group, doc, runs, warmup, steps, state, articles):
 
 
 def compare_group(group, docs, report, args):
-    expected = ("gpui", "rune") if group in journeys.GROUPS else ("rune",)
+    expected = ("gpui", "rune") if group in PAIRED else ("rune",)
     if set(docs) != set(expected):
         raise ValueError(f"missing editor for {group}")
     results = {}
@@ -147,6 +158,8 @@ def compare_group(group, docs, report, args):
             raise ValueError(f"{group}: different document or shape")
         if args.markdown and report["input_sha256"] != source["sha256"]:
             raise ValueError("trace does not match the requested file")
+        if group in STRUCTURAL and report.setdefault("target_sha256", doc["target_sha256"]) != doc["target_sha256"]:
+            raise ValueError("structural edits targeted different leaves")
     if group == "query" and docs["gpui"]["text_matches"] != docs["rune"]["text_matches"]:
         raise ValueError("search results differ")
     if group == "io" and args.markdown and docs["gpui"]["export_sha256"] != docs["rune"]["export_sha256"]:
@@ -202,8 +215,9 @@ def render(report):
         "", "| Action | Host | First | P50 | P95 | P99 | N | P50 ratio |",
         "|:--|:--|--:|--:|--:|--:|--:|--:|",
     ]
-    for group in report["groups"].values():
+    for group_name, group in report["groups"].items():
         for action in group["rune"]["measurements"]:
+            label = f"{group_name}.{action}" if group_name in STRUCTURAL else action
             baseline = None
             for host, data in group.items():
                 t = data["measurements"][action]["total"]
@@ -212,7 +226,7 @@ def render(report):
                 ratio = f'{t["p50_ms"]/baseline:.2f}×' if host == "rune" and baseline else "—"
                 p95 = f'{t["p95_ms"]:.3f}' if t["n"] >= 20 else "—"
                 p99 = f'{t["p99_ms"]:.3f}' if t["n"] >= 100 else "—"
-                lines.append(f'| {action} | {host} | {t["first_ms"]:.3f} | {t["p50_ms"]:.3f} | {p95} | {p99} | {t["n"]} | {ratio} |')
+                lines.append(f'| {label} | {host} | {t["first_ms"]:.3f} | {t["p50_ms"]:.3f} | {p95} | {p99} | {t["n"]} | {ratio} |')
     lines += ["", "## Open", "",
               "Single observation per process. Heap is additional live Rust allocation after opening the document.",
               "It excludes the input string and does not measure peak working set or GPU memory.", "",
@@ -242,7 +256,7 @@ def compare(args, binaries):
         report["input_sha256"] = describe(args.markdown)["sha256"]
     for group in args.focus:
         docs = {}
-        for host in ("gpui", "rune") if group in journeys.GROUPS else ("rune",):
+        for host in ("gpui", "rune") if group in PAIRED else ("rune",):
             print(f"{group} · {host}", flush=True)
             docs[host] = measure(binaries[host], host, group, out, args)
         report["groups"][group] = compare_group(group, docs, report, args)
@@ -258,13 +272,18 @@ def options(argv=None):
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--articles", type=int)
     source.add_argument("--markdown", type=Path, help="UTF-8 outline with at least one searchable term")
-    parser.add_argument("--focus", nargs="+", choices=GROUPS, default=list(GROUPS))
+    parser.add_argument("--focus", nargs="+", choices=GROUPS,
+                        help="structure and article require the seeded outline")
     parser.add_argument("--state", choices=("opened", "imported"), default="opened")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--steps", type=int, default=32, help="wheel events per scroll round")
     parser.add_argument("--out", type=Path, default=ROOT / "target/bench-data/results")
     args = parser.parse_args(argv)
+    if args.focus is None:
+        args.focus = [g for g in GROUPS if not args.markdown or g not in STRUCTURAL]
+    if args.markdown and set(args.focus).intersection(STRUCTURAL):
+        parser.error("structure and article require the seeded outline")
     if not 1 <= args.runs <= 1000 or not 0 <= args.warmup <= 100 or not 1 <= args.steps <= 1000:
         parser.error("use 1–1000 runs, 0–100 warm-ups and 1–1000 steps")
     if len(set(args.focus)) != len(args.focus):
@@ -283,7 +302,7 @@ def options(argv=None):
 def main():
     args = options()
     binaries = {"rune": build_rune()}
-    if any(group in journeys.GROUPS for group in args.focus):
+    if any(group in PAIRED for group in args.focus):
         binaries["gpui"] = build_bench()
     compare(args, binaries)
 

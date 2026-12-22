@@ -1,6 +1,7 @@
 //! Local, opt-in action traces. Keep the release snapshot labels and paths independent.
 //! An optional final argument, opened or imported, matches Rune's
 //! FLOWIE_BENCH_STATE. Omit it to retain the historical fixture and trace.
+mod structure;
 use super::journey_fixture::{self, Scenario};
 use std::error::Error;
 use std::fs::{self, File};
@@ -273,6 +274,18 @@ pub(super) fn run() -> Result<()> {
         assert_eq!(p.model.rows.len(), scenario.nodes);
         assert_eq!(p.model.rows.iter().map(|r| r.depth as usize + 1).max(), Some(scenario.depth));
     });
+    if matches!(focus.as_str(), "structure" | "article") {
+        if mode == "legacy" || articles.is_none() {
+            return Err("structure and article require the seeded outline and opened or imported state".into());
+        }
+        let target = structure::TargetRow::prepare(&mut cx, window, &page, focus == "article", &mut header);
+        println!("{header}");
+        for _ in 0..rounds {
+            println!("{}", json!(target.round(&mut cx, window, &page)));
+        }
+        cx.quit();
+        return Ok(());
+    }
     for i in 0..rounds {
         let result = match focus.as_str() {
             "edit" => edit(&mut cx, window, &page, &scenario),
@@ -284,7 +297,7 @@ pub(super) fn run() -> Result<()> {
                 assert_eq!(header["text_matches"], json!(counts));
                 batch
             }
-            _ => return Err("expected edit, query or io".into()),
+            _ => return Err("expected edit, query, io, structure or article".into()),
         };
         if i == 0 && mode != "legacy" {
             println!("{header}");

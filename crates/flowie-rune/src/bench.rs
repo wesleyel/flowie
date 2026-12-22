@@ -67,7 +67,8 @@ fn open_page(source: &str, mode: &str) -> (Window, Sample) {
 #[ignore = "explicit large-outline measurements"]
 fn journeys() {
     let group = env::var("FLOWIE_BENCH_GROUP").unwrap_or_else(|_| "editor".into());
-    assert!(matches!(&*group, "editor" | "edit" | "query" | "scroll" | "wide" | "io" | "all"));
+    let structural = matches!(&*group, "structure" | "article");
+    assert!(structural || matches!(&*group, "editor" | "edit" | "query" | "scroll" | "wide" | "io" | "all"));
     let include = |name: &str| group == name || group == "all" || group == "editor" && name != "io";
     let warmup = count("FLOWIE_BENCH_WARMUP", 1, 0..=100);
     let samples = count("FLOWIE_BENCH_SAMPLES", 5, 1..=1000);
@@ -108,6 +109,10 @@ fn journeys() {
         report["open"] = json!(cold);
         report["pending_changes"] = json!(rt.state.doc.ws.tree.journal_mark());
         println!("RUNE_OPEN {}", report["open"]);
+        if structural {
+            assert!(articles.is_some() && mode != "legacy", "structural traces require an opened or imported seeded outline");
+            rounds = structure::paired(&mut rt, group == "article", &mut report, total);
+        }
         if include("edit") || include("query") || include("scroll") {
             let term = scenario.term.as_deref();
             let can_scroll = scrollable(&rt);

@@ -154,6 +154,7 @@ Use the same checkout and release profile for both programs. The original GPUI r
 python3 scripts/bench/rune.py --articles 315 --warmup 0 --runs 1
 python3 scripts/bench/rune.py --focus edit query io --state opened
 python3 scripts/bench/rune.py --focus edit query --state imported
+python3 scripts/bench/rune.py --focus structure article --state opened --runs 20
 python3 scripts/bench/rune.py --markdown target/bench-data/public-wiki/wiki-zh.md
 python3 scripts/bench/rune.py --markdown target/bench-data/public-wiki/wiki-en.md
 python3 -m unittest scripts/bench/test_rune.py scripts/bench/test_journeys.py
@@ -166,7 +167,11 @@ Each group starts a new process per editor. The runner stores raw traces and a c
 - The first observation stands alone. The driver discards warm-up rounds, then computes median and nearest-rank P95/P99 from individual samples. The table suppresses tails below 20/100 observations. Rune-only `scroll` and `wide` measure wheel events, jumps and the widest sibling list. They have no GPUI ratio.
 - Compare on an idle machine. Retain GPUI until functional, device and performance comparisons pass, including the existing full outline, synchronization and Wikipedia suites.
 
-#### Structural edits in Rune
+#### Structural edits
+
+With a seeded outline, `structure` and `article` run matching editor commands on both hosts. The first edits a leaf on Home. The second opens the same leaf inside its 12-row article. Each host starts a fresh process for each view. The driver verifies the SHA-256 of the original text, the slot and the page length. Both editors check that the newly inserted item is on screen after the timed frame and that moving, undoing and restoring the original order all succeed. The `--markdown` runs omit these two groups because the leaf and its siblings depend on the fixture.
+
+#### Rune keyboard dispatch
 
 Measure Enter, moving a line down and undoing each edit on the same leaf. The first pass shows all 247,001 rows. The second zooms into its 12-row article in the same notebook. Each round checks the new row, the following sibling, the restored text and the empty pending journal and undo stack.
 
@@ -174,4 +179,4 @@ Measure Enter, moving a line down and undoing each edit on the same leaf. The fi
 cargo test --locked -p flowie-rune --release --lib bench::structure::structural_edits -- --ignored --exact --nocapture --test-threads=1
 ```
 
-Set `FLOWIE_BENCH_ARTICLES`, `FLOWIE_BENCH_WARMUP` and `FLOWIE_BENCH_SAMPLES` to change the defaults of 19,000 articles, one warm-up and five measured rounds per page. Set `FLOWIE_BENCH_OUTPUT` to a new file path for raw samples. The first frame includes deferred key handling, so compare total time through that frame. Only interpret P95 with at least 20 rounds and P99 with at least 100.
+Set `FLOWIE_BENCH_ARTICLES`, `FLOWIE_BENCH_WARMUP` and `FLOWIE_BENCH_SAMPLES` to change the defaults of 19,000 articles, one warm-up and five measured rounds per page. Set `FLOWIE_BENCH_OUTPUT` to a new file path for raw samples. Rune can process Enter inside its first frame and mount the new editor on a later frame. Keep this keyboard timing separate from the paired command measurements above. Only interpret P95 with at least 20 rounds and P99 with at least 100.

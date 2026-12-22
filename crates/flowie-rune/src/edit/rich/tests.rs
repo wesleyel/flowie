@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::{Window, command, commit, empty, frame, key, window};
-use rune::Key;
+use rune::{Ime, Key};
 
 fn line(text: &str, kind: &str, selected: (u32, u32)) -> Window {
     let mut s = empty();
@@ -95,6 +95,62 @@ fn selected_styled_content_is_removed_without_leaving_empty_markers() {
     assert_eq!(rt.state.rows[1].text, "乙");
     command(&mut rt, 'z');
     assert_eq!(rt.state.rows[0].text, "甲**🌲**乙");
+}
+
+#[test]
+fn deleting_the_last_styled_glyph_balances_both_directions_and_replays_the_caret() {
+    for (key_event, at) in [(Key::Backspace, 5), (Key::Delete, 3)] {
+        let mut rt = line("甲**🌲**乙", "bullet", (at, at));
+        key(&mut rt, key_event);
+        assert_eq!(rt.state.rows[0].text, "甲乙");
+        assert_eq!(rt.state.current_focus().unwrap().start, 1);
+        command(&mut rt, 'z');
+        assert_eq!(rt.state.rows[0].text, "甲**🌲**乙");
+        assert_eq!(rt.state.current_focus().unwrap().start, at);
+        command(&mut rt, 'y');
+        assert_eq!(rt.state.current_focus().unwrap().start, 1);
+        commit(&mut rt, "新");
+        assert_eq!(rt.state.rows[0].text, "甲新乙");
+    }
+}
+
+#[test]
+fn cut_balances_a_note_but_a_code_body_stays_literal() {
+    let mut rt = line("甲**🌲**乙", "code", (5, 5));
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.rows[0].text, "甲****乙");
+    let id = rt.state.rows[0].id.clone();
+    rt.update(|s, tx| {
+        s.doc.set_note(&id, "甲**🌲**乙").unwrap();
+        s.refresh(true);
+        s.focus(&id, true, Some((3, 5)), tx);
+    });
+    frame(&mut rt);
+    command(&mut rt, 'x');
+    let request = rt.take_copy_request().unwrap();
+    assert_eq!(request.content().text(), "**🌲**");
+    if let Some(id) = request.id() {
+        assert!(rt.complete_copy(id, Ok(())));
+        frame(&mut rt);
+    }
+    assert_eq!(rt.state.raw(&id, true), Some("甲乙"));
+    assert_eq!(rt.state.current_focus().unwrap().start, 1);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.raw(&id, true), Some("甲**🌲**乙"));
+    assert!(rt.state.note_mode);
+}
+
+#[test]
+fn ime_replacement_across_a_style_edge_closes_it_only_on_commit() {
+    let mut rt = line("甲**乙丙**丁", "bullet", (4, 8));
+    rt.ime(Ime::Preedit("xin".into(), None, vec![]));
+    frame(&mut rt);
+    assert_eq!(rt.state.rows[0].text, "甲**乙丙**丁");
+    commit(&mut rt, "新🌲");
+    assert_eq!(rt.state.rows[0].text, "甲**乙**新🌲");
+    assert_eq!(rt.state.current_focus().unwrap().start, 9);
+    command(&mut rt, 'z');
+    assert_eq!(rt.state.rows[0].text, "甲**乙丙**丁");
 }
 
 #[test]

@@ -2,7 +2,10 @@
 //! boundary the document engine still decides where the new bullet belongs.
 use std::ops::Range;
 
-use flowie_core::{BlockKind, Tree};
+use flowie_core::{
+    BlockKind, Tree,
+    markup::{self, SpanKind},
+};
 use flowie_doc::keys::{self, ParagraphEnter};
 use flowie_editor::rich_edit::{RichSplit, apply_rich_edit, prepare_rich_split, rich_insert_link, rich_toggle_wrap};
 
@@ -50,6 +53,61 @@ pub(super) fn enter(tree: &mut Tree, id: NodeId, selection: Range<usize>, root: 
 }
 
 impl State {
+    /// Amend a native deletion or replacement before a document commit.
+    /// Formatting commands already produce balanced text and
+    /// deliberately bypass the native input callback.
+    pub(crate) fn balance_input(&mut self, id: &str, note: bool) {
+        if self.editing.as_deref() != Some(id) || self.note_mode != note {
+            return;
+        }
+        let Some(key) = self.field_key.as_ref() else { return };
+        let Some(edit) = self.fields.get(key) else { return };
+        let Some(delta) = edit.last_edit() else { return };
+        if delta.removed == 0 || edit.is_composing() || edit.has_extra_carets() || edit.focus != edit.anchor {
+            return;
+        }
+        let Ok(node) = id.parse::<NodeId>() else { return };
+        let tree = &self.doc.ws.tree;
+        if !tree.contains(node) || (!note && tree.kind(node) == BlockKind::Code) {
+            return;
+        }
+        // Only normalize a verified single splice. A delayed IME event or
+        // a multi-stage native edit may no longer match the original bytes.
+        let Some(old) = self.raw(id, note) else { return };
+        let start = delta.at as usize;
+        let end = start + delta.removed as usize;
+        let Some(insert) = edit.text.get(start..edit.focus) else { return };
+        if insert.len() != delta.inserted as usize
+            || old.get(..start) != edit.text.get(..start)
+            || old.get(end..) != edit.text.get(edit.focus..)
+        {
+            return;
+        }
+        let updated = apply_rich_edit(old, start..end, insert, false);
+        if updated.text == edit.text {
+            return;
+        }
+        // The active Rune editor exposes syntax, including the URL selected
+        // by Insert Link. A deliberate edit inside a marker or an internal
+        // link alias must not expand to deleting the entire link.
+        for span in markup::parse_markup(old).spans {
+            if span.markers().any(|m| m.start <= start && end <= m.end) {
+                return;
+            }
+            if let SpanKind::Link { internal: true, label } = &span.kind
+                && label.start <= start
+                && end <= label.end
+                && (*label != (start..end) || !insert.is_empty())
+            {
+                return;
+            }
+        }
+        if let Some(edit) = self.fields.get_mut(key) {
+            edit.amend_text(updated.text);
+            edit.set_caret(updated.inserted_range.end);
+        }
+    }
+
     pub(crate) fn format(&mut self, what: TextFormat, tx: &mut Tx) {
         let Some(id) = self.editing.clone() else { return };
         if !self.note_mode && id.parse().is_ok_and(|n| self.doc.ws.tree.contains(n) && self.doc.ws.tree.kind(n) == BlockKind::Code) {

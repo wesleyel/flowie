@@ -29,6 +29,7 @@ impl State {
         if self.compose_input(id, note, tx) {
             return;
         }
+        self.balance_input(id, note);
         // Use the event origin, not the byte count. A single Chinese IME commit
         // can insert an entire sentence and still belongs to continuous typing.
         if matches!(tx.input_cause(), Some(InputCause::Paste | InputCause::Cut | InputCause::Drop | InputCause::Replace)) {
@@ -46,7 +47,7 @@ impl State {
     }
 
     /// Called from the body's on_input_change. A false result means the normal
-    /// field_changed path should store exactly what Rune put in the buffer.
+    /// text path should handle the edit, including any inline markup.
     pub(crate) fn compose_input(&mut self, id: &str, note: bool, tx: &mut Tx) -> bool {
         if note
             || self.note_mode

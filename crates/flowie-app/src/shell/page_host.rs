@@ -2226,6 +2226,11 @@ mod tests {
             assert!(!h.config.read(cx).config().sidebar_open);
         });
 
+        // Draining the executor does not advance the closing slide. Finish it
+        // and redraw so the old drawer cannot intercept the next page's click.
+        host.update(vcx, |h, cx| h.settle_motion(cx));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
         // Open narrow drawer on What's New, settle slide animation, and click Home -> dismisses drawer and exits What's New to `Node(ROOT)`.
         host.update_in(vcx, |h, window, cx| h.navigate(PageRoute::WhatsNew, Some(window), cx));
         vcx.run_until_parked();

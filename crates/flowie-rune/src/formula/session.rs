@@ -13,9 +13,13 @@ use rune::{InputCause, Key, KeyEvent, Mods, TextEdit, Tx};
 use super::{edit_at, field};
 use crate::State;
 
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+pub(crate) mod recovery;
+
 pub(super) const INPUT: &str = "math-source";
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test), derive(serde::Serialize, serde::Deserialize))]
 pub(super) enum Origin {
     Existing,
     Insert,
@@ -30,6 +34,8 @@ pub(super) enum Issue {
     Layout,
     Stale,
     Unsaved,
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    Interrupted,
 }
 
 pub(crate) struct Draft {
@@ -116,30 +122,63 @@ pub(crate) fn can_close(s: &mut State) -> bool {
     if let Some(d) = &mut s.math
         && d.dirty()
     {
-        d.issue = Some(Issue::Unsaved);
+        d.issue.get_or_insert(Issue::Unsaved);
         return false;
     }
     true
+}
+
+// Android's Back and an iOS edge swipe aren't explicit "discard" actions.
+// Dismiss just the menu, or a clean editor, and leave changed input in place.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn back(s: &mut State, tx: &mut Tx) {
+    let Some(d) = &mut s.math else { return };
+    if d.is_composing() {
+        return;
+    }
+    if d.menu {
+        d.menu = false;
+    } else if can_close(s) {
+        cancel(s, tx);
+    } else {
+        tx.focus(INPUT, false);
+    }
+}
+
+pub(super) fn protect(s: &mut State, tx: &mut Tx) {
+    tx.set_confirm_leave(s.math.as_ref().is_some_and(Draft::dirty));
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    recovery::changed(s);
+}
+
+fn initial(raw: &str, range: Range<usize>, origin: Origin, display: bool) -> Option<String> {
+    raw.get(range.clone())?;
+    match origin {
+        Origin::Existing => {
+            let run = markup::parse(raw).into_iter().find(|run| run.range == range)?;
+            let Kind::Math { source, display: block } = run.kind else { return None };
+            (block == display).then(|| raw[source].to_owned())
+        }
+        Origin::Insert => Some(markup::plain_text_range(raw, range, false)),
+        Origin::Dollar => range.is_empty().then(String::new),
+        Origin::Slash => (!range.is_empty()).then(String::new),
+    }
 }
 
 fn start(s: &mut State, id: &str, note: bool, range: Range<usize>, origin: Origin, display: bool, tx: &mut Tx) -> bool {
     if s.blocked || s.trash || s.overlay.visible() || s.math.is_some() {
         return false;
     }
-    let Ok(node) = id.parse() else { return false };
-    let Some((source, raw)) = source(s, node, note) else { return false };
-    if s.raw(id, note) != Some(raw) || raw.get(range.clone()).is_none() {
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    if !recovery::finish(s) {
         return false;
     }
-    let initial = match origin {
-        Origin::Existing => {
-            let Some(run) = markup::parse(raw).into_iter().find(|run| run.range == range) else { return false };
-            let Kind::Math { source, .. } = run.kind else { return false };
-            raw[source].to_owned()
-        }
-        Origin::Insert => markup::plain_text_range(raw, range.clone(), false),
-        Origin::Dollar | Origin::Slash => String::new(),
-    };
+    let Ok(node) = id.parse() else { return false };
+    let Some((source, raw)) = source(s, node, note) else { return false };
+    if s.raw(id, note) != Some(raw) {
+        return false;
+    }
+    let Some(initial) = initial(raw, range.clone(), origin, display) else { return false };
     let mut edit = TextEdit::new(&initial);
     if origin == Origin::Existing {
         edit.set_selection(0, initial.len());
@@ -210,7 +249,7 @@ pub(super) fn leave(s: &mut State, id: &str, note: bool, tx: &mut Tx) -> Option<
             Rebase::default()
         };
         cancel(s, tx);
-        return Some(map);
+        return s.math.is_none().then_some(map);
     }
     // Successful confirmation makes the projected bytes authoritative.
     // Never guess offsets when another occurrence mirrors the same source.
@@ -313,7 +352,13 @@ pub(crate) fn dollar(s: &mut State, id: &str, note: bool, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn cancel(s: &mut State, tx: &mut Tx) {
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    if s.math.is_some() && !recovery::discard(s) {
+        tx.focus(INPUT, false);
+        return;
+    }
     let Some(d) = s.math.take() else { return };
+    protect(s, tx);
     tx.instant();
     if d.matches(s) {
         let start = if d.origin == Origin::Existing { d.range.end } else { d.range.start };
@@ -382,6 +427,9 @@ pub(super) fn commit(s: &mut State, how: Write, tx: &mut Tx) {
         }
     }
     s.slash = None;
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    recovery::finish(s);
+    protect(s, tx);
     tx.instant();
     edit_at(s, tx, &d.id, d.note, Some(caret));
 }

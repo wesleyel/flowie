@@ -107,6 +107,8 @@ pub struct State {
     pub(crate) formulas: crate::formula::Cache,
     pub(crate) transfers: crate::exchange::Transfers,
     pub(crate) math: Option<crate::formula::Draft>,
+    #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+    pub(crate) recovery: crate::formula::recovery::Recovery,
     pub(crate) queries: crate::query::Queries,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) images: crate::picture::Cache,
@@ -225,6 +227,8 @@ impl State {
             formulas: Default::default(),
             transfers: Default::default(),
             math: None,
+            #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+            recovery: Default::default(),
             queries: Default::default(),
             #[cfg(not(target_family = "wasm"))]
             images: Default::default(),
@@ -286,6 +290,8 @@ impl State {
             state.persist();
             state.save_local();
         }
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+        crate::formula::recovery::restore(&mut state);
         state
     }
 
@@ -321,9 +327,15 @@ impl State {
     }
 
     pub(crate) fn flush(&mut self) {
-        if !self.blocked && self.flush_document() {
+        if self.blocked {
+            return;
+        }
+        let document_saved = self.flush_document();
+        if document_saved {
             self.save_local()
         }
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+        crate::formula::recovery::checkpoint(self, document_saved);
     }
 
     // An interactive close can still be cancelled here. on_close / on_quit

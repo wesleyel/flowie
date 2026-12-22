@@ -112,6 +112,65 @@ impl Storage {
     }
 }
 
+// The document writer and sync must never see a formula that hasn't been
+// accepted. The sidecar lives under the same workspace lease as the database.
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "android", target_os = "ios", test)))]
+impl Storage {
+    fn formula_path(&self) -> Option<PathBuf> {
+        self.preferences.as_ref().map(|path| path.with_extension("math.json"))
+    }
+
+    pub(crate) fn read_formula(&self) -> Result<Option<String>, String> {
+        let Some(path) = self.formula_path() else { return Ok(None) };
+        match fs::read_to_string(path) {
+            Ok(json) => Ok(Some(json)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub(crate) fn save_formula(&self, json: Option<&str>) -> Result<(), String> {
+        use std::io::{ErrorKind, Write};
+
+        let Some(path) = self.formula_path() else { return Ok(()) };
+        let Some(json) = json else {
+            return match fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            };
+        };
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut pending = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        pending.write_all(json.as_bytes()).and_then(|()| pending.as_file().sync_all()).map_err(|e| e.to_string())?;
+        pending.persist(path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Storage {
+    const FORMULA: &str = "flowie-rune:math-draft:v1";
+
+    pub(crate) fn read_formula(&self) -> Result<Option<String>, String> {
+        if !self.browser {
+            return Ok(None);
+        }
+        crate::web::preferences()?.get_item(Self::FORMULA).map_err(crate::web::message)
+    }
+
+    pub(crate) fn save_formula(&self, json: Option<&str>) -> Result<(), String> {
+        if !self.browser {
+            return Ok(());
+        }
+        let local = crate::web::preferences()?;
+        match json {
+            Some(json) => local.set_item(Self::FORMULA, json),
+            None => local.remove_item(Self::FORMULA),
+        }
+        .map_err(crate::web::message)
+    }
+}
+
 pub(crate) fn chinese() -> bool {
     #[cfg(target_arch = "wasm32")]
     {

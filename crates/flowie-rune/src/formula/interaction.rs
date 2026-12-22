@@ -15,6 +15,39 @@ fn rect(rt: &Window, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn web_leave_prompt_tracks_preedit_dirty_mode_undo_cancel_and_apply() {
+    let (mut rt, id) = setup("前 $x$ 后", 760.);
+    let formula = format!("{}-formula-{}", field(&id, false), "前 ".len());
+    let armed = |rt: &Window| rt.core().host.confirm_leave.current() == Some(&true);
+    click(&mut rt, &formula);
+    assert!(!armed(&rt));
+    rt.ime(Ime::Preedit("z".into(), None, vec![]));
+    frame(&mut rt);
+    assert!(armed(&rt));
+    rt.ime(Ime::Preedit(String::new(), None, vec![]));
+    frame(&mut rt);
+    assert!(!armed(&rt));
+    click(&mut rt, "math-mode");
+    assert!(armed(&rt));
+    click(&mut rt, "math-mode");
+    assert!(!armed(&rt));
+    commit(&mut rt, "x+1");
+    assert!(armed(&rt));
+    command(&mut rt, 'z');
+    assert!(!armed(&rt));
+    commit(&mut rt, "x+2");
+    key(&mut rt, Key::Escape);
+    assert!(!armed(&rt));
+    assert_eq!(rt.state.rows[0].text, "前 $x$ 后");
+    key(&mut rt, Key::Function(2));
+    commit(&mut rt, "x+3");
+    assert!(armed(&rt));
+    click(&mut rt, "math-apply");
+    assert!(!armed(&rt));
+    assert_eq!(rt.state.rows[0].text, "前 $x+3$ 后");
+}
+
+#[test]
 fn inline_click_tracks_exact_source_across_cjk_markup_and_undo() {
     const RAW: &str = "**中文** 😀 $x$ 与 $y^2$ 末尾";
     let (mut rt, id) = setup(RAW, 1100.);

@@ -15,7 +15,9 @@ fn warning(s: &State, issue: Issue) -> &'static str {
         Issue::Delimiter => s.tr("Remove the extra $ or escape it.", "请移除多余的 $，或在前面加反斜杠。"),
         Issue::Layout => s.tr("Preview incomplete. Enter keeps the source.", "暂时无法预览，按回车可保留源码。"),
         Issue::Stale => s.tr("The original changed. Copy the source before cancelling.", "原文已变化，请先复制源码再取消。"),
-        Issue::Unsaved => s.tr("Save or cancel the formula before closing.", "请先保存或取消公式，再关闭窗口。"),
+        Issue::Unsaved => s.tr("Save or cancel the formula before leaving.", "请先保存或取消公式，再离开。"),
+        #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+        Issue::Interrupted => s.tr("Check the highlighted input before saving.", "输入法曾中断，请核对选中的文字后再保存。"),
     }
 }
 
@@ -34,6 +36,7 @@ fn changed(s: &mut State, tx: &mut Tx) {
     } else {
         d.refresh();
     }
+    session::protect(s, tx);
 }
 
 fn options(s: &State, p: Palette, m: Metrics) -> Option<El> {
@@ -87,13 +90,21 @@ pub(crate) fn bar(s: &State, _: &Cx<State>, p: Palette, m: Metrics) -> Option<El
         .on_edit_opt(|s: &mut State| s.math.as_mut().map(|d| &mut d.edit))
         .on_input_change(changed)
         .on_submit(|s: &mut State, tx: &mut Tx| session::commit(s, Write::Formula, tx));
+    // A preedit changes neither the text nor the selection. Observe entry,
+    // exit, and restored drafts without remounting the focused input.
+    let mode_label = text(mode)
+        .key(if d.is_composing() { "math-composing" } else { "math-ready" })
+        .on_mount(session::protect)
+        .font(font(15., 590.).family(Family::Mono))
+        .color(p.accent);
     let mode_button = action(el().key("math-mode").size(height, height).center().radius(5.), switch, p)
         .preserve_focus_on_press(true)
         .disabled(d.edit.is_composing())
-        .child(text(mode).font(font(15., 590.).family(Family::Mono)).color(p.accent))
+        .child(mode_label)
         .on_press(|s: &mut State, tx: &mut Tx| {
             if let Some(d) = &mut s.math {
                 d.toggle();
+                session::protect(s, tx);
                 tx.focus(INPUT, false);
             }
         });

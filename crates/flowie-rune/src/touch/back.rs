@@ -13,9 +13,11 @@ fn available(s: &State) -> bool {
         && s.sidebar.calendar.is_none()
         && s.lifting.is_none()
         && !s.fields.values().any(TextEdit::is_composing)
+        && s.math.as_ref().is_none_or(|d| !d.is_composing())
         && s.find.as_ref().is_none_or(|f| !f.input.is_composing())
         && (s.drawer
             || s.find.is_some()
+            || s.math.is_some()
             || s.slash.is_some()
             || !s.selected.is_empty()
             || s.editing.is_some()
@@ -33,6 +35,8 @@ fn commit(s: &mut State, tx: &mut Tx) -> bool {
         s.drawer = false;
     } else if s.find.is_some() {
         s.cancel_find(tx);
+    } else if s.math.is_some() {
+        crate::formula::back(s, tx);
     } else if s.slash.is_some() {
         s.slash = None;
     } else if !s.selected.is_empty() {
@@ -41,7 +45,19 @@ fn commit(s: &mut State, tx: &mut Tx) -> bool {
         } else {
             s.clear_selection();
         }
-    } else if s.editing.is_some() {
+    } else if let Some(id) = s.editing.clone() {
+        // Changing focus drops the bound TextEdit. Keep the draft available
+        // if the edit wasn't accepted by the document (including a query).
+        if let Some(edit) = s.field_key.as_ref().and_then(|k| s.fields.get(k))
+            && s.raw(&id, s.note_mode) != Some(edit.text.as_str())
+        {
+            s.hint(s.tr("Keep this edit open until it is saved.", "当前编辑未保存，请先检查内容。"));
+            return true;
+        }
+        if s.note_mode {
+            s.focus(&id, false, None, tx);
+            return true;
+        }
         // iOS has no Android-style fallback Escape after a leading-edge pan.
         // Dismiss the current editor before leaving the page on either platform.
         s.settle();
@@ -82,4 +98,87 @@ pub(crate) fn ios(root: El, s: &State) -> El {
             commit(s, tx);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        State,
+        edit::field,
+        tests::{Window, click, commit, empty, frame, key},
+    };
+    use rune::{
+        BackGestureEvent::{Cancelled, Committed},
+        Env, Ime, Key, Runtime,
+        runtime::api::RuntimeConfig,
+    };
+
+    fn page(body: &str) -> (Window, String) {
+        let mut s = empty();
+        s.doc.import_text(&format!("- Page\n  - {body}"), None).unwrap();
+        s.refresh(true);
+        s.go(Some(s.rows[0].id.clone()), &mut rune::Tx::default());
+        let id = s.rows[0].id.clone();
+        let mut rt = Runtime::new(s, |s, cx| super::android(crate::view(s, cx), s), (390., 680.), Env::new(true, 1.));
+        rt.configure(RuntimeConfig { on_key_capture: Some(State::keys), ..Default::default() });
+        rt.window_focus(true);
+        frame(&mut rt);
+        (rt, id)
+    }
+
+    fn back(rt: &mut Window) {
+        assert!(rt.back_gesture(Committed));
+        frame(rt);
+        assert!(rt.state.root.is_some());
+    }
+
+    #[test]
+    fn back_protects_math_during_preedit_and_requires_explicit_discard() {
+        let (mut rt, id) = page("前 $x$ 后");
+        let formula = format!("{}-formula-{}", field(&id, false), "前 ".len());
+        click(&mut rt, &formula);
+        back(&mut rt);
+        assert!(rt.state.math.is_none() && rt.state.editing.is_some());
+        key(&mut rt, Key::Function(2));
+        assert!(rt.state.math.is_some());
+        rt.ime(Ime::Preedit("jia".into(), None, vec![]));
+        frame(&mut rt);
+        assert!(!rt.back_gesture(Committed));
+        assert!(rt.state.math.as_ref().unwrap().is_composing());
+        commit(&mut rt, "x+1");
+        click(&mut rt, "math-more");
+        rt.back_gesture(Cancelled);
+        frame(&mut rt);
+        assert!(rt.find("math-copy").is_some());
+        back(&mut rt);
+        assert!(rt.find("math-copy").is_none());
+        back(&mut rt);
+        assert!(rt.find("math-warning").is_some());
+        assert_eq!(rt.state.rows[0].text, "前 $x$ 后");
+        click(&mut rt, "math-apply");
+        assert_eq!(rt.state.rows[0].text, "前 $x+1$ 后");
+    }
+
+    #[test]
+    fn back_keeps_note_then_query_and_never_drops_unaccepted_input() {
+        let (mut rt, id) = page("{{query is:todo}}");
+        rt.update(|s, tx| s.focus(&id, true, None, tx));
+        frame(&mut rt);
+        commit(&mut rt, "备注");
+        back(&mut rt);
+        assert_eq!(rt.state.rows[0].note, "备注");
+        assert!(!rt.state.note_mode && rt.state.editing.as_ref() == Some(&id));
+        rt.update(|s, tx| s.focus(&id, false, Some((15, 15)), tx));
+        frame(&mut rt);
+        commit(&mut rt, " is:open");
+        back(&mut rt);
+        assert!(rt.state.editing.is_none());
+        assert_eq!(rt.state.rows[0].text, "{{query is:todo is:open}}");
+        assert!(rt.find(&format!("query-results-{id}")).is_some());
+        click(&mut rt, &format!("query-{id}"));
+        rt.update(|s, _| s.bind_field(&id, false).unwrap().insert(" extra"));
+        frame(&mut rt);
+        back(&mut rt);
+        assert!(rt.state.fields[&field(&id, false)].text.contains(" extra"));
+    }
 }

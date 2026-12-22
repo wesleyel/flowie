@@ -25,7 +25,7 @@ extern "C" {
     fn request_save() -> Result<(), JsValue>;
 }
 
-fn message(err: JsValue) -> String {
+pub(super) fn message(err: JsValue) -> String {
     err.as_string().unwrap_or_else(|| format!("{err:?}"))
 }
 
@@ -71,7 +71,7 @@ pub fn snapshot() -> Result<Vec<u8>, JsValue> {
     vfs()?.export_db(DB).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-fn preferences() -> Result<web_sys::Storage, String> {
+pub(super) fn preferences() -> Result<web_sys::Storage, String> {
     web_sys::window().ok_or("No browser window")?.local_storage().map_err(message)?.ok_or_else(|| "Browser storage unavailable".to_owned())
 }
 

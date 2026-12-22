@@ -17,6 +17,10 @@ use rune::{Cursor, El, InlineBox, TextStyle, Tx, row, text};
 use crate::{State, edit::field, markup, styles::Palette};
 pub(crate) use active::{decorate_input, mark_field};
 pub(crate) use bar::bar;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) use session::back;
+#[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]
+pub(crate) use session::recovery;
 pub(crate) use session::{Draft, can_close, dollar, keys, previewing, shortcut, slash};
 pub(crate) use vector::Cache;
 use vector::Drawing;

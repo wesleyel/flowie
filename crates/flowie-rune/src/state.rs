@@ -440,10 +440,16 @@ impl State {
         if self.page.is_none() {
             self.root = None
         }
+        let revision = if structure && !self.trash && self.root.is_none() && self.filter.is_empty() {
+            self.row_by_id.revision(&self.doc, &self.tree, &self.rows)
+        } else {
+            None
+        };
         if structure {
             self.nav_tree();
         }
-        let previous = std::mem::take(&mut self.rows);
+        let mut previous = std::mem::take(&mut self.rows);
+        let mut spliced = false;
         if self.trash {
             self.row_by_id.clear();
             self.trashed = self.doc.trashed();
@@ -458,6 +464,13 @@ impl State {
             let nav = Navigation { items: &self.tree, by_id: &self.nav_by_id, current };
             let rows = if let Some((root, collapsed)) = self.preview_folds() {
                 Ok(self.row_by_id.project_link(&mut self.doc, root, collapsed, nav))
+            } else if let Some(()) =
+                revision.and_then(|change| self.row_by_id.patch(&self.doc, &nav, &mut previous, change, &mut self.heights))
+            {
+                // Only physical rows can take this path. Selection does not
+                // need the old aliases unless a mirror was present.
+                spliced = true;
+                Ok(std::mem::take(&mut previous))
             } else {
                 self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone(), nav)
             };
@@ -467,7 +480,9 @@ impl State {
             }
         }
         let branches = crate::outline::branches(&self.rows);
-        self.heights.project(&previous, &self.branches, &self.rows, &branches);
+        if !spliced {
+            self.heights.project(&previous, &self.branches, &self.rows, &branches);
+        }
         self.branches = branches;
         self.retain_selection(&previous);
         drop(previous);

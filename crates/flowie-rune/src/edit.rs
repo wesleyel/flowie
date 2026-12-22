@@ -184,6 +184,7 @@ impl State {
                     self.page = self.doc.bullet(key).ok();
                 }
             }
+            self.row_by_id.after_input(tree, node);
             self.revision = self.revision.wrapping_add(1);
         }
         self.slash = if !note && self.root.as_deref() != Some(id) && self.suggestions().is_some() { Some(0) } else { None };

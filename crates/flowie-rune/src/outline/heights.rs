@@ -36,18 +36,28 @@ impl Heights {
         }
         let same = |i: usize, j: usize| before[i] == after[j] && old[i].tasks == new[j].tasks && old[i].checked == new[j].checked;
         let n = before.len().min(after.len());
-        let mut first = (0..n).take_while(|&i| same(i, i)).count();
+        let first = (0..n).take_while(|&i| same(i, i)).count();
         // A heading moving into or out of slot zero gains/loses its top gap.
-        let mut last = (1..=n.saturating_sub(first.max(1))).take_while(|&k| same(before.len() - k, after.len() - k)).count();
+        let last = (1..=n.saturating_sub(first.max(1))).take_while(|&k| same(before.len() - k, after.len() - k)).count();
         // Rune can extend its virtual list in place for a pure append. A
         // content-only redraw (e.g. paging a query) needn't rescan keys.
         let end = if before.len() == after.len() { n - last } else { n };
-        if after.len() < before.len() || (first..end).any(|i| before[i].node != after[i].node) {
+        let rekey = after.len() < before.len() || (first..end).any(|i| before[i].node != after[i].node);
+        self.splice(before.len(), after.len(), first, last, rekey);
+    }
+
+    pub(super) fn splice(&mut self, before: usize, after: usize, mut first: usize, mut last: usize, rekey: bool) {
+        let index = self.0.get_mut();
+        if index.style.is_none() {
+            return;
+        }
+        debug_assert!(first + last <= before.min(after));
+        if rekey {
             index.keys = index.keys.wrapping_add(1);
         }
         for i in index.dirty.drain(..) {
             first = first.min(i);
-            last = last.min(before.len().saturating_sub(i + 1));
+            last = last.min(before.saturating_sub(i + 1));
         }
         if let Some((a, b)) = index.keep {
             first = first.min(a);
@@ -57,12 +67,16 @@ impl Heights {
         if let Some((i, y)) = index.sample
             && i >= first
         {
-            index.sample = (i >= before.len() - last).then(|| (after.len() - (before.len() - i), y));
+            index.sample = (i >= before - last).then(|| (after - (before - i), y));
         }
     }
 
     pub(crate) fn changed(&mut self, i: usize) {
-        let dirty = &mut self.0.get_mut().dirty;
+        let index = self.0.get_mut();
+        if index.style.is_none() {
+            return;
+        }
+        let dirty = &mut index.dirty;
         if dirty.last() != Some(&i) {
             dirty.push(i);
         }

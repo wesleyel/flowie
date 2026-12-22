@@ -7,6 +7,7 @@ use flowie_doc::numbering::Numbering;
 use std::{collections::HashSet, sync::Arc};
 
 mod page;
+mod patch;
 mod positions;
 mod search;
 pub(crate) use positions::Positions;
@@ -17,6 +18,7 @@ mod tests;
 #[derive(Default)]
 pub(crate) struct RowIndex {
     positions: positions::PagePositions,
+    home: Option<patch::Snapshot>,
     hits: Vec<usize>,
     search: Option<Search>,
 }
@@ -59,6 +61,7 @@ impl Search {
 impl RowIndex {
     pub(crate) fn clear(&mut self) {
         self.positions.clear();
+        self.home = None;
         self.hits.clear();
         self.search = None;
     }
@@ -133,7 +136,13 @@ impl RowIndex {
         let clean = active.is_none() && expanded.is_empty() && !doc.ws.tree.has_mirrors();
         if let Some(range) = scope.clone() {
             match query {
-                None => return Ok(navigation.visible(doc, &mut self.positions, range)),
+                None => {
+                    let rows = navigation.visible(doc, &mut self.positions, range);
+                    if root.is_none() && !doc.hide_completed() && rows.len() == navigation.items.len() {
+                        self.home = Some(patch::Snapshot::new(&doc.ws.tree));
+                    }
+                    return Ok(rows);
+                }
                 Some(q) if clean && !q.is_empty() => {
                     return Ok(self.search_physical(doc, root, navigation, range, q, previous));
                 }

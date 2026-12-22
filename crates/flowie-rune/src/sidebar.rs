@@ -97,20 +97,13 @@ impl SidebarState {
         self.folded = Section::ALL.into_iter().filter(|section| prefs.folded.iter().any(|key| key == section.key())).collect();
     }
 
-    pub(crate) fn reveal(&mut self, tree: &[NavItem], id: &str) {
-        let Some(i) = tree.iter().position(|item| item.id == id) else { return };
+    pub(crate) fn reveal(&mut self, tree: &[NavItem], index: Option<usize>) {
+        let Some(mut item) = index.and_then(|i| tree.get(i)) else { return };
         self.invalidate();
         self.folded.remove(&Section::Pages);
-        // In preorder the nearest preceding row one level up is the parent.
-        let mut depth = tree[i].depth;
-        for item in tree[..i].iter().rev() {
-            if depth == 0 {
-                break;
-            }
-            if item.depth < depth {
-                self.expanded.insert(item.id.clone());
-                depth = item.depth;
-            }
+        while let Some(parent) = item.parent() {
+            item = &tree[parent];
+            self.expanded.insert(item.id.clone());
         }
     }
 
@@ -155,7 +148,7 @@ impl SidebarState {
         } else if self.expanded.remove(id) {
             self.invalidate();
         } else {
-            return tree[..i].iter().rev().find(|item| item.depth < tree[i].depth).map(|parent| parent.id.as_str());
+            return item.parent().map(|parent| tree[parent].id.as_str());
         }
         None
     }
@@ -700,10 +693,12 @@ mod tests {
     }
 
     fn tree() -> Vec<NavItem> {
-        [("a", 0, true), ("b", 1, true), ("c", 2, false), ("d", 1, false), ("e", 0, false)]
+        let mut tree: Vec<_> = [("a", 0, true), ("b", 1, true), ("c", 2, false), ("d", 1, false), ("e", 0, false)]
             .into_iter()
             .map(|(id, depth, has_children)| NavItem::new(id.to_owned(), id.to_owned(), depth, has_children))
-            .collect()
+            .collect();
+        NavItem::set_ends(&mut tree);
+        tree
     }
 
     #[test]
@@ -712,9 +707,10 @@ mod tests {
         let mut state = SidebarState::default();
         assert_eq!(state.visible(&tree), [0, 4]);
         state.folded.insert(Section::Pages);
-        state.reveal(&tree, "missing");
+        state.reveal(&tree, None);
+        state.reveal(&tree, Some(tree.len()));
         assert!(state.visible(&tree).is_empty());
-        state.reveal(&tree, "c");
+        state.reveal(&tree, Some(2));
         assert_eq!(state.visible(&tree), [0, 1, 2, 3, 4]);
         assert_eq!(state.expanded.len(), 2);
         state.toggle("a");

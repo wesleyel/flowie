@@ -1,72 +1,112 @@
 //! Rune's page and navigation tree usually show the same string under the
 //! same ID. Keep one immutable snapshot until either view actually diverges.
-use super::Positions;
+use super::{Positions, heights::Width};
 use flowie_core::{BlockKind, NodeId};
 use flowie_doc::api::{ImageView, RowRef};
-use std::{ops::Deref, rc::Rc};
+use std::{cell::OnceCell, ops::Deref, rc::Rc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub id: String,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct Content {
     pub node: NodeId,
-    pub id: String,
+    identity: OnceCell<Box<Identity>>,
     pub text: String,
 }
 
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        self.node == other.node && self.text == other.text
+    }
+}
+
+impl Eq for Content {}
+
+// The virtualizer and the reverse index operate on the binary UUID. Format
+// the canonical ID only for controls, commands and selected rows that need it.
+impl Deref for Content {
+    type Target = Identity;
+
+    fn deref(&self) -> &Identity {
+        self.identity.get_or_init(|| Box::new(Identity { id: self.node.to_string() }))
+    }
+}
+
 impl Content {
-    fn replace(this: &mut Rc<Self>, text: &str) {
+    fn new(node: NodeId, text: String) -> Self {
+        Self { node, text, identity: OnceCell::new() }
+    }
+
+    fn replace(this: &mut Rc<Self>, text: &str) -> bool {
         if this.text == text {
-            return;
+            return false;
         }
         if let Some(content) = Rc::get_mut(this) {
             text.clone_into(&mut content.text);
         } else {
-            *this = Rc::new(Self { node: this.node, id: this.id.clone(), text: text.to_owned() });
+            *this = Rc::new(Self::new(this.node, text.to_owned()));
         }
+        true
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct NavItem {
     pub title: Title,
+    width: OnceCell<Width>,
     pub depth: usize,
     pub has_children: bool,
     // The physical tree stores nodes in u32 slots. Both counts fit even
     // when the entire document is a single branch.
     pub(super) child_count: u32,
     pub(super) end: u32,
+    parent: u32,
 }
 
 impl NavItem {
     pub(crate) fn from_node(node: NodeId, title: String, depth: usize, children: usize) -> Self {
         Self {
-            title: Title(Rc::new(Content { node, id: node.to_string(), text: title })),
+            title: Title(Rc::new(Content::new(node, title))),
+            width: OnceCell::new(),
             depth,
             has_children: children != 0,
             child_count: children as u32,
             end: 0,
+            parent: 0,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn new(id: String, title: String, depth: usize, has_children: bool) -> Self {
-        let mut item = Self::from_node(flowie_core::ROOT, title, depth, usize::from(has_children));
-        Rc::get_mut(&mut item.title.0).unwrap().id = id;
+        let item = Self::from_node(flowie_core::ROOT, title, depth, usize::from(has_children));
+        item.title.0.identity.set(Box::new(Identity { id })).unwrap();
         item
     }
 
-    /// Close each branch once, even on a deeply nested page.
+    /// Close each branch once. Its direct children get a backlink so revealing
+    /// a distant page never needs to walk past all its preceding siblings.
     pub(crate) fn set_ends(items: &mut [Self]) {
         for i in (0..items.len()).rev() {
             let mut end = i + 1;
             while end < items.len() && items[end].depth > items[i].depth {
+                items[end].parent = i as u32;
                 end = items[end].end as usize;
             }
             items[i].end = end as u32;
         }
     }
 
+    pub(crate) fn parent(&self) -> Option<usize> {
+        (self.depth > 0).then_some(self.parent as usize)
+    }
+
     pub(crate) fn rename(&mut self, title: &str) {
-        Content::replace(&mut self.title.0, title);
+        if Content::replace(&mut self.title.0, title) {
+            self.width.take();
+        }
     }
 }
 
@@ -145,6 +185,7 @@ impl PartialEq<&str> for Note {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RowView {
     content: Rc<Content>,
+    pub(super) width: Width,
     pub note: Note,
     pub image: Option<Box<ImageView>>,
     pub child_count: u32,
@@ -167,8 +208,11 @@ impl Deref for RowView {
 
 impl RowView {
     pub(crate) fn update(&mut self, text: &str, note: &str) {
-        Content::replace(&mut self.content, text);
+        if Content::replace(&mut self.content, text) {
+            self.width = Width::OTHER;
+        }
         if self.note.as_str() != note {
+            self.width = Width::OTHER;
             self.note = Note(note.into());
         }
     }
@@ -185,16 +229,22 @@ impl RowView {
         // Navigation strips markup and uses the first line. An editor must
         // always receive the complete source, even for hidden delimiters,
         // aliases, or a title awaiting a sync update.
+        let mut width = Width::OTHER;
         let content = match item {
-            Some(item) if item.title.as_str() == row.source.text => Rc::clone(&item.title.0),
-            _ => Rc::new(Content {
-                node: row.id,
-                id: item.map_or_else(|| row.id.to_string(), |v| v.id.clone()),
-                text: row.source.text.clone(),
-            }),
+            Some(item) if item.title.as_str() == row.source.text => {
+                if row.child_count == 0
+                    && row.source.note.is_empty()
+                    && matches!(row.source.kind, BlockKind::Bullet | BlockKind::Paragraph | BlockKind::Todo | BlockKind::Numbered)
+                {
+                    width = *item.width.get_or_init(|| Width::plain(&row.source.text));
+                }
+                Rc::clone(&item.title.0)
+            }
+            _ => Rc::new(Content::new(row.id, row.source.text.clone())),
         };
         RowView {
             content,
+            width,
             depth: row.depth,
             note: Note(row.source.note.as_str().into()),
             kind: Kind(row.source.kind),
@@ -230,6 +280,39 @@ impl PartialEq<flowie_doc::api::RowView> for RowView {
 mod tests {
     use super::*;
     use crate::tests::empty;
+
+    #[test]
+    fn projection_and_indexing_do_not_format_unmounted_ids() {
+        let mut s = empty();
+        s.doc.import_text(&"- line\n".repeat(480), None).unwrap();
+        s.refresh(true);
+        assert!(s.rows.iter().all(|r| r.identity.get().is_none()));
+        let id = s.rows[113].node.to_string();
+        assert_eq!(s.row_by_id.get(&id), Some(&113));
+        assert_eq!(s.tree[113].id, id);
+        assert_eq!(s.rows[113].id, id);
+        assert_eq!(s.rows.iter().filter(|r| r.identity.get().is_some()).count(), 1);
+        let original = s.rows[42].content.as_ref().clone();
+        assert_eq!(s.rows[42].id, original.node.to_string());
+        assert_eq!(&original, s.rows[42].content.as_ref());
+
+        s.prefs.sidebar = false;
+        let rt = crate::tests::window(s, (920., 540.));
+        assert!(rt.state.rows[0].identity.get().is_some());
+        assert!(rt.state.rows[420].identity.get().is_none());
+    }
+
+    #[test]
+    fn opening_a_distant_page_only_needs_the_ancestor_labels() {
+        let mut s = empty();
+        s.doc.import_text(&format!("- page\n{}", "  - leaf\n".repeat(480)), None).unwrap();
+        s.refresh(true);
+        let id = s.tree.last().unwrap().node.to_string();
+        s.go(Some(id.clone()), &mut rune::Tx::default());
+        assert_eq!(s.root.as_ref(), Some(&id));
+        assert!(s.tree[0].identity.get().is_some());
+        assert!(s.tree[1..].iter().all(|item| item.identity.get().is_none()));
+    }
 
     #[test]
     fn labels_share_plain_text_without_exposing_markup_or_truncating_source() {

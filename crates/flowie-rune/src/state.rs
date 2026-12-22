@@ -428,7 +428,7 @@ impl State {
         }
         NavItem::set_ends(&mut self.tree);
         if let Some(id) = self.root.as_deref() {
-            self.sidebar.reveal(&self.tree, id);
+            self.sidebar.reveal(&self.tree, self.nav_by_id.get(id).copied());
         }
         self.recent.retain(|id| self.doc.bullet(id).is_ok());
     }
@@ -562,7 +562,7 @@ impl State {
             self.recent.retain(|x| x != id);
             self.recent.insert(0, id.to_owned());
             self.recent.truncate(12);
-            self.sidebar.reveal(&self.tree, id);
+            self.sidebar.reveal(&self.tree, self.nav_by_id.get(id).copied());
         }
         self.refresh(false);
         self.save_local();

@@ -19,6 +19,37 @@ fn paragraph_estimates_keep_wide_text_notes_and_explicit_breaks_distinct() {
 }
 
 #[test]
+fn cached_body_width_matches_full_layout_and_expires_on_content_changes() {
+    let mut s = fixture("- English 中文😀\n- folder\n  - 宽度\n- {{query is:todo}}\n- ## section");
+    let id = s.rows[0].id.clone();
+    let compare = |s: &mut State| {
+        for width in [360., 820., 1220.] {
+            for size in [14., 15.5, 22.] {
+                s.prefs.font_size = size;
+                let m = Metrics::new(width, 720., width < 760., width < 760., false);
+                let grid = m.outline_grid(size);
+                s.heights.prepare(s, m, grid);
+                for (i, row) in s.rows.iter().enumerate() {
+                    assert_eq!(s.heights.seed(i), estimate(s, row, m, grid, i));
+                }
+            }
+        }
+    };
+    assert!(s.rows[0].width.units().is_some());
+    assert!(s.rows[1].width.units().is_none());
+    compare(&mut s);
+    for text in ["短句".repeat(40), "x".repeat(600), "a\tb".into(), "two\nlines".into(), "again".into()] {
+        s.doc.set_text(&id, &text).unwrap();
+        s.refresh(true);
+        compare(&mut s);
+    }
+    s.doc.set_note(&id, "line 1\nline 2").unwrap();
+    s.refresh(true);
+    assert!(s.rows[0].width.units().is_none());
+    compare(&mut s);
+}
+
+#[test]
 fn appends_keep_the_virtual_prefix_version_but_reorders_invalidate_it() {
     let mut s = fixture("- First\n- Second");
     let versions = update(&s, 940.);

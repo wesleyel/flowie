@@ -42,7 +42,7 @@ impl Heights {
         // Rune can extend its virtual list in place for a pure append. A
         // content-only redraw (e.g. paging a query) needn't rescan keys.
         let end = if before.len() == after.len() { n - last } else { n };
-        if after.len() < before.len() || (first..end).any(|i| before[i].id != after[i].id) {
+        if after.len() < before.len() || (first..end).any(|i| before[i].node != after[i].node) {
             index.keys = index.keys.wrapping_add(1);
         }
         for i in index.dirty.drain(..) {
@@ -74,13 +74,24 @@ impl Heights {
         let mut index = self.0.borrow_mut();
         let index = &mut *index;
         let style = (grid, s.prefs.font_size, s.prefs.compact);
+        let body = scaled(s.prefs.font_size, super::BASE, 24., 400.);
+        let base = super::row_height(&s.prefs, body.line_height).max(if m.touch { 44. } else { 0. });
+        let height = |i: usize| {
+            let row = &s.rows[i];
+            if let Some(units) = row.width.units() {
+                let cells = grid.body_width(row.depth) / body.size;
+                base + ((units / cells).ceil().max(1.) - 1.) * body.line_height
+            } else {
+                estimate(s, row, m, grid, i)
+            }
+        };
         let keep = index.keep.take();
         if index.style != Some(style) || keep == Some((0, 0)) && !index.seeds.is_empty() {
             // Same-length full replacements would otherwise call Fenwick::set
             // on every row. Bulk construction is linear.
             index.style = Some(style);
             index.seeds.clear();
-            index.seeds.extend(s.rows.iter().enumerate().map(|(i, r)| estimate(s, r, m, grid, i)));
+            index.seeds.extend((0..s.rows.len()).map(height));
             index.map.reset_from_slice(&index.seeds);
             index.version = index.version.wrapping_add(1);
             index.dirty.clear();
@@ -90,12 +101,12 @@ impl Heights {
             if old.is_empty() && old.start == index.seeds.len() {
                 // With a stable prefix version Rune asks only for new heights.
                 let start = old.start;
-                index.seeds.extend(new.map(|i| estimate(s, &s.rows[i], m, grid, i)));
+                index.seeds.extend(new.map(height));
                 if index.seeds.len() > start {
                     index.map.splice(old, index.seeds[start..].iter().map(|&h| f64::from(h)).collect());
                 }
             } else if !old.is_empty() || !new.is_empty() {
-                let heights: Vec<_> = new.map(|i| estimate(s, &s.rows[i], m, grid, i)).collect();
+                let heights: Vec<_> = new.map(height).collect();
                 index.map.splice(old.clone(), heights.iter().map(|&h| f64::from(h)).collect());
                 index.seeds.splice(old, heights);
                 index.version = index.version.wrapping_add(1);
@@ -108,7 +119,7 @@ impl Heights {
             if s.editing.as_ref() == Some(&r.id) {
                 continue;
             }
-            let h = estimate(s, r, m, grid, i);
+            let h = height(i);
             if index.seeds[i] != h {
                 index.seeds[i] = h;
                 index.map.set(i, f64::from(h));
@@ -188,6 +199,43 @@ impl State {
     }
 }
 
+/// Half-em counts for simple paragraphs fit in the row's existing padding.
+/// Long text, code, queries, task progress, images and notes keep the full
+/// estimator. Mounted rows always use the measured Rune layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Width(u8);
+
+impl Width {
+    pub(super) const OTHER: Self = Self(u8::MAX);
+
+    pub(super) fn plain(text: &str) -> Self {
+        if text.len() >= 2 * usize::from(u8::MAX)
+            || text.as_bytes().contains(&b'\t')
+            || text.as_bytes().contains(&b'\n')
+            || text.trim_start().starts_with("{{")
+        {
+            return Self::OTHER;
+        }
+        let (wide, narrow) = counts(text);
+        Self(u8::try_from(2 * wide + narrow).unwrap_or(u8::MAX))
+    }
+
+    fn units(self) -> Option<f32> {
+        (self != Self::OTHER).then_some(f32::from(self.0) * 0.5)
+    }
+}
+
+fn counts(raw: &str) -> (usize, usize) {
+    if raw.is_ascii() {
+        return (0, raw.len());
+    }
+    // Two continuation bytes per CJK character estimate the wide portion
+    // of mixed text. Cap at the scalar count for non-BMP scripts and emoji.
+    let chars = raw.chars().count();
+    let wide = ((raw.len() - chars) / 2).min(chars);
+    (wide, chars - wide)
+}
+
 fn lines(raw: &str, width: f32, style: TextStyle, code: bool) -> f32 {
     let width = width.max(1.);
     if !raw.as_bytes().contains(&b'\n') && !raw.as_bytes().contains(&b'\t') {
@@ -197,17 +245,8 @@ fn lines(raw: &str, width: f32, style: TextStyle, code: bool) -> f32 {
         }
         // Rune will replace this estimate with shaped line boxes on mount.
         // Do not tokenize entire hidden paragraphs on every fold or filter.
-        // Two continuation bytes per CJK character give a cheap estimate of
-        // the wide portion of mixed paragraphs. Cap at the scalar count for
-        // non-BMP scripts and emoji. ASCII prose includes spaces.
-        let narrow = if code { 0.60 } else { 0.50 };
-        let units = if raw.is_ascii() {
-            raw.len() as f32 * narrow
-        } else {
-            let chars = raw.chars().count();
-            let wide = ((raw.len() - chars) / 2).min(chars);
-            wide as f32 + (chars - wide) as f32 * narrow
-        };
+        let (wide, narrow) = counts(raw);
+        let units = wide as f32 + narrow as f32 * if code { 0.60 } else { 0.50 };
         return (units / cells).ceil().max(1.);
     }
     // Keep explicit line breaks, indentation and tabs in notes and code.

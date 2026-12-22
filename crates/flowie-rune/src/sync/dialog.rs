@@ -1,15 +1,15 @@
 use flowie_doc::SyncPhase;
 use rune::{Align, Autocapitalize, Autofill, Color, Cursor, El, EnterKeyHint, InputMode, ScrollSpec, Tx, col, row, text, text_input};
 
-use super::{Issue, Session, close, start, stop};
+use super::{Issue, Session, close, lost, start, stop};
 use crate::State;
 use crate::styles::{Palette, font, icon};
 
-fn line(value: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {
+pub(super) fn line(value: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {
     text(value.into()).font(font(size, weight)).color(ink)
 }
 
-fn button(key: &'static str, name: &'static str, p: Palette) -> El {
+pub(super) fn button(key: &'static str, name: &'static str, p: Palette) -> El {
     row()
         .key(key)
         .role("button")
@@ -23,6 +23,11 @@ fn button(key: &'static str, name: &'static str, p: Palette) -> El {
         .tab_always(true)
         .press_on_return()
         .focus_ring(2., -2., p.accent)
+        .on_focus_change(move |_: &mut State, focused, tx| {
+            if focused {
+                tx.scroll_into_view(key);
+            }
+        })
 }
 
 fn field(input: El, key: &'static str, label: &'static str, p: Palette) -> El {
@@ -58,13 +63,13 @@ fn settings(s: &State, p: Palette) -> El {
         .placeholder("https://sync.example.com", p.faint)
         .input_mode(InputMode::Url)
         .enter_key_hint(EnterKeyHint::Next)
-        .on_edit_opt(|s: &mut State| (s.sync.visible && s.sync.session.is_none()).then_some(&mut s.sync.server))
+        .on_edit_opt(|s: &mut State| (s.sync.visible && s.sync.review.is_none() && s.sync.session.is_none()).then_some(&mut s.sync.server))
         .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("sync-token", false));
     let token = text_input(&s.sync.token, font(16., 430.))
         .secure()
         .placeholder(s.tr("Paste your device token", "粘贴设备令牌"), p.faint)
         .enter_key_hint(EnterKeyHint::Done)
-        .on_edit_opt(|s: &mut State| (s.sync.visible && s.sync.session.is_none()).then_some(&mut s.sync.token))
+        .on_edit_opt(|s: &mut State| (s.sync.visible && s.sync.review.is_none() && s.sync.session.is_none()).then_some(&mut s.sync.token))
         .on_submit(|_: &mut State, tx: &mut Tx| tx.blur());
     let notice = s.tr(
         "Sync uploads all notes and images to this server. Edits and deletions merge both ways. Only connect to a server you trust.",
@@ -178,22 +183,29 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
     if !s.sync.visible {
         return None;
     }
-    let title = s.tr("Self-hosted sync", "自建服务器同步");
+    let reviewing = s.sync.review.is_some();
+    let title = if reviewing { s.tr("Conflict copies", "冲突副本") } else { s.tr("Self-hosted sync", "自建服务器同步") };
     let edge = if narrow || height < 430. { 8. } else { 22. };
     let pad = if narrow { 16. } else { 22. };
-    let body = match &s.sync.session {
-        Some(session) => status(s, session, p),
-        None => settings(s, p),
+    let leading = if reviewing {
+        button("sync-copy-back", s.tr("Back", "返回"), p)
+            .w(44.)
+            .hover_fill(p.hover)
+            .press_fill(p.selected)
+            .child(icon("chevron-left", 18., p.muted))
+            .on_press(lost::back)
+    } else {
+        icon("cloud", 20., p.accent)
     };
     let header = row()
         .w_full()
-        .h(60.)
+        .h(if reviewing && height < 310. { 46. } else { 60. })
         .center_y()
-        .pl(pad)
+        .pl(if reviewing { 6. } else { pad })
         .pr(10.)
         .gap(9.)
-        .child(icon("cloud", 20., p.accent))
-        .child(line(title, 19., 620., p.text).role("heading").level(2).grow(1.).truncate())
+        .child(leading)
+        .child(line(title, 19., 620., p.text).role("heading").level(2).grow(1.).min_w(0.).truncate())
         .child(
             button("sync-close", s.tr("Close", "关闭"), p)
                 .w(44.)
@@ -202,7 +214,7 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
                 .child(icon("x", 17., p.muted))
                 .on_press(close),
         );
-    let panel = p
+    let mut panel = p
         .floating(col(), true)
         .key("sync-dialog")
         .role("dialog")
@@ -210,8 +222,20 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
         .w((width - 2. * edge).clamp(0., 488.))
         .max_h((height - 2. * edge).max(0.))
         .modal_tx(true, close)
-        .on_escape(close)
-        .child(header)
-        .child(col().key("sync-scroll").w_full().shrink().min_h(0.).scroll(ScrollSpec::default()).child(body.px(pad).pt(2.).pb(pad)));
+        .child(header);
+    if let Some(review) = &s.sync.review {
+        panel = lost::view(s, review, p, panel, pad);
+    } else {
+        let mut body = match &s.sync.session {
+            Some(session) => status(s, session, p),
+            None => settings(s, p),
+        };
+        if let Some(entry) = lost::entry(s, p) {
+            body = col().w_full().gap(12.).child(entry).child(body);
+        }
+        panel = panel
+            .on_escape(close)
+            .child(col().key("sync-scroll").w_full().shrink().min_h(0.).scroll(ScrollSpec::default()).child(body.px(pad).pt(2.).pb(pad)));
+    }
     Some(col().key("sync-backdrop").pin(Some(0.), Some(0.), Some(0.), Some(0.)).center().padding(edge).fill(p.scrim()).child(panel))
 }

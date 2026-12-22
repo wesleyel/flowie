@@ -19,6 +19,7 @@ mod android;
 #[cfg(not(target_family = "wasm"))]
 mod backend;
 mod dialog;
+mod lost;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
 mod tutorial;
@@ -35,11 +36,12 @@ pub(crate) struct Sync {
     token: TextEdit,
     issue: Option<Issue>,
     session: Option<Session>,
+    review: Option<Arc<lost::Review>>,
 }
 
 impl Default for Sync {
     fn default() -> Self {
-        Self { visible: false, server: TextEdit::default(), token: TextEdit::default().secure(), issue: None, session: None }
+        Self { visible: false, server: TextEdit::default(), token: TextEdit::default().secure(), issue: None, session: None, review: None }
     }
 }
 
@@ -141,12 +143,16 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 
 fn close(s: &mut State, tx: &mut Tx) {
     s.sync.visible = false;
+    s.sync.review = None;
     s.sync.issue = None;
     s.sync.clear_token();
     s.restore_focus(tx);
 }
 
 fn stop(s: &mut State, tx: &mut Tx) {
+    if s.sync.review.is_some() {
+        return;
+    }
     s.sync.session = None;
     s.sync.clear_token();
     s.sync.issue = None;
@@ -154,7 +160,13 @@ fn stop(s: &mut State, tx: &mut Tx) {
 }
 
 fn start(s: &mut State, tx: &mut Tx) {
-    if !s.sync.visible || s.blocked || s.sync.session.is_some() || s.sync.server.is_composing() || s.sync.token.is_composing() {
+    if !s.sync.visible
+        || s.blocked
+        || s.sync.review.is_some()
+        || s.sync.session.is_some()
+        || s.sync.server.is_composing()
+        || s.sync.token.is_composing()
+    {
         return;
     }
     let Some(server) = endpoint(&s.sync.server.text) else {

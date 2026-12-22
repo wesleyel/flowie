@@ -76,6 +76,7 @@ pub(crate) enum Action {
     Help,
     NewPage,
     Create,
+    QuickCapture,
     AddTask,
     Today,
     Home,
@@ -126,6 +127,7 @@ pub(super) const COMMANDS: &[Action] = &[
     Action::FindNext,
     Action::FindPrevious,
     Action::Create,
+    Action::QuickCapture,
     Action::NewPage,
     Action::AddTask,
     Action::Back,
@@ -273,6 +275,7 @@ impl Action {
             NewPage => ("new-page", "file-plus", "New page", "新建页面"),
             Create => ("create", "plus", "Add bullet", "添加条目"),
             AddTask => ("add-task", "square-check", "Add task", "添加待办"),
+            QuickCapture => ("quick-capture", "notebook-pen", "Quick capture", "快捷录入"),
             Today => ("today", "calendar", "Today’s journal", "今日日记"),
             Home => ("home", "house", "Go home", "返回首页"),
             Trash => ("trash", "trash-2", "Open trash", "打开回收站"),
@@ -404,6 +407,7 @@ impl Action {
             Levels(_) => !s.trash && s.filter.is_empty() && s.folded.is_some(),
             StepDepth(_) => s.can_step_depth(),
             SelectAll => !s.trash && !s.rows.is_empty(),
+            QuickCapture => crate::capture::available(s),
             Sync => !s.blocked,
             Exchange | Import | Paste => !s.trash && !s.blocked,
             Images => !s.trash && !s.blocked && s.images_available(),
@@ -432,6 +436,7 @@ impl Action {
             Commands => return switch_panel(s, Panel::Commands, tx),
             Appearance => return switch_panel(s, Panel::Appearance, tx),
             Help => return switch_panel(s, Panel::Help, tx),
+            QuickCapture => return crate::capture::open(s, tx),
             Sync => {
                 crate::sync::open(s, tx);
                 return;

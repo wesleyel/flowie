@@ -33,6 +33,7 @@ pub(crate) enum Panel {
     Templates,
     EditTemplate(u64, flowie_core::template::TemplateEntry),
     Appearance,
+    Capture,
     Exchange,
     Package,
     More,
@@ -74,6 +75,14 @@ impl Overlay {
 
     pub(crate) fn appearance_open(&self) -> bool {
         self.panel == Some(Panel::Appearance)
+    }
+
+    pub(crate) fn capture_open(&self) -> bool {
+        self.panel == Some(Panel::Capture)
+    }
+
+    pub(crate) fn allows_capture(&self) -> bool {
+        matches!(self.panel, None | Some(Panel::Commands | Panel::More)) && !self.query.is_composing() && self.recording.is_none()
     }
 
     pub(crate) fn visible(&self) -> bool {
@@ -195,6 +204,12 @@ fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let next = match Action::from_event(s, ev, tx) {
+        Some(Action::QuickCapture) if crate::capture::available(s) => {
+            if !tx.key_repeat() {
+                crate::capture::open(s, tx);
+            }
+            return true;
+        }
         Some(Action::Commands) => Panel::Commands,
         Some(Action::Search) => Panel::Search,
         Some(Action::Appearance) => Panel::Appearance,
@@ -273,6 +288,10 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>, p: Palette, width: f32, heigh
         Panel::EditTemplate(_, entry) => {
             backdrop = backdrop.justify_center();
             templates::sheet(s, p, entry, narrow).w(available.min(440.)).max_h(max_h)
+        }
+        Panel::Capture => {
+            backdrop = backdrop.justify_center();
+            crate::capture::view(s, p, available.min(552.), max_h)
         }
         Panel::Exchange => {
             backdrop = backdrop.justify_center();

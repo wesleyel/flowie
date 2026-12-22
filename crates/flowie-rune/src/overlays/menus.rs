@@ -7,7 +7,7 @@ use rune::{El, FocusGroupAxis, Key, col};
 
 const PAGE: &[&[Action]] = &[
     &[Action::Search, Action::FindHere, Action::Commands],
-    &[Action::Create, Action::NewPage, Action::AddTask, Action::Templates],
+    &[Action::Create, Action::QuickCapture, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
     &[Action::ContentWidth, Action::TypewriterMode, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],

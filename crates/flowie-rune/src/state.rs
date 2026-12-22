@@ -115,6 +115,7 @@ pub struct State {
     pub(crate) images: crate::picture::Cache,
     pub(crate) doc: Outline,
     pub(crate) store: Storage,
+    pub(crate) capture: crate::capture::Capture,
     pub(crate) sync: crate::sync::Sync,
     pub(crate) prefs: Prefs,
     pub(crate) root: Option<String>,
@@ -223,6 +224,7 @@ impl State {
         };
         let recent = prefs.recent.iter().filter(|id| doc.bullet(id).is_ok()).cloned().collect();
         let mut state = Self {
+            capture: Default::default(),
             sync: Default::default(),
             app_handle: None,
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -329,6 +331,7 @@ impl State {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         crate::agent::stop(self);
         self.transfers = Default::default();
+        self.capture = Default::default();
         // Cancel the transport before the final barrier. Late replies must
         // not enqueue more document changes after the writer has flushed.
         self.sync = Default::default();

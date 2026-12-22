@@ -30,6 +30,7 @@ const COMMON: &[(Action, Chord)] = &[
     (ToggleDark, command('l').with(Shift)),
     (NewPage, command('n').with(Shift)),
     (Create, command('n')),
+    (QuickCapture, command(' ').with(Shift)),
     (Home, command('h').with(Shift)),
     (Today, command('j')),
     (Today, command('t').with(Shift)),

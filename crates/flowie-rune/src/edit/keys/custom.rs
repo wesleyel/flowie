@@ -66,6 +66,7 @@ pub(crate) const FORMATTING: &[(Action, &str)] = &[
 ];
 pub(crate) const EDITING: &[(Action, &str)] = &[
     (Create, "rune.create"),
+    (QuickCapture, "quick-capture"),
     (NewPage, "rune.new-page"),
     (AddTask, "rune.add-task"),
     (MoveUp, "move-up"),

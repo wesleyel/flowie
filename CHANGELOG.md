@@ -45,6 +45,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Typewriter mode** — Keep the line you are writing near the middle of the page. Scroll freely to reread, then resume typing to follow the caret again.
   - **Step through levels** — Use Expand one more level or Collapse one level on uneven branches. Folded selections stay on their visible parents.
   - **Add a link to selected text** — Use the selection toolbar to insert a link and type its address. The toolbar shows which styles are already active.
+  - **Quick capture** — Press Ctrl+Shift+Space or ⌘⇧Space to jot down an outline and paste images. Choose a destination and return to your previous caret after saving.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

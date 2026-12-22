@@ -8,6 +8,7 @@ pub use agent::run as run_mcp;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod bench;
 mod calendar;
+mod capture;
 mod chrome;
 mod compose;
 mod edit;

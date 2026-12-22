@@ -19,6 +19,9 @@ use std::sync::Arc;
 pub(crate) struct Prefs {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     pub(crate) agent: crate::agent::Config,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saved_sync: Option<crate::sync::Grant>,
     pub navigation: Option<crate::sidebar::SidebarPrefs>,
     pub dark: bool,
     pub follow_system: bool,
@@ -48,6 +51,8 @@ impl Default for Prefs {
         Self {
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
             agent: Default::default(),
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            saved_sync: None,
             navigation: None,
             dark: false,
             follow_system: false,
@@ -353,7 +358,7 @@ impl State {
         self.capture = Default::default();
         // Cancel the transport before the final barrier. Late replies must
         // not enqueue more document changes after the writer has flushed.
-        self.sync = Default::default();
+        crate::sync::shutdown(self);
         self.flush();
     }
 
@@ -376,6 +381,7 @@ impl State {
             && crate::formula::can_close(self)
             && crate::capture::can_close(self)
             && crate::overlays::tag::can_close(self)
+            && crate::sync::can_close(self)
         {
             rune::CloseResponse::Close
         } else {
@@ -388,6 +394,7 @@ impl State {
             && crate::formula::can_close(self)
             && crate::capture::can_close(self)
             && crate::overlays::tag::can_close(self)
+            && crate::sync::can_close(self)
         {
             rune::QuitResponse::Quit
         } else {

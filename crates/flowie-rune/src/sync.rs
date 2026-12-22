@@ -1,5 +1,5 @@
-//! The Flowie server session is opt-in. Only the server's normalized URL and
-//! the document engine's usual sync metadata go to SQLite. Credentials do not.
+//! Server sessions are opt-in. On desktop only the opaque remote identity
+//! goes to SQLite. Remembering credentials requires a separate opt-in.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,6 +18,8 @@ use crate::State;
 mod android;
 #[cfg(not(target_family = "wasm"))]
 mod backend;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod desktop;
 mod dialog;
 mod lost;
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -26,6 +28,8 @@ mod tutorial;
 #[cfg(target_family = "wasm")]
 mod web;
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) use desktop::{Book, Grant};
 pub(crate) use dialog::view;
 
 const ZONE: &str = "outline";
@@ -37,11 +41,25 @@ pub(crate) struct Sync {
     issue: Option<Issue>,
     session: Option<Session>,
     review: Option<Arc<lost::Review>>,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    desktop: desktop::Desktop,
 }
 
 impl Default for Sync {
     fn default() -> Self {
-        Self { visible: false, server: TextEdit::default(), token: TextEdit::default().secure(), issue: None, session: None, review: None }
+        let server = TextEdit::default();
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        let server = server.secure();
+        Self {
+            visible: false,
+            server,
+            token: TextEdit::default().secure(),
+            issue: None,
+            session: None,
+            review: None,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            desktop: Default::default(),
+        }
     }
 }
 
@@ -142,6 +160,8 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 }
 
 fn close(s: &mut State, tx: &mut Tx) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    desktop::close(s);
     s.sync.visible = false;
     s.sync.review = None;
     s.sync.issue = None;
@@ -154,9 +174,29 @@ fn stop(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.sync.session = None;
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    desktop::stop(s);
     s.sync.clear_token();
     s.sync.issue = None;
     tx.focus("sync-close", false);
+}
+
+pub(crate) fn shutdown(s: &mut State) {
+    s.sync = Sync::default();
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    s.sync.desktop.prevent_restart();
+}
+
+pub(crate) fn can_close(s: &mut State) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        desktop::can_close(s)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = s;
+        true
+    }
 }
 
 fn start(s: &mut State, tx: &mut Tx) {
@@ -180,15 +220,27 @@ fn start(s: &mut State, tx: &mut Tx) {
         tx.focus("sync-token", false);
         return;
     }
-    let Some(handle) = s.app_handle.clone() else {
+    if s.app_handle.is_none() {
         s.sync.issue = Some(Issue::Unavailable);
         return;
-    };
+    }
     if s.doc.flush().is_err() {
         s.sync.issue = Some(Issue::Storage);
         return;
     }
+    let token = token.to_owned();
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if desktop::saving(s, &server, &token, tx) {
+        return;
+    }
+    connect(s, tx, server, &token);
+}
 
+fn connect(s: &mut State, tx: &mut Tx, server: String, token: &str) {
+    let Some(handle) = s.app_handle.clone() else {
+        s.sync.issue = Some(Issue::Unavailable);
+        return;
+    };
     #[cfg(target_os = "android")]
     let client = if server.starts_with("https://") {
         let Some(client) = android::issuers().and_then(|roots| HttpBackend::new_android_no_redirects(&server, ZONE, token, roots)) else {
@@ -205,6 +257,7 @@ fn start(s: &mut State, tx: &mut Tx) {
     #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     let connect = || HttpBackend::new_no_redirects(&server, ZONE, token);
 
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     s.doc.ws.use_remote(&format!("{server}#{ZONE}"));
     let live = Arc::new(AtomicBool::new(true));
     #[cfg(target_family = "wasm")]
@@ -227,8 +280,18 @@ fn start(s: &mut State, tx: &mut Tx) {
     };
     s.sync.clear_token();
     s.sync.issue = None;
-    s.sync.server = TextEdit::new(server);
-    tx.focus("sync-stop", false);
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        s.sync.server = TextEdit::new(server);
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        s.sync.desktop.host = desktop::host(&server);
+        s.sync.server = TextEdit::default().secure();
+    }
+    if s.sync.visible && s.sync.review.is_none() {
+        tx.focus("sync-stop", false);
+    }
     attach(s, driver, live);
 }
 
@@ -247,6 +310,8 @@ fn composing(s: &State) -> bool {
 /// Cancelling an IME need not write to the document. Rune polls after input,
 /// so a completed fetch can resume without waiting for a subsequent edit.
 pub(crate) fn resume(s: &mut State, _: f64, _: &mut Tx) -> bool {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    desktop::startup(s);
     let Some(session) = &s.sync.session else { return false };
     if !session.pending || composing(s) || (s.math.is_some() && session.tutorial.is_some()) {
         return false;

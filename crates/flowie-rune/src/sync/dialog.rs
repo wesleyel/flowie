@@ -65,6 +65,8 @@ fn settings(s: &State, p: Palette) -> El {
         .enter_key_hint(EnterKeyHint::Next)
         .on_edit_opt(|s: &mut State| (s.sync.visible && s.sync.review.is_none() && s.sync.session.is_none()).then_some(&mut s.sync.server))
         .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("sync-token", false));
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let server = server.secure();
     let token = text_input(&s.sync.token, font(16., 430.))
         .secure()
         .placeholder(s.tr("Paste your device token", "粘贴设备令牌"), p.faint)
@@ -81,6 +83,8 @@ fn settings(s: &State, p: Palette) -> El {
         .child(line(notice, 14., 430., p.muted).key("sync-notice").w_full().wrap())
         .child(field(server, "sync-server", s.tr("Server address", "服务器地址"), p))
         .child(field(token, "sync-token", s.tr("Device token", "设备令牌"), p));
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let form = super::desktop::choices(s, form, p);
     let note = if let Some(issue) = s.sync.issue {
         let reason = match issue {
             Issue::Address => s.tr(
@@ -106,9 +110,23 @@ fn settings(s: &State, p: Palette) -> El {
         } else {
             s.tr("Your token stays in memory. Sync ends when you quit.", "令牌仅保存在内存中，退出应用后停止同步。")
         };
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        let hint = if s.sync.desktop.remember {
+            s.tr("The system credential store saves the server address and token.", "系统凭据存储将保管服务器地址和令牌。")
+        } else {
+            hint
+        };
         line(hint, 13., 440., p.muted)
     };
     let name = s.tr("Start two-way sync", "开始双向同步");
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let name = if s.sync.desktop.remember {
+        s.tr("Save and start syncing", "保存并开始同步")
+    } else if s.sync.desktop.fallback() {
+        s.tr("Connect once", "仅本次连接")
+    } else {
+        name
+    };
     let ink = if p.dark { p.rail } else { Color::WHITE };
     let ready = !s.sync.server.text.trim().is_empty() && !s.sync.token.text.trim().is_empty();
     let action = button("sync-start", name, p)
@@ -152,7 +170,11 @@ fn status(s: &State, session: &Session, p: Palette) -> El {
         ),
     };
     let name = s.tr("Stop syncing", "停止同步");
-    col()
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let server = s.sync.desktop.host.as_deref().unwrap_or("");
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let server = s.sync.server.text.as_str();
+    let body = col()
         .w_full()
         .gap(16.)
         .child(
@@ -165,7 +187,7 @@ fn status(s: &State, session: &Session, p: Palette) -> El {
                 .fill(p.rail)
                 .gap(7.)
                 .child(row().center_y().gap(9.).child(icon(symbol, 18., ink)).child(line(title, 16., 580., ink)))
-                .child(line(s.sync.server.text.clone(), 14., 440., p.muted).w_full().truncate()),
+                .child(line(server, 14., 440., p.muted).w_full().truncate()),
         )
         .child(line(detail, 14., 440., p.muted).w_full().wrap())
         .child(
@@ -176,7 +198,18 @@ fn status(s: &State, session: &Session, p: Palette) -> El {
                 .press_fill(p.danger.alpha(0.19))
                 .child(line(name, 15., 560., p.danger))
                 .on_press(stop),
-        )
+        );
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let body = super::desktop::saved_status(s, p, body);
+    body
+}
+
+fn connection(s: &State, p: Palette) -> El {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if let Some(panel) = super::desktop::panel(s, p) {
+        return panel;
+    }
+    settings(s, p)
 }
 
 pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool) -> Option<El> {
@@ -228,7 +261,7 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
     } else {
         let mut body = match &s.sync.session {
             Some(session) => status(s, session, p),
-            None => settings(s, p),
+            None => connection(s, p),
         };
         if let Some(entry) = lost::entry(s, p) {
             body = col().w_full().gap(12.).child(entry).child(body);

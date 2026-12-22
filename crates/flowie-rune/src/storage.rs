@@ -58,6 +58,8 @@ fn lease(db: &Path) -> Result<(fs::File, fs::File), String> {
 pub(crate) struct Storage {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     pub(crate) database: Option<PathBuf>,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) sync_book: crate::sync::Book,
     #[cfg(not(target_arch = "wasm32"))]
     preferences: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -82,11 +84,15 @@ impl Storage {
         }
         // Do not start a second, stale in-memory writer on the same notebook.
         let lease = lease(db)?;
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        let sync_book = crate::sync::Book::prepare(db);
         let doc = Outline::open(db).map_err(|e| e.to_string())?;
         Ok((
             Self {
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 database: Some(db.to_owned()),
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                sync_book,
                 preferences: Some(preferences(db)),
                 _lease: Some(lease),
             },

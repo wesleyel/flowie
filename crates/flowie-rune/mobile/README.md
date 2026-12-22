@@ -12,6 +12,15 @@ under `filesDir/data/org.flowie.rune` on Android and
 `Library/Application Support/org.flowie.rune` on iOS. Uninstalling can erase these files.
 Export notes before removing a test installation.
 
+## Opening an item from another app
+
+Android forwards `flowie://node/<UUID>` links to the existing Rune activity.
+The standalone iPhone and iPad bundle declares the `flowie` scheme when built
+with `ios --item-links`. Leave that flag off when another installed Flowie
+client handles the same scheme. A custom `--info-plist` is merged in a temporary
+copy before signing. For an embedded view, the containing app owns URL handling.
+Only stored items from the open notebook are eligible.
+
 ## Android
 
 Set the following environment variables to installation directories.
@@ -73,6 +82,9 @@ returns a retained UIView that the wrapper transfers to ARC once.
 
 ## Device checks
 
+- Open an item link with the app closed, then try a different link while it is
+  running. Check that `?expand=all` affects one visit and that returning from
+  the Android Recents screen does not reopen the link.
 - Enter Chinese using Pinyin. Confirm a candidate with Return and check that it
   commits once. Press Return again to submit the completed line.
 - Switch between a row, its note, page filtering and search. Rotate the screen with

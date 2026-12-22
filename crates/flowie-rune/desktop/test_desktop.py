@@ -23,7 +23,7 @@ class DesktopPackageTests(unittest.TestCase):
         self.out = Path(scratch.name).resolve() / "Flowie 测试 50%"
         self.bin = self.out.parent / build.BINARY
         self.args = argparse.Namespace(out=self.out, binary=self.bin, target=None, sign=None,
-                                       platform="linux", release=False)
+                                       platform="linux", release=False, item_links=False)
         self.elf = b"\x7fELF\x02\x01".ljust(16, b"\0") + struct.pack("<HHIQ", 3, 62, 1, 0x1000)
         self.macho = struct.pack("<IIII", 0xFEEDFACF, 0x0100000C, 0, 2)
         self.bin.write_bytes(self.elf.ljust(64, b"\0"))
@@ -44,6 +44,25 @@ class DesktopPackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.desktop_entry(Path("folder\nExec=other"))
 
+    def test_item_links_are_opt_in_and_take_just_one_url(self):
+        self.assertNotIn("x-scheme-handler/", build.desktop_entry(self.out))
+        entry = build.desktop_entry(self.out, item_links=True)
+        self.assertIn("MimeType=x-scheme-handler/flowie;\n", entry)
+        command, = (line for line in entry.splitlines() if line.startswith("Exec="))
+        self.assertTrue(command.endswith('" %u'))
+        self.assertIn("50%%", command)
+        self.args.platform = "macos"
+        self.args.item_links = True
+        self.bin.write_bytes(self.macho.ljust(64, b"\0"))
+        with patch("subprocess.run"):
+            bundle = build.package(self.args)
+        info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleURLTypes"], [{
+            "CFBundleURLName": "org.flowie.rune.node",
+            "CFBundleTypeRole": "Viewer",
+            "CFBundleURLSchemes": ["flowie"],
+        }])
+
     def test_preserve_unrelated_files(self):
         launcher = build.package(self.args)
         notes = launcher.parent / "notes.md"
@@ -61,6 +80,7 @@ class DesktopPackageTests(unittest.TestCase):
         contents = bundle / "Contents"
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], build.APP_ID)
+        self.assertNotIn("CFBundleURLTypes", info)
         self.assertEqual(info["CFBundleShortVersionString"], build.VERSION.split("-")[0].split("+")[0])
         self.assertEqual((contents / "MacOS" / info["CFBundleExecutable"]).read_bytes(), self.bin.read_bytes())
         icon = contents / "Resources" / info["CFBundleIconFile"]

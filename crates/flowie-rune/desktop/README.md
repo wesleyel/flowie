@@ -7,6 +7,13 @@ The application ID is `org.flowie.rune`. The Rune build has a separate data
 directory by default. Use `FLOWIE_RUNE_DB` to choose a dedicated notebook.
 The GPUI variable `FLOWIE_DB` is intentionally ignored.
 
+Add `--item-links` when packaging if this build should handle `flowie:` URLs.
+This adds a URL declaration to the macOS bundle or the Linux desktop entry.
+The default package omits that declaration so it can coexist with GPUI.
+The script never changes the system's default handler. To test directly,
+pass a quoted `flowie://node/<UUID>?expand=none` argument to the executable
+when opening the notebook that contains the item.
+
 ## macOS
 
 Install the Xcode command line tools. The bundle targets macOS 13+ and uses

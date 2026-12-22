@@ -8,9 +8,11 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 MOBILE = Path(__file__).resolve().parent
 CRATE = MOBILE.parent
@@ -84,6 +86,70 @@ def android(args):
     package(sdk, llvm, clang, kotlin, java, rune, native, out, args.abi, args.build_tools, args.compile_sdk)
 
 
+def ios_link_metadata(target, extra):
+    """Keep the standalone Rune scene host and add the handler before signing."""
+    # Only read settings affecting the bundle metadata. The original arguments
+    # (including signing and device options) still go to the pinned host tool.
+    options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    options.add_argument("--info-plist", type=Path)
+    options.add_argument("--name", default="Flowie")
+    options.add_argument("--display-name", default="Flowie")
+    options.add_argument("--bundle-id", default=APP_ID)
+    options.add_argument("--version")
+    options.add_argument("--build-number", default="1")
+    options.add_argument("--deployment-target", default="15.0")
+    args, _ = options.parse_known_args(extra)
+    if args.info_plist:
+        info = plistlib.loads(args.info_plist.read_bytes())
+    else:
+        version = args.version
+        if not version:
+            cargo = json.loads(subprocess.check_output([
+                "cargo", "metadata", "--no-deps", "--format-version", "1",
+                "--locked", "--manifest-path", MANIFEST,
+            ]))
+            version, = (p["version"] for p in cargo["packages"] if p["name"] == PACKAGE)
+            version = version.split("-")[0].split("+")[0]
+        orientation = ["UIInterfaceOrientation" + name for name in ("Portrait", "LandscapeLeft", "LandscapeRight")]
+        info = {
+            "CFBundleIdentifier": args.bundle_id,
+            "CFBundleExecutable": BINARY,
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleLocalizations": ["en", "zh-Hans"],
+            "CFBundleDisplayName": args.display_name,
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleName": args.name,
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": args.build_number,
+            "CFBundleIconName": "AppIcon",
+            "LSRequiresIPhoneOS": True,
+            "MinimumOSVersion": args.deployment_target,
+            "CADisableMinimumFrameDurationOnPhone": True,
+            "UIApplicationSupportsIndirectInputEvents": True,
+            "UIApplicationSceneManifest": {
+                "UIApplicationSupportsMultipleScenes": False,
+                "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [{
+                    "UISceneConfigurationName": "Default Configuration",
+                    "UISceneDelegateClassName": "RuneIosSceneDelegate",
+                }]},
+            },
+            "UIDeviceFamily": [1, 2],
+            "UILaunchScreen": {},
+            "UIRequiredDeviceCapabilities": ["metal"] if target == "sim-x86_64" else ["arm64", "metal"],
+            "UISupportedInterfaceOrientations": orientation,
+            "UISupportedInterfaceOrientations~ipad": [*orientation, "UIInterfaceOrientationPortraitUpsideDown"],
+        }
+    links = info.setdefault("CFBundleURLTypes", [])
+    if not any("flowie" in entry.get("CFBundleURLSchemes", []) for entry in links):
+        links.append({
+            "CFBundleURLName": info["CFBundleIdentifier"] + ".node",
+            "CFBundleTypeRole": "Viewer",
+            "CFBundleURLSchemes": ["flowie"],
+        })
+    return info
+
+
 def ios(args):
     if sys.platform != "darwin":
         raise SystemExit("Packaging Flowie for iOS requires macOS and Xcode.")
@@ -104,11 +170,25 @@ def ios(args):
 
     # Use Rune's UIApplication/UIScene host and the checked-in Flowie app icon variants.
     run("cargo", "build", "--bin", BINARY, *common, env=env)
-    run("bash", rune / "scripts/ios-app", "--manifest-path", MANIFEST, "--package", PACKAGE,
+    command = [
+        "bash", rune / "scripts/ios-app", "--manifest-path", MANIFEST, "--package", PACKAGE,
         "--bin", BINARY, "--binary", target_dir / target / profile / BINARY, "--name", "Flowie",
         "--display-name", "Flowie", "--bundle-id", APP_ID, "--target", args.target,
         "--icon", ROOT / "apple/FlowieApp/Resources/Assets.xcassets", "--out", out,
-        *flags, *args.bundle_args, env=env)
+        *flags, *args.bundle_args,
+    ]
+    if not args.item_links:
+        run(*command, env=env)
+        return
+    # Never post-edit a signed bundle or modify the caller's custom plist.
+    with tempfile.TemporaryDirectory(prefix="flowie-links-") as tmp:
+        plist = Path(tmp) / "Info.plist"
+        plist.write_bytes(plistlib.dumps(ios_link_metadata(args.target, args.bundle_args)))
+        if "--info-plist" in command:
+            command[command.index("--info-plist") + 1] = plist
+        else:
+            command.extend(["--info-plist", plist])
+        run(*command, env=env)
 
 
 def main():
@@ -121,7 +201,9 @@ def main():
     apk.add_argument("--native-lib", type=Path, help="Package an already-built libflowie_rune.so")
     apple = sub.add_parser("ios", help="Build an iPhone/iPad .app or embedding library")
     apple.add_argument("--target", choices=IOS_TARGETS, default="sim")
-    apple.add_argument("--staticlib", action="store_true", help="Produce a static library for an existing UIKit host")
+    output = apple.add_mutually_exclusive_group()
+    output.add_argument("--staticlib", action="store_true", help="Produce a static library for an existing UIKit host")
+    output.add_argument("--item-links", action="store_true", help="Declare the standalone app as a handler for flowie: item links")
     for cmd in (apk, apple):
         cmd.add_argument("--release", action="store_true", help="Optimize Rust code, independent of signing")
         cmd.add_argument("--rune-source", type=Path, help="Pinned Rune checkout, default from cargo metadata")
@@ -135,7 +217,7 @@ def main():
         args.bundle_args = []
     try:
         (android if args.platform == "android" else ios)(args)
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (OSError, plistlib.InvalidFileException, subprocess.CalledProcessError) as exc:
         raise SystemExit(str(exc)) from exc
 
 

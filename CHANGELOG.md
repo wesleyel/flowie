@@ -27,6 +27,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Item links** — Links to an item can open it with its saved folds, fully expanded, or fully collapsed. The choice applies only to that visit.
   - **Sidebar navigation** — Opening a page near the end of a long notebook now reveals its parent pages faster.
   - **Sync retries** — If the server accepts only part of a batch, Flowie retries the remaining items at increasing intervals. Incomplete replies can no longer leave items waiting indefinitely.
+  - **Open from other apps** — Android can open an item link in the existing window. Optional packages for iPhone, iPad, Mac and Linux can also open Flowie links.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

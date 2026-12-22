@@ -68,7 +68,7 @@ def copy_executable(source, path):
     path.chmod(0o755)
 
 
-def macos(binary, stage, identity):
+def macos(binary, stage, identity, item_links=False):
     contents = stage / "Contents"
     copy_executable(binary, contents / "MacOS" / BINARY)
     (contents / "Resources").mkdir()
@@ -91,6 +91,12 @@ def macos(binary, stage, identity):
         "NSHighResolutionCapable": True,
         "FlowieRuneLocalPackage": True,
     }
+    if item_links:
+        info["CFBundleURLTypes"] = [{
+            "CFBundleURLName": APP_ID + ".node",
+            "CFBundleTypeRole": "Viewer",
+            "CFBundleURLSchemes": ["flowie"],
+        }]
     plist = contents / "Info.plist"
     plist.write_bytes(plistlib.dumps(info))
     if sys.platform == "darwin":
@@ -100,7 +106,7 @@ def macos(binary, stage, identity):
         subprocess.run(["codesign", "--verify", "--strict", stage], check=True)
 
 
-def desktop_entry(destination):
+def desktop_entry(destination, item_links=False):
     # The desktop file parser unescapes strings before it parses the quoted Exec argument.
     path = str(destination / BINARY)
     if "=" in path or any(c in path for c in "\n\r\t"):
@@ -108,6 +114,8 @@ def desktop_entry(destination):
     escaped = "".join("\\" + c if c in '"$`\\' else c for c in path)
     command = escaped.replace("\\", "\\\\").replace("%", "%%")
     icon = str(destination / "icon.png").replace("\\", "\\\\")
+    url_arg = " %u" if item_links else ""
+    handler = "MimeType=x-scheme-handler/flowie;\n" if item_links else ""
     return f"""[Desktop Entry]
 Type=Application
 Name=Flowie
@@ -115,8 +123,8 @@ GenericName=Outliner
 GenericName[zh_CN]=大纲笔记
 Comment=Capture ideas and organize them in an outline
 Comment[zh_CN]=快速记录想法，用大纲整理笔记
-Exec="{command}"
-Icon={icon}
+Exec="{command}"{url_arg}
+{handler}Icon={icon}
 Terminal=false
 Categories=Office;
 Keywords=outline;notes;bullets;journal;
@@ -126,11 +134,11 @@ X-Flowie-Rune-LocalPackage=true
 """
 
 
-def linux(binary, stage, destination):
+def linux(binary, stage, destination, item_links=False):
     copy_executable(binary, stage / BINARY)
     shutil.copyfile(ROOT / "assets/icon.png", stage / "icon.png")
     launcher = stage / DESKTOP
-    launcher.write_text(desktop_entry(destination), encoding="utf-8", newline="\n")
+    launcher.write_text(desktop_entry(destination, item_links), encoding="utf-8", newline="\n")
     launcher.chmod(0o755)
     if validator := shutil.which("desktop-file-validate"):
         subprocess.run([validator, launcher], check=True)
@@ -160,9 +168,9 @@ def package(args):
     with tempfile.TemporaryDirectory(prefix=".flowie-", dir=out) as tmp:
         stage = Path(tmp) / destination.name
         if args.platform == "macos":
-            macos(binary, stage, args.sign)
+            macos(binary, stage, args.sign, args.item_links)
         else:
-            linux(binary, stage, destination)
+            linux(binary, stage, destination, args.item_links)
         previous = Path(tmp) / "previous"
         if destination.exists():
             destination.rename(previous)
@@ -183,6 +191,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="Build the optimized Cargo profile")
     parser.add_argument("--binary", type=Path, help="Package an existing single-architecture executable")
     parser.add_argument("--sign", help="Optional macOS codesign identity, use '-' for ad hoc signing")
+    parser.add_argument("--item-links", action="store_true", help="Declare this package as a handler for flowie: item links")
     args = parser.parse_args()
     if args.target and args.target not in TARGETS[args.platform]:
         parser.error(f"Choose --target from {', '.join(TARGETS[args.platform])}")

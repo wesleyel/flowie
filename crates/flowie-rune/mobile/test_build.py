@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import struct
 import sys
 import tempfile
@@ -19,6 +20,68 @@ spec.loader.exec_module(build)
 
 
 class MobileBuildTests(unittest.TestCase):
+    def test_android_item_links_reuse_the_activity_and_exclude_files(self):
+        a = "{http://schemas.android.com/apk/res/android}"
+        activity, = ET.parse(HERE / "AndroidManifest.xml").findall("application/activity")
+        self.assertEqual(activity.get(a + "launchMode"), "singleTask")
+        view, = (f for f in activity.findall("intent-filter")
+                 if f.find("action").get(a + "name") == "android.intent.action.VIEW")
+        self.assertEqual({c.get(a + "name") for c in view.findall("category")},
+                         {"android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"})
+        data, = view.findall("data")
+        self.assertEqual(data.attrib, {a + "scheme": "flowie", a + "host": "node", a + "pathPrefix": "/"})
+
+    def test_ios_item_links_preserve_the_rune_scene_and_ipad_configuration(self):
+        for target in build.IOS_TARGETS:
+            info = build.ios_link_metadata(target, ["--version", "1.2.3", "--build-number", "97",
+                                                    "--bundle-id", "org.example.test"])
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["flowie"])
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLName"], "org.example.test.node")
+            self.assertEqual(info["CFBundleVersion"], "97")
+            self.assertEqual(info["CFBundleExecutable"], build.BINARY)
+            self.assertEqual(info["UIDeviceFamily"], [1, 2])
+            self.assertEqual(info["CFBundleIconName"], "AppIcon")
+            self.assertEqual("arm64" in info["UIRequiredDeviceCapabilities"], target != "sim-x86_64")
+            self.assertIn("UIInterfaceOrientationPortraitUpsideDown", info["UISupportedInterfaceOrientations~ipad"])
+            scene = info["UIApplicationSceneManifest"]["UISceneConfigurations"]["UIWindowSceneSessionRoleApplication"][0]
+            self.assertEqual(scene["UISceneDelegateClassName"], "RuneIosSceneDelegate")
+
+    def test_apple_links_merge_custom_metadata_once_before_signing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            original = Path(folder) / "custom.plist"
+            raw = plistlib.dumps({"CFBundleIdentifier": "org.example.test", "TestKey": "unchanged",
+                                  "CFBundleURLTypes": [{"CFBundleURLSchemes": ["other"]}]})
+            original.write_bytes(raw)
+            args = ["build.py", "ios", "--target", "device", "--rune-source", folder, "--out", folder,
+                    "--item-links", "--", "--info-plist", str(original), "--sign", "test"]
+            captured = []
+
+            def inspect(*cmd, **kwargs):
+                if cmd[0] != "bash":
+                    return
+                self.assertIn("--sign", cmd)
+                path = Path(cmd[cmd.index("--info-plist") + 1])
+                self.assertNotEqual(path, original)
+                self.assertEqual(cmd.count("--info-plist"), 1)
+                info = plistlib.loads(path.read_bytes())
+                self.assertEqual(info, build.ios_link_metadata("device", ["--info-plist", str(path)]))
+                captured.append(info)
+
+            with (patch.object(sys, "argv", args), patch.object(sys, "platform", "darwin"),
+                  patch.object(build, "run", side_effect=inspect)):
+                build.main()
+            info, = captured
+            self.assertEqual(original.read_bytes(), raw)
+            self.assertEqual(info["TestKey"], "unchanged")
+            self.assertEqual([row["CFBundleURLSchemes"] for row in info["CFBundleURLTypes"]], [["other"], ["flowie"]])
+
+    def test_linked_bundle_uses_the_workspace_package_version(self):
+        metadata = {"packages": [{"name": build.PACKAGE, "version": "2.0.1-preview.3+local"}]}
+        with patch("subprocess.check_output", return_value=json.dumps(metadata)):
+            info = build.ios_link_metadata("sim", [])
+        self.assertEqual(info["CFBundleShortVersionString"], "2.0.1")
+        self.assertEqual(info["CFBundleIdentifier"], build.APP_ID)
+
     def test_android_entry_and_private_providers(self):
         a = "{http://schemas.android.com/apk/res/android}"
         manifest = ET.parse(HERE / "AndroidManifest.xml").getroot()

@@ -1,9 +1,11 @@
 //! Build the page and its reverse index together while the projection still
 //! carries the original IDs. Only the UI-facing row needs a string key.
 use super::{Navigation, RowView};
+use crate::find::SearchView;
 use flowie_core::{NodeId, Row, SearchRole, flatten::refine_filtered_rows, search::Query};
 use flowie_doc::api::{Error, Outline};
 use flowie_doc::numbering::Numbering;
+#[cfg(test)]
 use std::{collections::HashSet, sync::Arc};
 
 mod page;
@@ -117,7 +119,8 @@ impl RowIndex {
         active: Option<&str>,
         expanded: Arc<HashSet<NodeId>>,
     ) -> Result<Vec<RowView>, Error> {
-        self.project(doc, root, raw, active, expanded, Navigation { items: &[], by_id: &Positions::default(), current: false })
+        let context = SearchView { active, expanded: &expanded, sticky: &Arc::default() };
+        self.project(doc, root, raw, context, Navigation { items: &[], by_id: &Positions::default(), current: false })
     }
 
     pub(crate) fn project(
@@ -125,15 +128,22 @@ impl RowIndex {
         doc: &mut Outline,
         root: Option<&str>,
         raw: Option<&str>,
-        active: Option<&str>,
-        expanded: Arc<HashSet<NodeId>>,
+        context: SearchView<'_>,
         navigation: Navigation<'_>,
     ) -> Result<Vec<RowView>, Error> {
+        let SearchView { active, expanded, sticky } = context;
         let previous = self.search.take();
         self.clear();
         let query = raw.filter(|s| !s.trim().is_empty()).map(|s| doc.parse_query(s));
+        // Completion, redo and switching the visibility preference can all
+        // hide the last result. Its editor must not pin that row back.
+        let active = active.filter(|id| {
+            !doc.hide_completed()
+                || query.as_ref().is_none_or(Query::wants_completed)
+                || !id.parse().is_ok_and(|n| doc.ws.tree.contains(n) && doc.ws.tree.content(n).completed)
+        });
         let scope = navigation.scope(doc, root);
-        let clean = active.is_none() && expanded.is_empty() && !doc.ws.tree.has_mirrors();
+        let clean = active.is_none() && expanded.is_empty() && sticky.is_empty() && !doc.ws.tree.has_mirrors();
         if let Some(range) = scope.clone() {
             match query {
                 None => {
@@ -158,7 +168,7 @@ impl RowIndex {
         {
             refine_filtered_rows(&doc.ws.tree, rows, q, &prev.query, None)
         } else {
-            doc.page_projection(root, query.clone(), active, expanded.clone())?
+            doc.page_projection_with_sticky(root, query.clone(), active, expanded.clone(), sticky.clone())?
         };
         drop(previous);
         let tree = &doc.ws.tree;

@@ -131,6 +131,7 @@ pub struct State {
     pub(crate) trashed: Vec<TrashView>,
     pub(crate) filter: String,
     pub(crate) search_expanded: Arc<HashSet<NodeId>>,
+    pub(crate) search_sticky: Arc<HashSet<NodeId>>,
     pub(crate) find: Option<crate::find::Find>,
     pub(crate) editing: Option<String>,
     pub(crate) field_key: Option<String>,
@@ -254,6 +255,7 @@ impl State {
             trashed: Vec::new(),
             filter: String::new(),
             search_expanded: Arc::default(),
+            search_sticky: Arc::default(),
             find: None,
             editing: None,
             field_key: None,
@@ -450,9 +452,11 @@ impl State {
 
     pub(crate) fn refresh_for_edit(&mut self, structure: bool, keep: Option<&str>) {
         self.page = self.root.as_deref().and_then(|id| self.doc.bullet(id).ok());
-        if self.page.is_none() {
-            self.root = None
+        if self.page.is_none() && self.root.is_some() {
+            self.root = None;
+            self.clear_search_context();
         }
+        self.retain_search_context();
         let revision = if structure && !self.trash && self.root.is_none() && self.filter.is_empty() {
             self.row_by_id.revision(&self.doc, &self.tree, &self.rows)
         } else {
@@ -469,9 +473,6 @@ impl State {
         } else {
             self.trashed.clear();
             let query = (!self.filter.trim().is_empty()).then_some(self.filter.as_str());
-            if query.is_none() && !self.search_expanded.is_empty() {
-                self.search_expanded = Arc::default();
-            }
             let tree = &self.doc.ws.tree;
             let current = self.nav_revision.is_some_and(|(id, structure, _)| id == tree.instance_id() && structure == tree.structure_rev());
             let nav = Navigation { items: &self.tree, by_id: &self.nav_by_id, current };
@@ -485,7 +486,8 @@ impl State {
                 spliced = true;
                 Ok(std::mem::take(&mut previous))
             } else {
-                self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone(), nav)
+                let context = crate::find::SearchView { active: keep, expanded: &self.search_expanded, sticky: &self.search_sticky };
+                self.row_by_id.project(&mut self.doc, self.root.as_deref(), query, context, nav)
             };
             match rows {
                 Ok(rows) => self.rows = rows,
@@ -579,7 +581,7 @@ impl State {
         self.link_preview = preview;
         self.trash = dest.trash;
         self.filter = dest.filter;
-        self.search_expanded = Arc::default();
+        self.clear_search_context();
         if let Some(id) = self.root.as_deref() {
             self.recent.retain(|x| x != id);
             self.recent.insert(0, id.to_owned());

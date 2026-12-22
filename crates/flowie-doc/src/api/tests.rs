@@ -42,6 +42,35 @@ fn projection_keeps_roles_virtual_keys_and_numbering_aligned() {
 }
 
 #[test]
+fn sticky_rows_keep_natural_order_and_real_roles_within_a_mirror() {
+    use flowie_core::SearchRole::{Ancestor, Match};
+
+    let mut outline = Outline::in_memory();
+    let source = add(&mut outline, None, 0, "source");
+    let before = add(&mut outline, Some(&source), 0, "hit first");
+    let branch = add(&mut outline, Some(&source), 1, "parent");
+    let retained = add(&mut outline, Some(&branch), 0, "split");
+    let omitted = add(&mut outline, Some(&branch), 1, "hidden");
+    let after = add(&mut outline, Some(&source), 2, "hit last");
+    let outside = add(&mut outline, None, 1, "outside");
+    let mirror = outline.ws.tree.create_mirror(parse(&source).unwrap(), ROOT, 2).unwrap().to_string();
+    let sticky = Arc::new(HashSet::from([parse(&outside).unwrap(), parse(&retained).unwrap(), parse(&before).unwrap()]));
+    let query = outline.parse_query("hit");
+    let rows = outline.page_projection_with_sticky(Some(&mirror), Some(query), None, Arc::default(), sticky).unwrap();
+    assert_eq!(rows.iter().map(|r| r.role).collect::<Vec<_>>(), [Match, Ancestor, flowie_core::SearchRole::None, Match]);
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            assert!(r.id.is_virtual());
+            outline.ws.tree.resolve(r.id).to_string()
+        })
+        .collect();
+    assert_eq!(ids, [before, branch, retained, after]);
+    assert!(!ids.contains(&omitted));
+    assert_eq!(outline.page_matching(Some(&mirror), Some("hit")).unwrap().len(), 2);
+}
+
+#[test]
 fn edits_show_on_the_page_and_undo() {
     let mut outline = Outline::in_memory();
     let a = add(&mut outline, None, 0, "first");

@@ -193,6 +193,32 @@ impl Outline {
         Ok(self.page_rows(root, &view))
     }
 
+    /// Also retain rows touched by structural edits for the duration of a
+    /// search. The scan emits them in outline order with their real search
+    /// roles, so a retained non-match is never a next/previous result.
+    pub fn page_projection_with_sticky(
+        &mut self,
+        root: Option<&str>,
+        query: Option<Query>,
+        active: Option<&str>,
+        search_expanded: Arc<HashSet<NodeId>>,
+        sticky: Arc<HashSet<NodeId>>,
+    ) -> Result<Vec<Row>, Error> {
+        let query = match query {
+            Some(query) if !query.is_empty() && !sticky.is_empty() => query,
+            other => return self.page_projection(root, other, active, search_expanded),
+        };
+        let root = self.page_root(root)?;
+        let tree = &self.ws.tree;
+        let mut scan = flowie_core::flatten::FilterRows::new(tree, root, query, self.hide_completed)
+            .with_expansion(search_expanded, active.map(parse).transpose()?)
+            .with_sticky(sticky);
+        scan.advance(tree, usize::MAX);
+        let (rows, virtuals) = scan.finish();
+        self.ws.tree.add_virtuals(virtuals);
+        Ok(rows)
+    }
+
     /// Materialize a projection from this document, sharing one numbering
     /// pass. Pair each surviving row with its identity before string conversion.
     pub fn describe_rows<'a>(&'a self, rows: &'a [Row]) -> impl Iterator<Item = (Row, RowView)> + 'a {

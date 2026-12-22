@@ -285,14 +285,7 @@ impl State {
         let virtual_parent = prior.as_ref().and_then(|at| self.virtual_parent(&at.id));
         let target = focus.or_else(|| prior.map(|f| (f, self.note_mode)));
         self.settle();
-        // When the last search result disappears, neither completion nor
-        // its redo may pin that now-hidden result as the active editor.
-        let keep = target.as_ref().map(|(f, _)| f.id.as_str()).filter(|id| {
-            self.filter.is_empty()
-                || !self.doc.hide_completed()
-                || !id.parse().is_ok_and(|n| self.doc.ws.tree.contains(n) && self.doc.ws.tree.content(n).completed)
-                || self.doc.parse_query(&self.filter).wants_completed()
-        });
+        let keep = target.as_ref().map(|(f, _)| f.id.as_str());
         self.refresh_for_edit(true, keep);
         self.persist();
         if self.selected.is_empty()
@@ -400,6 +393,8 @@ impl State {
         let before = Caret::text(node, a);
         let after = rich::enter(&mut ws.tree, node, a..b, root);
         ws.commit_with_imports(Some(before), Some(after), None);
+        self.keep_search_row(node, false);
+        self.keep_search_row(after.node, true);
         self.finish_structure(Some(before), Some(after), tx);
     }
     pub(crate) fn collapse(&mut self, id: &str, value: bool, tx: &mut Tx) {
@@ -489,7 +484,9 @@ impl State {
     }
 
     pub(crate) fn indent(&mut self, id: &str, outdent: bool, tx: &mut Tx) {
+        let parents = self.search_parents([id]);
         let res = if outdent { self.doc.outdent(id, self.movement_floor().as_deref()) } else { self.doc.indent(id) };
+        self.retain_reparented(parents, outdent);
         self.finish_edit(res, tx)
     }
     pub(crate) fn move_row(&mut self, id: &str, down: bool, tx: &mut Tx) {
@@ -529,6 +526,7 @@ impl State {
         if self.doc.ws.tree.contains(node)
             && let Some(caret) = self.doc.ws.note_enter(node, at, root)
         {
+            self.keep_search_row(caret.node, true);
             self.finish_structure(Some(Caret::note(node, at)), Some(caret), tx);
             return true;
         }
@@ -549,6 +547,11 @@ impl State {
             return;
         }
         if let Some(caret) = self.doc.ws.redo() {
+            if !self.filter.is_empty()
+                && let Some(after) = caret
+            {
+                self.retain_recreated_row(after.node);
+            }
             self.restore_history(caret, tx);
         }
     }
@@ -584,6 +587,7 @@ impl State {
                 ids = roots.into_iter().filter(|raw| raw.parse().is_ok_and(|id| seen.insert(tree.resolve(id)))).collect();
             }
         }
+        let parents = matches!(action, "indent" | "outdent").then(|| self.search_parents(ids.iter().map(String::as_str)));
         let res = match action {
             "indent" => self.doc.indent_many(&ids, page),
             "outdent" => self.doc.outdent_many(&ids, page),
@@ -603,6 +607,9 @@ impl State {
             _ => return,
         };
         let deleted = action == "delete" && res.as_ref().is_ok_and(|out| !out.is_empty());
+        if let Some(parents) = parents {
+            self.retain_reparented(parents, action == "outdent");
+        }
         self.finish_edit(res, tx);
         if deleted {
             self.undo_notice(self.tr("Moved to Trash", "已移至回收站"));

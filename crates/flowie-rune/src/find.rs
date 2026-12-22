@@ -13,11 +13,14 @@ use std::{collections::HashSet, sync::Arc};
 
 const FIELD: &str = "find-query";
 mod searches;
+mod sticky;
+pub(crate) use sticky::SearchView;
 
 pub(crate) struct Find {
     pub(crate) input: TextEdit,
     origin: crate::state::Location,
     old_expanded: Arc<HashSet<NodeId>>,
+    old_sticky: Arc<HashSet<NodeId>>,
     caret: Option<FocusView>,
     note: bool,
 }
@@ -46,6 +49,7 @@ impl State {
                 input,
                 origin: self.here(),
                 old_expanded: self.search_expanded.clone(),
+                old_sticky: self.search_sticky.clone(),
                 caret: self.current_focus(),
                 note: self.note_mode,
             };
@@ -68,6 +72,7 @@ impl State {
         self.filter = input.text.trim().to_owned();
         self.reading_match = None;
         self.search_expanded = Arc::default();
+        self.search_sticky = Arc::default();
         self.refresh(false);
         self.page_scroll = 0.;
         tx.scroll_to_instant("page-scroll", 0., 0.);
@@ -78,6 +83,7 @@ impl State {
         let Some(f) = self.find.take() else { return };
         self.filter = f.origin.filter;
         self.search_expanded = f.old_expanded;
+        self.search_sticky = f.old_sticky;
         self.refresh(false);
         tx.blur();
         if let Some(at) = f.caret {

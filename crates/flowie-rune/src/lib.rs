@@ -15,6 +15,7 @@ mod exchange;
 mod find;
 mod format_bar;
 mod formula;
+mod layout;
 mod links;
 mod markup;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -143,7 +144,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if rail {
         split = split.child(sidebar::sidebar(s, cx, p, rail_width, false, frame.pane(0., width - rail_width)));
     }
-    let m = chrome::Metrics::new(width - rail_width, height, narrow, touch, rail);
+    let m = chrome::Metrics::new(width - rail_width, height, narrow, touch, rail).with_content_width(s.prefs.content_width);
     let mut page = col().key("document").role("main").label(s.title()).min_w(0.).grow(1.).h_full().fill(p.paper);
     let (header, bottom_tools) = chrome::header(s, p, m, frame.pane(rail_width, 0.));
     page = page.child(header).child(outline::content(s, p, m)).children(crate::formula::bar(s, cx, p, m)).children(bottom_tools);

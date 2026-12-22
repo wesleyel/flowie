@@ -1,6 +1,7 @@
 //! Keep navigation and editing controls in reach while the outline scrolls.
 use crate::{
     State,
+    layout::ContentWidth,
     overlays::Panel,
     styles::{Palette, font, icon},
     window::{Frame, HEADER_HEIGHT},
@@ -26,8 +27,12 @@ impl Metrics {
         } else {
             36.
         };
-        let reading = (width - 2. * gutter).clamp(128., 884.);
+        let reading = (width - 2. * gutter).max(0.);
         Self { width, height, narrow, touch, rail, gutter, reading }
+    }
+    pub(crate) fn with_content_width(mut self, width: ContentWidth) -> Self {
+        self.reading = width.column(self.reading);
+        self
     }
     pub(crate) fn column(self) -> El {
         col().w_full().max_w(self.reading)
@@ -108,7 +113,7 @@ pub(crate) fn header(s: &State, p: Palette, page: Metrics, frame: Frame) -> (El,
     let width = (frame.available(page.width) - drag).max(0.);
     let tight = frame.desktop() && width < 320.;
     let narrow = page.narrow || page.touch && width < 510.;
-    let m = Metrics::new(width, page.height, narrow, page.touch && !tight, page.rail);
+    let m = Metrics::new(width, page.height, narrow, page.touch && !tight, page.rail).with_content_width(s.prefs.content_width);
     let batch = !s.selected.is_empty();
     let mut bottom = None;
     let bar = if let Some(f) = s.find.as_ref() {

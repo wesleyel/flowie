@@ -10,7 +10,7 @@ const PAGE: &[&[Action]] = &[
     &[Action::Create, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
-    &[Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
+    &[Action::ContentWidth, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
     &[Action::Appearance, Action::Help],
 ];
 

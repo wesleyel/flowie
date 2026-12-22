@@ -30,6 +30,7 @@ pub(crate) const NAVIGATION: &[(Action, &str)] = &[
     (TextSize(1), "outline-text-increase"),
     (TextSize(-1), "outline-text-decrease"),
     (TextSize(0), "outline-text-reset"),
+    (ContentWidth, "content-width"),
     (Appearance, "settings"),
     (Help, "rune.shortcuts"),
 ];

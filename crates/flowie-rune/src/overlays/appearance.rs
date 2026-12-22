@@ -4,6 +4,7 @@ use rune::{Color, El, LiveRegion, col, el, row, text};
 
 use super::actions::Action;
 use super::{Palette, Panel, State, clickable, heading, icon, icon_button, label, rule, scrollable, surface};
+use crate::layout::ContentWidth;
 use crate::styles::{ACCENTS, font};
 
 pub(super) fn sheet(s: &State, p: Palette, panel: &Panel, w: f32, narrow: bool) -> El {
@@ -22,6 +23,15 @@ fn radio_group(key: &'static str, title: &'static str) -> El {
 
 fn radio(base: El, title: &'static str, selected: bool, p: Palette) -> El {
     clickable(base.role("radio").label(title).checked(selected).focus_selected(selected), p)
+}
+
+fn segment(key: &'static str, title: &'static str, selected: bool, p: Palette, width: f32, narrow: bool) -> El {
+    let base = el().key(key).center().size(width, if narrow { 44. } else { 34. }).radius(crate::styles::CONTROL_RADIUS);
+    let mut item = radio(base, title, selected, p);
+    if selected {
+        item = item.fill(p.paper).hover_fill(p.paper).shadow(1., 4., Color::BLACK.alpha(0.08));
+    }
+    item.child(label(title, 14., 500., if selected { p.text } else { p.muted }))
 }
 
 fn theme(s: &State, p: Palette, preview: Palette) -> El {
@@ -157,19 +167,25 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     let mut languages = radio_group("languages", language).radius(crate::styles::MENU_RADIUS).padding(3.).fill(p.hover);
     for (key, name, zh) in [("language-en", "English", false), ("language-zh", "简体中文", true)] {
         let selected = s.prefs.zh == zh;
-        let segment = el().key(key).center().size(86., if narrow { 44. } else { 34. }).radius(crate::styles::CONTROL_RADIUS);
-        let mut item = radio(segment, name, selected, p);
-        if selected {
-            item = item.fill(p.paper).hover_fill(p.paper).shadow(1., 4., Color::BLACK.alpha(0.08));
-        }
-        languages =
-            languages.child(item.child(label(name, 14., 500., if selected { p.text } else { p.muted })).on_press(move |s: &mut State| {
-                if s.prefs.zh != zh {
-                    s.prefs.zh = zh;
-                    crate::window::labels(zh);
-                    s.save_preferences();
-                }
-            }));
+        languages = languages.child(segment(key, name, selected, p, 86., narrow).on_press(move |s: &mut State| {
+            if s.prefs.zh != zh {
+                s.prefs.zh = zh;
+                crate::window::labels(zh);
+                s.save_preferences();
+            }
+        }));
+    }
+
+    let width_title = s.tr("Content width", "内容宽度");
+    let mut widths = radio_group("content-width", width_title).radius(crate::styles::MENU_RADIUS).padding(3.).fill(p.hover);
+    if let Some(key) = Action::ContentWidth.shortcut_labels(s).next() {
+        widths = widths.shortcut_hint(key);
+    }
+    let segment_w = ((w - 50.) / 3.).clamp(44., 72.);
+    for (key, width) in [("width-narrow", ContentWidth::Narrow), ("width-medium", ContentWidth::Medium), ("width-full", ContentWidth::Full)]
+    {
+        let choice = segment(key, width.label(s), s.prefs.content_width == width, p, segment_w, narrow);
+        widths = widths.child(choice.on_press(move |s: &mut State| s.set_content_width(width)));
     }
 
     let font_title = s.tr("Text size", "正文字号");
@@ -221,6 +237,7 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
         .child(rule(p))
         .child(field(font_title, size_picker, w < 270.))
         .child(reading_sample(s, p).mt(2.).mb(6.))
+        .child(field(width_title, widths, w < 390.))
         .child(toggle("compact", s.tr("Compact spacing", "紧凑间距"), s.prefs.compact, p).on_press(|s: &mut State| {
             s.prefs.compact = !s.prefs.compact;
             s.save_preferences();

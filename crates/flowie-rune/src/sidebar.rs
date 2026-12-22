@@ -220,7 +220,7 @@ impl Rail {
         if !tight {
             bar = bar.child(text("Flowie").font(font(19., 660.)).color(p.text).min_w(0.).shrink().truncate());
         }
-        bar = bar.child(spacer()).child(new_page.hover_fill(p.tint).on_press(State::new_page));
+        bar = bar.child(spacer()).children((!s.reading_mode).then(|| new_page.hover_fill(p.tint).on_press(State::new_page)));
         if self.narrow {
             let hide = s.tr("Hide sidebar", "收起侧栏");
             let close =

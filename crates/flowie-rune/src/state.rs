@@ -136,6 +136,8 @@ pub struct State {
     pub(crate) field_key: Option<String>,
     pub(crate) input_caret: Option<flowie_core::Caret>,
     pub(crate) follow: crate::typewriter::Follow,
+    pub(crate) reading_mode: bool,
+    pub(crate) reading_match: Option<String>,
     pub(crate) pending_rename: Option<flowie_doc::api::PendingRename>,
     pub(crate) pressed_markup: Option<String>,
     pub(crate) fields: HashMap<String, TextEdit>,
@@ -257,6 +259,8 @@ impl State {
             field_key: None,
             input_caret: None,
             follow: Default::default(),
+            reading_mode: false,
+            reading_match: None,
             pending_rename: None,
             pressed_markup: None,
             fields: HashMap::new(),
@@ -571,6 +575,7 @@ impl State {
             self.forward.clear();
         }
         self.root = dest.root;
+        self.reading_match = None;
         self.link_preview = preview;
         self.trash = dest.trash;
         self.filter = dest.filter;
@@ -615,6 +620,14 @@ impl State {
         self.open_journal(&day, tx);
     }
     pub(crate) fn open_journal(&mut self, day: &str, tx: &mut Tx) {
+        if self.reading_mode {
+            match self.doc.journal_day(day) {
+                Ok(Some(id)) => self.go(Some(id), tx),
+                Ok(None) => self.hint(self.tr("Exit reading mode to create a journal.", "退出阅读模式后即可新建日记。")),
+                Err(e) => self.error = Some(e.to_string()),
+            }
+            return;
+        }
         match self.doc.open_day(day).and_then(|_| self.doc.journal_day(day)) {
             Ok(Some(id)) => {
                 self.refresh(true);

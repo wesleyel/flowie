@@ -85,6 +85,9 @@ fn surface(drawing: Drawing, width: f32) -> El {
 }
 
 fn edit_button(base: El, s: &State, p: Palette, source: &str, id: &str, note: bool, span: Range<usize>, display: bool) -> El {
+    if s.reading_mode {
+        return base.role("math").label(source.to_owned());
+    }
     let id = id.to_owned();
     let menu_id = id.clone();
     let menu_span = span.clone();
@@ -155,6 +158,9 @@ pub(crate) fn preview(s: &State, id: &str, raw: &str, note: bool, style: TextSty
         line = line.inline(eq.full.start, slot, child);
     }
 
+    if s.reading_mode {
+        return Some(line.selectable(true));
+    }
     let id = id.to_owned();
     Some(line.cursor(Cursor::Text).on_press(move |s: &mut State, tx: &mut Tx| {
         let Some(point) = tx.press_point() else {

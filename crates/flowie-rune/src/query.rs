@@ -201,13 +201,15 @@ fn chip(s: &State, r: &RowView, expr: &str, total: usize, p: Palette, touch: boo
         .on_press(move |s: &mut State, tx: &mut Tx| s.collapse(&id, !collapsed, tx));
     let mut change = action(
         row().key(format!("query-{edit}")).h(height).min_w(0.).shrink().center_y().gap(5.).pr(8.).radius(5.),
-        s.tr("Edit inline search", "编辑内联搜索"),
+        if s.reading_mode { hint } else { s.tr("Edit inline search", "编辑内联搜索") },
         p,
     )
     .description(label)
     .child(text(label.to_owned()).color(p.text).font(font(size, 420.)).min_w(0.).shrink().truncate().help_when_truncated(label))
     .on_press(move |s: &mut State, tx: &mut Tx| {
-        if tx.mods().shift || tx.mods().cmd || !s.selected.is_empty() {
+        if s.reading_mode {
+            s.collapse(&edit, !collapsed, tx);
+        } else if tx.mods().shift || tx.mods().cmd || !s.selected.is_empty() {
             s.select(&edit, tx.mods().shift, tx);
         } else if let Some(raw) = s.raw(&edit, false) {
             let at = to_utf16(raw, raw.rfind("}}").unwrap_or(raw.len())) as u32;

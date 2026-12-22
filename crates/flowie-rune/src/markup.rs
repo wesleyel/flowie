@@ -130,10 +130,13 @@ pub(crate) fn ink(p: Palette, index: u8) -> Color {
 }
 
 fn parse(raw: &str, p: Palette, completed: bool) -> Inline {
-    parse_runs(raw, p, completed, &[], None)
+    parse_runs(raw, p, completed, None, None)
 }
 
-fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>], selection: Option<(usize, usize)>) -> Inline {
+// An editor receives link boxes in display bytes. Static text (with zero
+// or more vector equations) remaps authored link bytes through concealment.
+fn parse_runs(raw: &str, p: Palette, completed: bool, static_boxes: Option<&[Range<usize>]>, selection: Option<(usize, usize)>) -> Inline {
+    let equations = static_boxes.unwrap_or_default();
     let mut styled = Inline::default();
     if raw.is_empty() {
         return styled;
@@ -224,8 +227,7 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
         if selection.is_none()
             && let Some(target) = action
         {
-            // Static text remaps authored links through concealment itself.
-            let shift = if equations.is_empty() { hidden_bytes } else { 0 };
+            let shift = if static_boxes.is_some() { 0 } else { hidden_bytes };
             styled.links.push(((range.start - shift)..(range.end - shift), target));
         }
         if run.bold {
@@ -257,11 +259,14 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
 /// Apply last, after setting the field's font, colour, wrapping and edit lens.
 /// Native text input keeps caret hit testing in model bytes, including CJK and IME.
 pub(crate) fn decorate(s: &State, base: El, raw: &str, p: Palette, completed: bool) -> El {
+    if s.reading_mode {
+        return apply(s, base, parse_runs(raw, p, completed, Some(&[]), None), p, completed, false);
+    }
     apply(s, base, parse(raw, p, completed), p, completed, true)
 }
 
 pub(crate) fn live(s: &State, base: El, edit: &TextEdit, p: Palette, completed: bool) -> El {
-    let styles = parse_runs(&edit.text, p, completed, &[], Some(edit.range()));
+    let styles = parse_runs(&edit.text, p, completed, None, Some(edit.range()));
     apply(s, base, styles, p, completed, false)
 }
 
@@ -288,7 +293,7 @@ pub(crate) fn with_equations(
     equations: &[Range<usize>],
 ) -> (El, Vec<Range<usize>>) {
     debug_assert!(!equations.is_empty());
-    let styled = parse_runs(raw, p, completed, equations, None);
+    let styled = parse_runs(raw, p, completed, Some(equations), None);
     let hidden = styled.hidden.clone();
     (apply(s, base, styled, p, completed, false), hidden)
 }

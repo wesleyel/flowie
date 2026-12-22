@@ -75,6 +75,9 @@ impl State {
     }
 
     pub(crate) fn bind_field(&mut self, id: &str, note: bool) -> Option<&mut TextEdit> {
+        if self.reading_mode {
+            return None;
+        }
         let k = field(id, note);
         if !self.fields.contains_key(&k) {
             let text = self.raw(id, note)?.to_owned();
@@ -85,6 +88,9 @@ impl State {
     }
 
     pub(crate) fn activate(&mut self, id: &str, note: bool) {
+        if self.reading_mode {
+            return;
+        }
         self.find = None;
         let k = field(id, note);
         if self.field_key.as_deref() == Some(&k) || self.raw(id, note).is_none() {
@@ -115,6 +121,19 @@ impl State {
 
     pub(crate) fn focus(&mut self, id: &str, note: bool, selection: Option<(u32, u32)>, tx: &mut Tx) {
         if self.raw(id, note).is_none() {
+            return;
+        }
+        if self.reading_mode {
+            // Search, query cards and link navigation can reveal an item
+            // without mounting a text field or summoning a soft keyboard.
+            tx.blur();
+            if self.root.as_deref() == Some(id) {
+                self.reading_match = None;
+                tx.scroll_into_view("page-title");
+            } else {
+                self.reading_match = Some(id.to_owned());
+                self.reveal_row(id, tx);
+            }
             return;
         }
         self.activate(id, note);
@@ -292,6 +311,9 @@ impl State {
         }
     }
     pub(crate) fn create(&mut self, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         if self.trash {
             self.go(None, tx)
         }
@@ -302,6 +324,9 @@ impl State {
         self.finish_edit(result, tx);
     }
     pub(crate) fn new_page(&mut self, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         match self.doc.create(None, u32::MAX, "") {
             Ok(outcome) => {
                 if let Some(f) = outcome.focus {
@@ -315,6 +340,9 @@ impl State {
         }
     }
     pub(crate) fn insert_after(&mut self, id: &str, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         self.clear_selection();
         self.filter.clear();
         let result = self.doc.create_after(id, "");
@@ -423,6 +451,9 @@ impl State {
         self.finish_edit(res, tx);
     }
     pub(crate) fn restore(&mut self, id: &str, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         let result = self.doc.restore(id);
         self.finish_edit(result, tx);
     }
@@ -504,12 +535,18 @@ impl State {
     }
 
     pub(crate) fn undo(&mut self, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         if let Some(caret) = self.doc.ws.undo() {
             self.toast = None;
             self.restore_history(caret, tx);
         }
     }
     pub(crate) fn redo(&mut self, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         if let Some(caret) = self.doc.ws.redo() {
             self.restore_history(caret, tx);
         }
@@ -530,7 +567,7 @@ impl State {
     }
 
     pub(crate) fn apply_row_action(&mut self, mut ids: Vec<String>, action: &str, tx: &mut Tx) {
-        if ids.is_empty() {
+        if ids.is_empty() || self.reading_mode && !matches!(action, "copy" | "copy-plain") {
             return;
         }
         let floor = self.movement_floor();
@@ -715,7 +752,7 @@ impl State {
     }
 
     pub(crate) fn on_field_key(&mut self, id: &str, note: bool, e: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.overlay.visible() {
+        if self.reading_mode || self.overlay.visible() {
             return false;
         }
         let key = field(id, note);

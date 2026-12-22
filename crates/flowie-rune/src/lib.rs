@@ -25,6 +25,7 @@ mod outline;
 mod overlays;
 mod picture;
 mod query;
+mod reading;
 mod reorder;
 mod sidebar;
 mod state;
@@ -175,7 +176,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(menu) = s.completion_list(cx, p, touch) {
         layer = layer.child(menu);
     }
-    if let Some(bar) = format_bar::view(s, cx, p) {
+    if !s.reading_mode
+        && let Some(bar) = format_bar::view(s, cx, p)
+    {
         layer = layer.child(bar);
     }
     let modal_top = frame.modal_top();
@@ -190,7 +193,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(dialog) = sync::view(s, p, width, modal_height, narrow) {
         layer = layer.child(modal(dialog));
     }
-    let root = exchange::drop_target(root.child(layer));
+    let root = root.child(layer);
+    let root = if s.reading_mode { root } else { exchange::drop_target(root) };
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let root = mobile::gestures(root, s);
     root

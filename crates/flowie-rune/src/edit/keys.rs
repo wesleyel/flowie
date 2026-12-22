@@ -76,6 +76,7 @@ const APPLE: &[(Action, Chord)] = &[
     (Forward, alt(Right)),
     (Inline(TextFormat::Link), command('k').with(Alt)),
     (TypewriterMode, command('t').with(Alt)),
+    (ReadingMode, command('r').with(Alt)),
     (Levels(1), Chord::new(Char('1')).with(Ctrl)),
     (Levels(2), Chord::new(Char('2')).with(Ctrl)),
     (Levels(3), Chord::new(Char('3')).with(Ctrl)),
@@ -86,6 +87,7 @@ const OTHER: &[(Action, Chord)] = &[
     (Forward, alt(Right)),
     (Inline(TextFormat::Link), alt(Char('k'))),
     (TypewriterMode, alt(Char('t')).with(Shift)),
+    (ReadingMode, alt(Char('r')).with(Shift)),
     (FindNext, Chord::new(Function(3))),
     (FindPrevious, Chord::new(Function(3)).with(Shift)),
     (Redo, command('y')),
@@ -157,6 +159,7 @@ impl State {
                 let Some(id) = self.editing.clone() else { return false };
                 return self.on_field_key(&id, self.note_mode, e, tx);
             }
+            OpenRow | Collapse | Expand if self.reading_match.is_some() => {}
             OpenRow | Note | Duplicate | Complete | MoveUp | MoveDown | MoveTo | Indent | Outdent | Collapse | Expand | Delete
                 if !editing && !selecting =>
             {
@@ -168,7 +171,7 @@ impl State {
             self.find_here(tx);
             return true;
         }
-        if action == Create && self.trash {
+        if action == Create && self.trash && !self.reading_mode {
             self.create(tx);
             return true;
         }

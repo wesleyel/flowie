@@ -72,6 +72,9 @@ impl State {
     }
 
     pub(crate) fn select_all_rows(&mut self, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         self.settle();
         self.selected = self.rows.iter().map(|r| r.id.clone()).collect();
         self.selection_anchor = self.rows.first().map(|r| r.id.clone());
@@ -91,6 +94,9 @@ impl State {
     }
 
     pub(crate) fn select(&mut self, id: &str, extend: bool, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         let editing = self.editing.clone();
         self.find = None;
         self.settle();

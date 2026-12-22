@@ -177,7 +177,21 @@ fn navigation(s: &State, p: Palette, m: Metrics) -> El {
     if !m.rail {
         bar = bar.child(button("find", s.tr("Search", "搜索"), "search").on_press(|s: &mut State, tx: &mut Tx| s.open(Panel::Search, tx)));
     }
-    if !m.narrow {
+    if s.reading_mode {
+        let label = s.tr("Exit reading mode", "退出阅读模式");
+        let wide = !m.narrow && m.width > 760.;
+        let side = if m.touch { 44. } else { 33. };
+        let mut exit =
+            row().key("exit-reading").h(side).min_w(side).center().radius(crate::styles::CONTROL_RADIUS).fill(p.tint).child(icon(
+                "book-open",
+                if m.touch { 18. } else { 16.5 },
+                p.accent,
+            ));
+        if wide {
+            exit = exit.gap(6.).px(9.).child(text(s.tr("Reading mode", "阅读模式")).font(font(14., 520.)).color(p.accent));
+        }
+        bar = bar.child(action(exit, label, p).on_press(State::toggle_reading));
+    } else if !m.narrow {
         bar = bar.child(
             button("undo", s.tr("Undo", "撤销"), "undo-2")
                 .disabled(!s.doc.can_undo())
@@ -271,7 +285,7 @@ pub(crate) fn notice(s: &State, cx: &rune::Cx<State>, p: Palette, m: Metrics) ->
             return None;
         }
         cx.wake_at_unix(until);
-        undo = t.undo_revision.filter(|&rev| rev == s.doc.ws.tree.revision() && s.doc.can_undo());
+        undo = t.undo_revision.filter(|&rev| !s.reading_mode && rev == s.doc.ws.tree.revision() && s.doc.can_undo());
         if t.hint { (t.message.as_str(), "info", p.muted) } else { (t.message.as_str(), "check", p.success) }
     };
     let edge = if m.narrow { 10. } else { 20. };

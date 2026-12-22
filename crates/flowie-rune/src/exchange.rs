@@ -58,6 +58,14 @@ pub(crate) struct Transfers {
     export: Arc<()>,
 }
 
+impl Transfers {
+    // Invalidate late imports even if the user exits reading mode before
+    // the OS picker or a provider's network read returns. Exports may finish.
+    pub(crate) fn cancel_import(&mut self) {
+        self.import = Arc::new(());
+    }
+}
+
 fn available(s: &State) -> bool {
     !s.overlay.visible() && idle(s)
 }
@@ -129,7 +137,7 @@ impl Target {
     }
 
     fn begin(s: &mut State, export: bool) -> Option<Self> {
-        if !available(s) {
+        if !available(s) || (!export && s.reading_mode) {
             s.hint(s.tr("Finish editing before transferring files.", "请先完成当前编辑，再导入或导出文件。"));
             return None;
         }
@@ -151,6 +159,7 @@ impl Target {
             return false;
         }
         if !available(s)
+            || (!self.export && s.reading_mode)
             || s.root != self.root
             || s.revision != self.revision
             || s.field_key != self.field
@@ -208,7 +217,7 @@ impl State {
     /// Only use image data and file capabilities supplied by Rune in this
     /// paste event. Text resembling a path or a URL is never opened.
     pub(crate) fn paste_images(&mut self, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
-        if !self.images_available() || !available(self) {
+        if self.reading_mode || !self.images_available() || !available(self) {
             return false;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -292,7 +301,7 @@ impl State {
     }
 
     fn receive_files(&mut self, files: Vec<FileHandle>, tx: &mut Tx) {
-        if files.is_empty() || !available(self) {
+        if self.reading_mode || files.is_empty() || !available(self) {
             return;
         }
         let images = self.images_available() && files.iter().all(image_file);
@@ -706,6 +715,20 @@ mod tests {
             dest.undo(&mut tx);
             assert!(dest.tree.is_empty());
         }
+    }
+
+    #[test]
+    fn entering_reading_mode_cancels_pending_imports_only() {
+        let mut s = crate::tests::empty();
+        let import = Target::begin(&mut s, false).unwrap();
+        let export = Target::begin(&mut s, true).unwrap();
+        let mut tx = Tx::default();
+        s.toggle_reading(&mut tx);
+        assert!(Target::begin(&mut s, false).is_none());
+        assert!(export.still_current(&mut s));
+        s.toggle_reading(&mut tx);
+        assert!(!import.still_current(&mut s));
+        assert!(export.still_current(&mut s));
     }
 
     #[test]

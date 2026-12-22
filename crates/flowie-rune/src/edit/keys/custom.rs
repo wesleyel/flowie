@@ -34,6 +34,7 @@ pub(crate) const NAVIGATION: &[(Action, &str)] = &[
     (TextSize(0), "outline-text-reset"),
     (ContentWidth, "content-width"),
     (TypewriterMode, "typewriter-mode"),
+    (ReadingMode, "reading-mode"),
     (Appearance, "settings"),
     (Help, "rune.shortcuts"),
 ];

@@ -66,6 +66,7 @@ impl State {
             return;
         }
         self.filter = input.text.trim().to_owned();
+        self.reading_match = None;
         self.search_expanded = Arc::default();
         self.refresh(false);
         self.page_scroll = 0.;
@@ -109,7 +110,13 @@ impl State {
             return;
         }
         let query = self.doc.parse_query(&self.filter);
-        let current = self.editing.as_ref().or(self.selection_head.as_ref()).and_then(|id| self.row_by_id.get(id)).copied();
+        let current = self
+            .editing
+            .as_ref()
+            .or(self.selection_head.as_ref())
+            .or(self.reading_match.as_ref())
+            .and_then(|id| self.row_by_id.get(id))
+            .copied();
         if let Some(hits) = self.row_by_id.matches(&self.doc, self.root.as_deref(), &query) {
             if let Some(index) = next_hit(hits, current, forward) {
                 let id = self.rows[index].id.clone();

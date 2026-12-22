@@ -60,6 +60,7 @@ pub(crate) enum Action {
     TextSize(i8),
     ContentWidth,
     TypewriterMode,
+    ReadingMode,
     Flush,
     Copy,
     CopyPlain,
@@ -214,6 +215,7 @@ pub(super) const COMMANDS: &[Action] = &[
     Action::TextSize(0),
     Action::ContentWidth,
     Action::TypewriterMode,
+    Action::ReadingMode,
     Action::Appearance,
     Action::Trash,
     Action::Help,
@@ -248,6 +250,7 @@ impl Action {
             TextSize(_) => ("font-smaller", "minus", "Decrease text size", "减小字号"),
             ContentWidth => ("content-width", "move-horizontal", "Switch content width", "切换内容宽度"),
             TypewriterMode => ("typewriter-mode", "align-vertical-space-around", "Typewriter mode", "打字机模式"),
+            ReadingMode => ("reading-mode", "book-open", "Reading mode", "阅读模式"),
             Flush => ("save", "save", "Save changes", "保存更改"),
             Copy if row_targets(s).is_some() => ("copy", "copy", "Copy", "复制"),
             Copy => ("copy", "copy", "Copy selected items", "复制选中条目"),
@@ -298,6 +301,7 @@ impl Action {
             Redo => ("redo", "redo-2", "Redo", "重做"),
             Export => ("export", "copy", "Copy page as Markdown", "复制页面为 Markdown"),
             Sync => ("cloud-sync", "cloud", "Server sync", "服务器同步"),
+            Exchange if s.reading_mode => ("exchange", "arrow-down-to-line", "Export", "导出"),
             Exchange => ("exchange", "arrow-down-to-line", "Import and export", "导入与导出"),
             Import => ("import", "file-up", "Import outline", "导入大纲文件"),
             Paste => ("paste", "clipboard-paste", "Paste outline", "粘贴大纲"),
@@ -357,7 +361,12 @@ impl Action {
 
     pub fn available(self, s: &State) -> bool {
         use Action::*;
+        if s.reading_mode && !self.available_in_reading() {
+            return false;
+        }
         match self {
+            ReadingMode => !s.blocked && s.math.is_none() && (!s.trash || s.reading_mode),
+            Exchange if s.reading_mode => !s.blocked && (Export.available(s) || Package.available(s)),
             Back => !s.back.is_empty(),
             Forward => !s.forward.is_empty(),
             ZoomOut => s.root.is_some() || s.trash || !s.filter.is_empty(),
@@ -504,6 +513,7 @@ impl Action {
             TextSize(step) => s.adjust_font(step),
             ContentWidth => s.cycle_content_width(),
             TypewriterMode => s.toggle_typewriter(tx),
+            ReadingMode => s.toggle_reading(tx),
             Flush => s.flush(),
             CopyPlain => s.copy_plain_field(tx),
             Inline(TextFormat::Math) => {
@@ -573,7 +583,7 @@ pub(super) fn row_target(s: &State) -> Option<&str> {
     } else if s.selected.len() == 1 {
         s.selected.iter().next()?.as_str()
     } else {
-        s.editing.as_deref()?
+        s.editing.as_deref().or(s.reading_match.as_deref())?
     };
     s.row_by_id.contains_key(id).then_some(id)
 }

@@ -10,7 +10,7 @@ const PAGE: &[&[Action]] = &[
     &[Action::Create, Action::QuickCapture, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
-    &[Action::ContentWidth, Action::TypewriterMode, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
+    &[Action::ContentWidth, Action::TypewriterMode, Action::ReadingMode, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
     &[Action::Appearance, Action::Help],
 ];
 
@@ -77,7 +77,7 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
             line = line.child(label(keys, 12., 420., p.muted));
         }
     }
-    if action == Action::TypewriterMode {
+    if matches!(action, Action::TypewriterMode | Action::ReadingMode) {
         line = line.role("menuitemcheckbox").checked(checked);
         if checked {
             line = line.fill(p.tint).child(icon("check", 16., p.accent));
@@ -136,6 +136,7 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
             let checked = match action {
                 Action::Kind(kind) => active_kind == Some(kind),
                 Action::TypewriterMode => s.prefs.typewriter_mode,
+                Action::ReadingMode => s.reading_mode,
                 _ => false,
             };
             let mut line = entry(s, action.item(s), p, checked, narrow, prefix);
@@ -219,7 +220,7 @@ pub(super) fn exchange(s: &State, p: Palette, narrow: bool) -> El {
                 .child(icon("file-text", 16., p.accent))
                 .child(label(s.title(), 14., 520., p.text).grow(1.).truncate()),
         )
-        .child(group(s.tr("Append to this page", "追加到当前页"), &incoming));
+        .children((!s.reading_mode).then(|| group(s.tr("Append to this page", "追加到当前页"), &incoming)));
     if outgoing.iter().any(|(a, _)| a.available(s)) {
         contents = contents.child(rule(p).my(12.)).child(group(s.tr("Export entire page", "导出完整页面"), &outgoing));
         if s.prefs.hide_completed || !s.filter.is_empty() {

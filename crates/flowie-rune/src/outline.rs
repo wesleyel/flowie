@@ -135,6 +135,23 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
     {
         return preview;
     }
+    if s.reading_mode {
+        // Static text keeps selection, copy and link hit tests. There is
+        // no textbox to activate via a tap, Tab or an accessibility action.
+        let empty_title = title && raw.is_empty();
+        let mut line = text(if empty_title { placeholder } else { raw }.to_owned())
+            .key(key)
+            .w_full()
+            .min_h(style.line_height)
+            .font(style)
+            .color(if empty_title { p.faint } else { ink })
+            .wrap()
+            .selectable(true);
+        if !s.filter.is_empty() && !title {
+            line = crate::find::emphasize(line, raw, &s.filter, p);
+        }
+        return if code { line } else { crate::markup::decorate(s, line, raw, p, completed) };
+    }
     // A mounted but unfocused field needs only its view snapshot. Move that
     // snapshot into Rune instead of copying its source into a second buffer.
     let model = s.fields.get(&key);
@@ -331,7 +348,9 @@ fn row_controls(s: &State, r: &RowView, p: Palette, m: Metrics, grid: Grid, h: f
         .size(grid.action, h)
         .on_press(move |s: &mut State, tx: &mut Tx| s.open(Panel::Row(context.to_string()), tx));
     let mut buttons = row().key("row-tools").center_y().h(h);
-    if m.width > 680. {
+    if m.width > 680. && s.reading_mode {
+        buttons = buttons.child(el().size(grid.action, h));
+    } else if m.width > 680. {
         buttons = buttons.child(
             control(&format!("insert-{}", r.id), s.tr("Insert below", "在下方插入"), "plus", p, m.touch)
                 .size(grid.action, h)
@@ -474,7 +493,7 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| s.open(Panel::Row(id.to_string()), tx));
     if selected {
         line = line.corners(selection_corners(s, i)).fill(p.tint);
-    } else if active {
+    } else if active || s.reading_match.as_deref() == Some(r.id.as_str()) {
         line = line.radius(5.).fill(p.accent.alpha(if p.dark { 0.075 } else { 0.036 }));
     }
     if r.has_children {
@@ -524,7 +543,7 @@ fn removed(s: &State, r: &TrashView, p: Palette, m: Metrics) -> El {
                 .child(text(title.to_string()).font(font(16., 480.)).color(p.text).truncate())
                 .child(text(format!("{date}   ·   {count}")).font(font(13., 440.)).color(p.muted)),
         )
-        .child(button)
+        .children((!s.reading_mode).then_some(button))
 }
 
 fn references(s: &State, p: Palette) -> Option<El> {
@@ -626,7 +645,9 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
         }
         paper = paper.child(rows);
         let footer = if s.prefs.typewriter_mode { crate::typewriter::footer(m.height) } else { 44. };
-        if s.filter.is_empty() {
+        if s.reading_mode {
+            paper = paper.child(el().w_full().min_h(44.).grow(1.));
+        } else if s.filter.is_empty() {
             let placeholder = s.tr("Start writing, or type / for commands", "直接书写，或输入 / 查看命令");
             let mut area = col()
                 .key("add-item")
@@ -650,11 +671,13 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
                 );
             }
             paper = paper.child(area);
-            if let Some(group) = references(s, p) {
-                paper = paper.child(group);
-            }
         } else if s.prefs.typewriter_mode {
             paper = paper.child(el().h(footer));
+        }
+        if s.filter.is_empty()
+            && let Some(group) = references(s, p)
+        {
+            paper = paper.child(group);
         }
     }
     col()

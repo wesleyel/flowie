@@ -17,6 +17,9 @@ pub(crate) struct Clipboard {
 impl Clipboard {
     pub(super) fn clear(&mut self) {
         self.saved = None;
+        self.cancel_pending();
+    }
+    pub(crate) fn cancel_pending(&mut self) {
         self.serial = self.serial.wrapping_add(1);
     }
     fn lookup(&mut self, tree: u64, text: &str) -> Option<Vec<Item>> {
@@ -31,6 +34,7 @@ impl Clipboard {
 
 // A delayed clipboard acknowledgement must never delete a different selection.
 struct Destination {
+    serial: u64,
     tree: u64,
     revision: u64,
     page: Option<String>,
@@ -44,6 +48,7 @@ struct Destination {
 impl Destination {
     fn capture(s: &State) -> Self {
         Self {
+            serial: s.copied.serial,
             tree: s.doc.ws.tree.instance_id(),
             revision: s.doc.ws.tree.revision(),
             page: s.root.clone(),
@@ -60,6 +65,8 @@ impl Destination {
             return false;
         }
         !s.blocked
+            && !s.reading_mode
+            && s.copied.serial == self.serial
             && !s.trash
             && !s.overlay.visible()
             && s.find.is_none()
@@ -181,6 +188,9 @@ impl State {
     /// Native paste menus and browser paste events can arrive without a key
     /// event. Use the same clipboard precedence as the keyboard shortcut.
     pub(crate) fn paste_outline_content(&mut self, content: &ClipboardContent, tx: &mut Tx) {
+        if self.reading_mode {
+            return;
+        }
         let Some(head) = self.selection_head.clone() else {
             self.paste_images(content, tx);
             return;

@@ -86,6 +86,7 @@ fn writable(s: &State, epoch: u64) -> bool {
 
 fn clean(s: &State) -> bool {
     !s.blocked
+        && !s.reading_mode
         && !s.sync.visible()
         && s.math.is_none()
         && s.lifting.is_none()

@@ -166,7 +166,7 @@ fn initial(raw: &str, range: Range<usize>, origin: Origin, display: bool) -> Opt
 }
 
 fn start(s: &mut State, id: &str, note: bool, range: Range<usize>, origin: Origin, display: bool, tx: &mut Tx) -> bool {
-    if s.blocked || s.trash || s.overlay.visible() || s.math.is_some() {
+    if s.blocked || s.reading_mode || s.trash || s.overlay.visible() || s.math.is_some() {
         return false;
     }
     #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios", test))]

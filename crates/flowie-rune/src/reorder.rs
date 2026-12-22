@@ -41,6 +41,7 @@ fn available(s: &State) -> bool {
         return false;
     }
     !s.trash
+        && !s.reading_mode
         && !s.blocked
         && s.filter.is_empty()
         && s.selected.is_empty()
@@ -164,7 +165,7 @@ fn source(base: El, id: &str, p: Palette, origin: Origin, threshold: f32, max: f
 }
 
 pub(crate) fn grip(base: El, s: &State, r: &RowView, p: Palette, m: Metrics) -> El {
-    if !s.filter.is_empty() || !s.selected.is_empty() {
+    if s.reading_mode || !s.filter.is_empty() || !s.selected.is_empty() {
         return base;
     }
     let hint = if m.narrow || !s.prefs.sidebar {
@@ -176,7 +177,7 @@ pub(crate) fn grip(base: El, s: &State, r: &RowView, p: Palette, m: Metrics) -> 
 }
 
 pub(crate) fn page_grip(base: El, s: &State, id: &str, p: Palette) -> El {
-    if s.trash || !s.filter.is_empty() || !s.selected.is_empty() {
+    if s.reading_mode || s.trash || !s.filter.is_empty() || !s.selected.is_empty() {
         return base;
     }
     let hint = s.tr(
@@ -238,6 +239,9 @@ fn move_into(s: &mut State, src: &Branch, page: NodeId, tx: &mut Tx) {
 /// The landing area spans the entire page row, including its disclosure
 /// arrow, so a collapsed destination does not require precise aiming.
 pub(crate) fn page_target(base: El, s: &State, id: Option<&str>, p: Palette) -> El {
+    if s.reading_mode {
+        return base;
+    }
     let page = match id {
         Some(id) => match id.parse() {
             Ok(node) => node,
@@ -279,7 +283,7 @@ pub(crate) fn page_target(base: El, s: &State, id: Option<&str>, p: Palette) -> 
 }
 
 pub(crate) fn destination(mut line: El, s: &State, r: &RowView, p: Palette, m: Metrics) -> El {
-    if !s.filter.is_empty() {
+    if s.reading_mode || !s.filter.is_empty() {
         return line;
     }
     if s.lifting.as_deref() == Some(&r.id) {

@@ -1,5 +1,6 @@
 //! Document rows bind Rune inputs only when active. Event handlers capture
 //! stable node IDs so zooming or reordering never redirects an edit.
+mod bands;
 mod grid;
 mod heights;
 mod index;
@@ -471,12 +472,16 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
     let line = row().key(if s.virtualized() { r.id.clone() } else { s.row_key(&id) });
     let mut line = line
         .on_layout_tx(move |s: &mut State, [_, y, _, h], tx| {
-            if s.rows.get(i).is_some_and(|r| r.id == measured.as_ref()) {
-                s.heights.measured(i, y, h);
-            } else if let Some(&index) = s.row_by_id.get(measured.as_ref()) {
-                s.heights.measured(index, y, h);
+            let index = if s.rows.get(i).is_some_and(|r| r.id == measured.as_ref()) {
+                Some(i)
+            } else {
+                s.row_by_id.get(measured.as_ref()).copied()
+            };
+            if index.is_some_and(|i| s.heights.measured(i, y, h)) {
+                tx.instant();
+            } else {
+                tx.live_only();
             }
-            tx.live_only();
         })
         .w_full()
         .role("treeitem")
@@ -514,7 +519,7 @@ fn item(s: &State, r: &RowView, p: Palette, m: Metrics, i: usize) -> El {
         line = line.child(row_controls(s, r, p, m, grid, h, hot));
     }
     let line = crate::reorder::destination(line, s, r, p, m);
-    if s.virtualized() { col().w_full().child(line) } else { line }
+    line
 }
 
 fn removed(s: &State, r: &TrashView, p: Palette, m: Metrics) -> El {
@@ -626,18 +631,22 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
         let document = s.doc.ws.tree.instance_id();
         let mut rows = col().key("lines").role("tree").label(s.tr("Outline", "大纲")).w_full();
         if s.virtualized() {
+            let layout = s.heights.bands(s.rows.len());
+            if layout.version().is_some() {
+                rows = rows.instant_changes();
+            }
             rows = rows
                 .growth(GrowthSpec::default())
                 .virtual_rows_key_with(
-                    s.rows.len(),
+                    layout.count(),
                     body_height(&s.prefs).max(if m.touch { 44. } else { 0. }),
-                    |s: &State, i, emit| emit(key::VirtualKey::new(s.rows[i].node).as_str()),
-                    move |s: &State, i| item(s, &s.rows[i], p, m, i),
+                    move |s: &State, i, emit| emit(key::VirtualKey::new(s.rows[layout.range(i).start].node).as_str()),
+                    move |s: &State, i| layout.build(s, p, m, i),
                 )
-                .virtual_rows_version((document, keys))
+                .virtual_rows_version((document, keys, layout.version()))
                 .virtual_rows_append_only()
-                .virtual_row_heights(|s: &State, i| s.heights.seed(i))
-                .virtual_row_heights_version((document, heights));
+                .virtual_row_heights(move |s: &State, i| s.heights.sum(layout.range(i)))
+                .virtual_row_heights_version((document, heights, layout.version()));
         } else {
             for (i, r) in s.rows.iter().enumerate() {
                 rows = rows.child(item(s, r, p, m, i));

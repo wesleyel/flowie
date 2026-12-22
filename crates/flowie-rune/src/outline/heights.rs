@@ -15,6 +15,7 @@ struct Index {
     // Rune's known extents must stay fixed within a version. Its own mounted
     // measurements supersede these values until the corresponding seed changes.
     seeds: Vec<f32>,
+    bands: super::bands::Bands,
     keys: u64,
     version: u64,
     style: Option<(Grid, f32, bool)>,
@@ -52,6 +53,19 @@ impl Heights {
             return;
         }
         debug_assert!(first + last <= before.min(after));
+        if let Some((i, y)) = index.sample {
+            let target = if i < first {
+                Some(i)
+            } else if i >= before - last {
+                Some(after - (before - i))
+            } else {
+                None
+            };
+            if let Some(at) = target {
+                index.bands.pin(after, at);
+            }
+            index.sample = target.map(|at| (at, y));
+        }
         if rekey {
             index.keys = index.keys.wrapping_add(1);
         }
@@ -64,11 +78,6 @@ impl Heights {
             last = last.min(b);
         }
         index.keep = Some((first, last));
-        if let Some((i, y)) = index.sample
-            && i >= first
-        {
-            index.sample = (i >= before - last).then(|| (after - (before - i), y));
-        }
     }
 
     pub(crate) fn changed(&mut self, i: usize) {
@@ -148,11 +157,25 @@ impl Heights {
         (index.keys, index.version)
     }
 
+    pub(super) fn sum(&self, range: std::ops::Range<usize>) -> f32 {
+        self.0.borrow().seeds[range].iter().sum()
+    }
+    pub(super) fn bands(&self, len: usize) -> super::bands::Bands {
+        let mut index = self.0.borrow_mut();
+        index.bands.ensure(len);
+        index.bands
+    }
+
+    pub(super) fn pin(&self, len: usize, at: usize) {
+        self.0.borrow_mut().bands.pin(len, at);
+    }
+
+    #[cfg(test)]
     pub(super) fn seed(&self, i: usize) -> f32 {
         self.0.borrow().seeds[i]
     }
 
-    pub(super) fn measured(&mut self, i: usize, y: f32, height: f32) {
+    pub(super) fn measured(&mut self, i: usize, y: f32, height: f32) -> bool {
         let index = self.0.get_mut();
         if index.keep.is_none() && i < index.seeds.len() && y.is_finite() && height.is_finite() && height > 0. {
             index.map.set(i, f64::from(height));
@@ -163,7 +186,11 @@ impl Heights {
             if leading || outside || index.sample.is_none_or(|(row, _)| row == i) {
                 index.sample = Some((i, y));
             }
+            if leading {
+                return index.bands.pin(index.seeds.len(), i);
+            }
         }
+        false
     }
 
     pub(super) fn viewport(&mut self, y: f32, height: f32) {

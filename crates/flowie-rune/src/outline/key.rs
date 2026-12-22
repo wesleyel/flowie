@@ -30,6 +30,7 @@ impl State {
     /// off screen, so the virtualizer must resolve it before it can mount.
     pub(crate) fn row_key(&self, id: &str) -> String {
         if self.virtualized() {
+            self.pin_row(id);
             id.parse().map_or_else(|_| id.to_owned(), |node| VirtualKey::new(node).as_str().to_owned())
         } else {
             format!("item-{id}")

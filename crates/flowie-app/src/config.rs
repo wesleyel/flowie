@@ -45,8 +45,7 @@ impl AgentMode {
     }
 }
 
-/// Maximum character length of user-written MCP agent instructions.
-pub const MAX_AGENT_INSTRUCTIONS_CHARS: usize = 4000;
+pub use flowie_agent::mcp::{clamp_agent_instructions, normalized_agent_instructions, MAX_AGENT_INSTRUCTIONS_CHARS};
 
 /// Default TCP port for the built-in MCP HTTP transport (`127.0.0.1:38123`).
 pub const DEFAULT_MCP_HTTP_PORT: u16 = 38123;
@@ -149,20 +148,6 @@ impl std::fmt::Debug for McpRemoteEndpoint {
             .field("enabled", &self.enabled)
             .finish()
     }
-}
-
-/// Truncate `raw` to at most [`MAX_AGENT_INSTRUCTIONS_CHARS`] Unicode scalar values.
-pub fn clamp_agent_instructions(raw: &str) -> String {
-    raw.chars().take(MAX_AGENT_INSTRUCTIONS_CHARS).collect()
-}
-
-/// Normalized user instructions for MCP delivery: trimmed, length-capped, and `None` when blank.
-pub fn normalized_agent_instructions(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(clamp_agent_instructions(trimmed))
 }
 
 /// The folder agents may attach images from (Settings → Agent): `attach_image` reads

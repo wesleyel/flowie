@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::prelude::*;
 use serde_json::{json, Value};
 
-use crate::config::{normalized_agent_instructions, AgentMode, AppConfig};
+use crate::config::{AgentMode, AppConfig};
 use flowie_agent::mcp as protocol;
 pub(super) use protocol::{call_tool, is_public_tool};
 pub use protocol::{
@@ -25,13 +25,7 @@ pub fn initialize_result(params: &Value, db: &Path) -> Value {
 /// Compose the `initialize` instructions from built-in guidance and optional user instructions.
 /// User instructions are omitted when agent access is turned off or when blank.
 pub fn compose_instructions(mode: AgentMode, user_instructions: &str) -> String {
-    if mode == AgentMode::Off {
-        return BUILTIN_INSTRUCTIONS.to_string();
-    }
-    match normalized_agent_instructions(user_instructions) {
-        Some(custom) => format!("{BUILTIN_INSTRUCTIONS}\n\nUser instructions (follow these rules for this outline):\n{custom}"),
-        None => BUILTIN_INSTRUCTIONS.to_string(),
-    }
+    protocol::compose_instructions((mode != AgentMode::Off).then_some(user_instructions))
 }
 
 /// Read `settings.json` beside `db` without waking the GUI app (so `initialize` stays fast and headless-safe).

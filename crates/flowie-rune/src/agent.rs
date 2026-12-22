@@ -28,6 +28,8 @@ pub(crate) enum Access {
 pub(crate) struct Config {
     pub(crate) access: Access,
     pub(crate) folder: Option<PathBuf>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) instructions: String,
 }
 
 #[derive(Default)]
@@ -73,7 +75,8 @@ pub(crate) fn start(s: &mut State) {
 
 pub(crate) fn configure(s: &mut State, access: Access, folder: Option<PathBuf>) {
     stop(s);
-    s.prefs.agent = Config { access, folder };
+    s.prefs.agent.access = access;
+    s.prefs.agent.folder = folder;
     start(s);
     s.save_preferences();
 }
@@ -162,6 +165,11 @@ fn current(s: &State) -> String {
     match &s.prefs.agent.folder {
         Some(folder) => out.push_str(&format!("Images: reading from {}\n", folder.display())),
         None => out.push_str("Images: no folder set. Choose one in Flowie Rune Settings to attach images.\n"),
+    }
+    if let Some(text) = mcp::normalized_agent_instructions(&s.prefs.agent.instructions) {
+        out.push_str("\nUser instructions:\n");
+        out.push_str(&text);
+        out.push('\n');
     }
     out
 }

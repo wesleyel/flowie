@@ -40,6 +40,25 @@ fn write(s: &mut State, p: Value) -> Value {
 }
 
 #[test]
+fn instructions_are_optional_bounded_and_follow_notebook_access() {
+    let mut s = notebook("- Scratch");
+    let old: Config = serde_json::from_value(json!({"access":"read-only","folder":null})).unwrap();
+    assert!(old.instructions.is_empty());
+    assert!(serde_json::to_value(old).unwrap().get("instructions").is_none());
+    let read = |s: &mut State| call(s, "current", json!({})).unwrap();
+    s.prefs.agent.instructions = " \n\t ".into();
+    assert!(!read(&mut s).contains("User instructions:"));
+    s.prefs.agent.instructions = format!("   {}hidden", "字🌿".repeat(mcp::MAX_AGENT_INSTRUCTIONS_CHARS / 2));
+    let response = read(&mut s);
+    let (_, tail) = response.split_once("User instructions:\n").unwrap();
+    assert_eq!(tail.trim_end().chars().count(), mcp::MAX_AGENT_INSTRUCTIONS_CHARS);
+    assert!(tail.ends_with("字🌿\n"));
+    assert!(!response.contains("hidden"));
+    s.prefs.agent.access = Access::Off;
+    assert!(call(&mut s, "current", json!({})).is_err());
+}
+
+#[test]
 fn current_reports_selected_subtrees_once_in_display_order() {
     let mut s = notebook("- Parent\n  - Child\n    - Deep\n- Other\n- Final");
     let ids: Vec<_> = s.rows.iter().map(|row| row.id.clone()).collect();

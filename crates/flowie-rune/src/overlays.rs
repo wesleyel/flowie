@@ -63,6 +63,8 @@ pub(crate) struct Overlay {
     formatting: bool,
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     mcp_feedback: appearance::agent::Feedback,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    mcp_draft: Option<TextEdit>,
 }
 
 impl Overlay {
@@ -225,6 +227,10 @@ fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn escape(s: &mut State, tx: &mut Tx) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if appearance::agent::instructions::cancel(s, tx) {
+        return;
+    }
     if shortcuts::cancel(s, tx) {
         return;
     }

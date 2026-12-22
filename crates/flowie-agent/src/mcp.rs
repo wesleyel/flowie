@@ -10,6 +10,27 @@ use serde_json::{json, Value};
 use super::image_codec::{DEFAULT_MAX_EDGE, MAX_IMAGES_PER_CALL, MAX_MAX_EDGE, MIN_MAX_EDGE};
 use super::Reply;
 
+/// Maximum character length of user-written MCP agent instructions.
+pub const MAX_AGENT_INSTRUCTIONS_CHARS: usize = 4000;
+
+/// Count Unicode scalar values, including newlines, across all desktop hosts.
+pub fn clamp_agent_instructions(raw: &str) -> String {
+    raw.chars().take(MAX_AGENT_INSTRUCTIONS_CHARS).collect()
+}
+
+pub fn normalized_agent_instructions(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| clamp_agent_instructions(trimmed))
+}
+
+/// Pass no text if access is off or the notebook is unavailable.
+pub fn compose_instructions(user: Option<&str>) -> String {
+    match user.and_then(normalized_agent_instructions) {
+        Some(custom) => format!("{BUILTIN_INSTRUCTIONS}\n\nUser instructions (follow these rules for this outline):\n{custom}"),
+        None => BUILTIN_INSTRUCTIONS.to_string(),
+    }
+}
+
 /// Latest MCP specification version implemented by Flowie.
 pub const LATEST_PROTOCOL: &str = "2025-11-25";
 /// Supported MCP protocol versions, ordered newest first.

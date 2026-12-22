@@ -8,6 +8,8 @@ use std::{
     sync::Arc,
 };
 
+pub(in crate::overlays) mod instructions;
+
 #[derive(Default)]
 pub(in crate::overlays) enum Feedback {
     #[default]
@@ -222,6 +224,7 @@ pub(super) fn section(s: &State, p: Palette, narrow: bool) -> El {
             "Read & write can import images from this folder and its subfolders.",
             "读写模式可从所选文件夹及其子目录导入图片。",
         )))
+        .child(instructions::control(s, p, narrow))
 }
 
 #[cfg(test)]

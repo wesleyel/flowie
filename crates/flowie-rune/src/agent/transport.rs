@@ -30,12 +30,27 @@ fn endpoint(db: &Path) -> PathBuf {
     name.into()
 }
 
+// The private handshake only asks the live, authorized notebook for
+// instructions. The bridge never reads preferences or a database on disk.
+// A closed or unavailable notebook can still advertise its public tools.
+const INSTRUCTIONS: &str = "rune/user-instructions";
+
+fn initialize(params: &Value, db: &Path) -> Value {
+    let instructions = (|| {
+        let name = ipc::socket_name(&endpoint(db), None).ok()?;
+        let stream = LocalSocketStream::connect(name).ok()?;
+        let _ = stream.set_recv_timeout(Some(Duration::from_secs(2)));
+        ipc::call(&stream, INSTRUCTIONS, json!({})).ok()
+    })();
+    mcp::initialize_result(params, &mcp::compose_instructions(instructions.as_deref()))
+}
+
 pub(super) fn bridge(db: &Path) -> std::io::Result<()> {
     let mut link = mcp::Link::default();
     mcp::serve_stdio(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
-        |params| mcp::initialize_result(params, mcp::BUILTIN_INSTRUCTIONS),
+        |params| initialize(params, db),
         MAX_FRAME,
         |name, args| {
             link.call(name, args, || {
@@ -196,6 +211,11 @@ fn on_ui<T: Send + 'static>(
 }
 
 fn dispatch(app: &AppHandle<State>, active: &Arc<AtomicBool>, name: &str, args: Value) -> Result<Reply, String> {
+    if name == INSTRUCTIONS && args.as_object().is_some_and(serde_json::Map::is_empty) {
+        return on_ui(app, active, name.to_owned(), |s, _| {
+            Ok(Reply::Plain(mcp::normalized_agent_instructions(&s.prefs.agent.instructions).unwrap_or_default()))
+        });
+    }
     mcp::validate_call(name, &args)?;
     let method = name.to_string();
     if name == "read_image" {
@@ -242,10 +262,13 @@ mod tests {
         let mut rt = app.headless_runtime(size, Env::default());
         rt.state = State::new(store, doc, false);
         rt.state.app_handle = Some(handle);
+        rt.state.prefs.agent.instructions = "  先阅读 Inbox。\nKeep the headings.  ".into();
+        assert_eq!(initialize(&json!({}), &path)["instructions"], mcp::BUILTIN_INSTRUCTIONS);
         agent::configure(&mut rt.state, Access::ReadWrite, None);
         assert!(rt.state.agent.server.is_some(), "{:?}", rt.state.error);
         rt.frame(0.);
         let target = endpoint(&path);
+        let notebook = path.clone();
         let client = thread::spawn(move || {
             let mut link = mcp::Link::default();
             let mut wire = Vec::new();
@@ -257,13 +280,16 @@ mod tests {
             mcp::serve_stdio(
                 input.as_bytes(),
                 &mut wire,
-                |p| mcp::initialize_result(p, mcp::BUILTIN_INSTRUCTIONS),
+                |p| initialize(p, &notebook),
                 MAX_FRAME,
                 |name, p| link.call(name, p, || LocalSocketStream::connect(ipc::socket_name(&target, None)?).map_err(|e| e.to_string())),
             )
             .unwrap();
             let packets: Vec<Value> = std::str::from_utf8(&wire).unwrap().lines().map(|raw| serde_json::from_str(raw).unwrap()).collect();
             assert_eq!(packets[0]["result"]["protocolVersion"], "2025-06-18");
+            let instructions = packets[0]["result"]["instructions"].as_str().unwrap();
+            assert!(instructions.starts_with(mcp::BUILTIN_INSTRUCTIONS));
+            assert!(instructions.ends_with("先阅读 Inbox。\nKeep the headings."));
             for packet in &packets[1..] {
                 assert_eq!(packet["result"]["isError"], false, "{packet}");
             }
@@ -287,11 +313,14 @@ mod tests {
         let change = json!({"ops":[{"op":"create","markdown":"- forbidden"}]});
         assert!(link.call("write", change.clone(), || panic!("an old write must not be replayed")).is_err());
         let target = endpoint(&path);
+        rt.state.prefs.agent.instructions = "只读规则".into();
         let check = thread::spawn(move || {
             let connect = || LocalSocketStream::connect(ipc::socket_name(&target, None)?).map_err(|e| e.to_string());
             let error = link.call("write", change, connect).unwrap_err();
             assert!(error.contains("read-only"), "{error}");
-            link.call("current", json!({}), connect).unwrap();
+            let current = link.call("current", json!({}), connect).unwrap().into_text().unwrap();
+            assert!(current.ends_with("User instructions:\n只读规则\n"));
+            assert!(!current.contains("Keep the headings"));
             link
         });
         let until = Instant::now() + Duration::from_secs(10);
@@ -303,6 +332,8 @@ mod tests {
         let idle = check.join().unwrap();
         agent::configure(&mut rt.state, Access::Off, None);
         assert!(rt.state.agent.server.is_none());
+        assert_eq!(initialize(&json!({}), &path)["instructions"], mcp::BUILTIN_INSTRUCTIONS);
+        assert!(mcp::validate_call(INSTRUCTIONS, &json!({})).is_err());
         assert!(LocalSocketStream::connect(ipc::socket_name(&endpoint(&path), None).unwrap()).is_err());
         agent::configure(&mut rt.state, Access::ReadOnly, None);
         assert!(rt.state.agent.server.is_some(), "{:?}", rt.state.error);

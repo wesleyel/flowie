@@ -42,6 +42,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Choose a reading width** — Switch between narrow, medium and full width from settings, the page menu or the command palette. Your choice is remembered.
   - **Recover sync conflicts** — Compare a recovered version with your current text, even when offline. Restore the full version as a separate item or confirm that you want to discard it.
   - **Color selected text** — Apply one of seven text colors to a selection or several items. Choosing the same color again clears it while keeping bold and highlighting.
+  - **Typewriter mode** — Keep the line you are writing near the middle of the page. Scroll freely to reread, then resume typing to follow the caret again.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

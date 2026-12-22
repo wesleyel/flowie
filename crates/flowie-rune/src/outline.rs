@@ -162,9 +162,10 @@ fn editor(s: &State, p: Palette, m: Metrics, id: &str, raw: &str, kind: Field<'_
         .caret_color(p.accent)
         .return_inserts_newline(note)
         .on_edit_opt(move |s: &mut State| s.bind_field(&bind, note))
-        .on_focus_change(move |s: &mut State, on, _| {
+        .on_focus_change(move |s: &mut State, on, tx| {
             if on {
-                s.activate(&activate, note)
+                s.activate(&activate, note);
+                s.follow_caret(tx);
             }
         })
         .on_input_selection(State::selection_changed)
@@ -624,6 +625,7 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
             }
         }
         paper = paper.child(rows);
+        let footer = if s.prefs.typewriter_mode { crate::typewriter::footer(m.height) } else { 44. };
         if s.filter.is_empty() {
             let placeholder = s.tr("Start writing, or type / for commands", "直接书写，或输入 / 查看命令");
             let mut area = col()
@@ -633,7 +635,7 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
                 .w_full()
                 .cursor(rune::Cursor::Text)
                 .grow(1.)
-                .min_h(44.)
+                .min_h(footer)
                 .pt(if m.touch { 10. } else { 6. })
                 .on_press(State::write_here);
             if s.rows.is_empty() {
@@ -651,6 +653,8 @@ pub(crate) fn content(s: &State, p: Palette, m: Metrics) -> El {
             if let Some(group) = references(s, p) {
                 paper = paper.child(group);
             }
+        } else if s.prefs.typewriter_mode {
+            paper = paper.child(el().h(footer));
         }
     }
     col()

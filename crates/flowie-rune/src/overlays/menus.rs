@@ -10,7 +10,7 @@ const PAGE: &[&[Action]] = &[
     &[Action::Create, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
-    &[Action::ContentWidth, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
+    &[Action::ContentWidth, Action::TypewriterMode, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
     &[Action::Appearance, Action::Help],
 ];
 
@@ -77,6 +77,12 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
             line = line.child(label(keys, 12., 420., p.muted));
         }
     }
+    if action == Action::TypewriterMode {
+        line = line.role("menuitemcheckbox").checked(checked);
+        if checked {
+            line = line.fill(p.tint).child(icon("check", 16., p.accent));
+        }
+    }
     line
 }
 
@@ -127,7 +133,11 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
                 items = items.child(rule(p).my(5.));
                 start_group = false;
             }
-            let checked = matches!(action, Action::Kind(kind) if active_kind == Some(kind));
+            let checked = match action {
+                Action::Kind(kind) => active_kind == Some(kind),
+                Action::TypewriterMode => s.prefs.typewriter_mode,
+                _ => false,
+            };
             let mut line = entry(s, action.item(s), p, checked, narrow, prefix);
             if count == 0 {
                 line = line.autofocus();

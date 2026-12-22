@@ -189,6 +189,12 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     }
 
     let font_title = s.tr("Text size", "正文字号");
+    let mut typewriter = toggle("typewriter-mode", Action::TypewriterMode.item(s).label(s), s.prefs.typewriter_mode, p)
+        .help(s.tr("Keep the active line near the middle while typing", "输入时让光标所在行保持在视口中间附近"))
+        .on_press(State::toggle_typewriter);
+    if let Some(key) = Action::TypewriterMode.shortcut_labels(s).next() {
+        typewriter = typewriter.shortcut_hint(key);
+    }
     let size = s.prefs.font_size;
     let size_button = |more: bool| {
         let (key, name, glyph) = if more {
@@ -242,6 +248,7 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             s.prefs.compact = !s.prefs.compact;
             s.save_preferences();
         }))
+        .child(typewriter)
         .child(toggle("hide-completed", s.tr("Hide completed bullets", "隐藏已完成条目"), s.prefs.hide_completed, p).on_press(
             |s: &mut State| {
                 s.prefs.hide_completed = !s.prefs.hide_completed;

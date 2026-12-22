@@ -34,6 +34,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod touch;
+mod typewriter;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window;
@@ -140,6 +141,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
 
     s.queries.schedule(&s.doc.ws.tree, cx);
+    s.measure_caret(cx);
     let mut split = row().w_full().h_full();
     if rail {
         split = split.child(sidebar::sidebar(s, cx, p, rail_width, false, frame.pane(0., width - rail_width)));

@@ -133,6 +133,7 @@ impl State {
             tx.focus(key.clone(), false);
             tx.scroll_into_view(key);
         }
+        self.follow_caret(tx);
     }
 
     pub(crate) fn field_changed(&mut self, id: &str, note: bool) {

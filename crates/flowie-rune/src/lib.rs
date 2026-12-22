@@ -1,5 +1,10 @@
 //! The cross-platform Rune host for Flowie's document model.
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod agent;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub use agent::run as run_mcp;
+
 mod calendar;
 mod chrome;
 mod compose;
@@ -64,6 +69,8 @@ pub fn app() -> App<State> {
         window::labels(state.prefs.zh);
         handle.set_color_scheme(state.prefs.scheme());
         state.app_handle = Some(handle);
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        agent::start(&mut state);
         state
     })
     .on_key_capture(State::keys)

@@ -122,6 +122,9 @@ fn reading_sample(s: &State, p: Palette) -> El {
         .child(sample("sample-child", s.tr("Read chapter one", "读完第一章"), true))
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(super) mod agent;
+
 fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     let mut preview = crate::Prefs { follow_system: false, ..s.prefs.clone() };
     let mut themes = radio_group("themes", s.tr("Theme", "主题")).w_full().gap(12.);
@@ -206,6 +209,10 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             row().w_full().px(4.).min_h(if narrow { 52. } else { 46. }).gap(8.).center_y().child(title.grow(1.).truncate()).child(control)
         }
     };
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let mcp = Some(agent::section(s, p, narrow));
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let mcp: Option<El> = None;
     col()
         .w_full()
         .px(18.)
@@ -235,6 +242,7 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
         }))
         .child(rule(p).my(4.))
         .child(field(language, languages, w < 320.))
+        .children(mcp)
 }
 
 fn toggle(key: &'static str, name: &'static str, on: bool, p: Palette) -> El {

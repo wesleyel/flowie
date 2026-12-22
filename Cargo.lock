@@ -1969,10 +1969,12 @@ version = "1.2.3"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "flowie-agent",
  "flowie-core",
  "flowie-doc",
  "flowie-editor",
  "flowie-sync",
+ "interprocess",
  "jni",
  "js-sys",
  "mathglyph",

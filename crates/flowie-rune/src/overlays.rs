@@ -54,6 +54,8 @@ pub(crate) struct Overlay {
     // documents across cursor movement, hovering and resizing.
     results: OnceCell<Vec<palette::ResultItem>>,
     formatting: bool,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    mcp_feedback: appearance::agent::Feedback,
 }
 
 impl Overlay {

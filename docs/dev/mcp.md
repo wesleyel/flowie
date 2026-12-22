@@ -131,3 +131,8 @@ In addition to `flowie mcp` over `stdio`, the desktop app embeds an optional HTT
 3. **Origin & DNS-rebinding defense**: present `Origin` headers outside loopback (`localhost`, `127.0.0.1`, `[::1]`) and `allowed_origins` return `403 Forbidden`. In loopback mode, `Host` headers outside loopback also return `403 Forbidden`.
 4. **Resource caps & clean shutdown**: body limit `10 MiB` (`413`), max `64` concurrent requests, max `16` concurrent SSE streams, max `64` sessions, and `300s` SSE idle timeout with `25s` keep-alives. Toggling off or quitting the app closes all SSE streams and clears every session.
 5. **Client SSRF defense**: `McpHttpClient::connect_allowed` refuses any URL not explicitly enabled in the user's `agent_remote_servers` allowlist, rejects non-`http(s)` schemes or embedded credentials, disables HTTP redirects (`redirects(0)`), and rejects cross-origin legacy `endpoint` events.
+## Rune desktop preview
+
+In Rune settings, enable local MCP access for an open notebook and copy its client configuration. The desktop executable with the `mcp` argument (for example, `Flowie.exe mcp`) bridges stdio to the running Rune window. Both processes must resolve the same database path, including any `FLOWIE_RUNE_DB` override. The bridge never opens a second writer or starts an HTTP server.
+
+Access is off by default. Read-only and read-write permissions are stored per notebook. Attaching a local image also requires an explicit source folder. Changing permissions or closing the notebook disconnects existing clients. The desktop adapter in `crates/flowie-rune/src/agent/` dispatches requests on the Rune event thread so edits use the live workspace, undo history and sync journal.

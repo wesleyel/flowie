@@ -14,6 +14,8 @@ use std::sync::Arc;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Prefs {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) agent: crate::agent::Config,
     pub navigation: Option<crate::sidebar::SidebarPrefs>,
     pub dark: bool,
     pub follow_system: bool,
@@ -33,6 +35,8 @@ pub(crate) struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            agent: Default::default(),
             navigation: None,
             dark: false,
             follow_system: false,
@@ -97,6 +101,8 @@ pub(crate) struct Location {
 }
 
 pub struct State {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) agent: crate::agent::Runtime,
     pub(crate) app_handle: Option<rune::AppHandle<State>>,
     pub(crate) formulas: crate::formula::Cache,
     pub(crate) transfers: crate::exchange::Transfers,
@@ -214,6 +220,8 @@ impl State {
             #[cfg(not(target_arch = "wasm32"))]
             sync: Default::default(),
             app_handle: None,
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            agent: Default::default(),
             formulas: Default::default(),
             transfers: Default::default(),
             math: None,
@@ -307,6 +315,8 @@ impl State {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        crate::agent::stop(self);
         self.flush();
     }
 

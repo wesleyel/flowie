@@ -17,8 +17,15 @@ fn desktop_db(get: impl FnOnce(&str) -> Option<std::ffi::OsString>, local: Optio
     }
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub(crate) fn desktop_path() -> Result<PathBuf, String> {
+    desktop_db(|key| std::env::var_os(key), dirs::data_local_dir())
+}
+
 #[derive(Default)]
 pub(crate) struct Storage {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) database: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
     preferences: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -32,7 +39,7 @@ impl Storage {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let db = crate::mobile::data_dir()?.join("flowie.sqlite");
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let db = desktop_db(|key| std::env::var_os(key), dirs::data_local_dir())?;
+        let db = desktop_path()?;
         Self::at(&db)
     }
 
@@ -51,7 +58,15 @@ impl Storage {
             .map_err(|e| e.to_string())?;
         lease.try_lock().map_err(|e| format!("{} ({e})", db.display()))?;
         let doc = Outline::open(db).map_err(|e| e.to_string())?;
-        Ok((Self { preferences: Some(db.with_extension("rune.json")), _lease: Some(lease) }, doc))
+        Ok((
+            Self {
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                database: Some(db.to_owned()),
+                preferences: Some(db.with_extension("rune.json")),
+                _lease: Some(lease),
+            },
+            doc,
+        ))
     }
 
     #[cfg(target_arch = "wasm32")]

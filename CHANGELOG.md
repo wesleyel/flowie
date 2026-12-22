@@ -17,6 +17,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Search in place** — Type `/query` on its own line to keep a live search in the outline. Check off a result to update the original task, or click it to open its page.
   - **Edit formulas** — Click an equation or type `/math` to edit its LaTeX with a live preview. Use `/display_math` for a standalone equation.
   - **Work across items** — Extend a selection with Shift and the arrow keys. Copy, cut, move or duplicate whole branches, including notes and folded children.
+  - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.
   - **Reuse a branch** — Save an item as a template and insert it by name or abbreviation. Use `/mirror` to keep two views of the same item in sync.

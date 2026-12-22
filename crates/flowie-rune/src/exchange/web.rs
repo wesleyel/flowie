@@ -4,18 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{bundle::Bundle, *};
 use crate::web::images;
-use flowie_core::package::Package;
 use wasm_bindgen_futures::spawn_local;
 
 enum Incoming {
     Text(String),
     Store(Attachments),
+    Package(package::Prepared),
 }
 
 enum Attachments {
     Images(Vec<Vec<u8>>),
     Screenshot(rune::ClipboardImage),
-    Package(Package),
 }
 
 enum Source {
@@ -61,7 +60,7 @@ async fn stage(target: &Target, files: Vec<Source>, images: bool, zh: bool) -> R
     } else if matches!(&files[0], Source::Picked(f) if extension_in(Path::new(f.name()), &["flowie"])) {
         let bytes = limited(&files[0], PACKAGE_LIMIT, zh).await?;
         target.check()?;
-        Package::read(&bytes).map(Attachments::Package).map(Incoming::Store).map_err(|e| e.to_string())
+        package::Prepared::read(&bytes).map(Incoming::Package).map_err(|e| e.to_string())
     } else {
         let bytes = limited(&files[0], TEXT_LIMIT, zh).await?;
         String::from_utf8(bytes).map(Incoming::Text).map_err(|_| if zh { "请选择 UTF-8 文本。" } else { "Choose UTF-8 text." }.into())
@@ -101,6 +100,7 @@ fn read_files(s: &State, files: Vec<Source>, target: Target, images: bool) {
             match result {
                 Ok(Incoming::Text(text)) => s.import_outline_text(&text, tx),
                 Ok(Incoming::Store(files)) => store(s, target, files),
+                Ok(Incoming::Package(pkg)) => package::open(s, target, pkg, tx),
                 Err(e) => s.error = Some(e),
             }
         });
@@ -113,13 +113,9 @@ fn store(s: &State, target: Target, files: Attachments) {
         if target.check().is_err() {
             return;
         }
-        let (result, package) = match files {
-            Attachments::Package(p) => {
-                let result = images::keep(p.images.iter().map(|(name, bytes)| (Some(name.as_str()), bytes.as_slice()))).await;
-                (result, Some(p))
-            }
-            Attachments::Images(files) => (images::keep(files.iter().map(|bytes| (None, bytes.as_slice()))).await, None),
-            Attachments::Screenshot(image) => (images::keep([(None, image.png())]).await, None),
+        let result = match files {
+            Attachments::Images(files) => images::keep(files.iter().map(|bytes| (None, bytes.as_slice()))).await,
+            Attachments::Screenshot(image) => images::keep([(None, image.png())]).await,
         };
         if target.check().is_err() {
             return;
@@ -135,12 +131,7 @@ fn store(s: &State, target: Target, files: Attachments) {
                     return;
                 }
             };
-            if let Some(package) = package {
-                let result = s.doc.import_stored_package(&package, target.root.as_deref(), true, blobs);
-                s.import_result(result, tx);
-            } else {
-                s.insert_images(&target, blobs, tx);
-            }
+            s.insert_images(&target, blobs, tx);
         });
     });
 }

@@ -14,6 +14,7 @@ mod actions;
 mod appearance;
 mod insertion;
 mod menus;
+mod package;
 mod palette;
 mod placement;
 mod templates;
@@ -32,6 +33,7 @@ pub(crate) enum Panel {
     EditTemplate(u64, flowie_core::template::TemplateEntry),
     Appearance,
     Exchange,
+    Package,
     More,
     Help,
     Row(String),
@@ -46,6 +48,7 @@ impl Panel {
 #[derive(Default)]
 pub(crate) struct Overlay {
     panel: Option<Panel>,
+    pub(crate) package: Option<Box<crate::exchange::package::Review>>,
     pub(crate) trigger: Option<String>,
     query: TextEdit,
     template_abbr: TextEdit,
@@ -258,6 +261,11 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>, p: Palette, width: f32, heigh
         Panel::Exchange => {
             backdrop = backdrop.justify_center();
             menus::exchange(s, p, narrow).w(available.min(462.)).max_h(max_h)
+        }
+        Panel::Package => {
+            backdrop = backdrop.justify_center();
+            let w = available.min(550.);
+            package::sheet(s, p, w, max_h, narrow).w(w).max_h(max_h)
         }
         Panel::More | Panel::Row(_) => {
             backdrop = backdrop.justify_end();

@@ -35,6 +35,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Rename linked items** — Clearing a title and typing its replacement in one edit keeps links with the default label up to date. Custom labels stay unchanged.
   - **Editing in large notebooks** — Adding a line, moving a branch and undoing changes are faster, especially when you have zoomed in on a short page.
   - **Page search** — Filtering a large outline and extending a search are faster. The matching items still appear under their ancestors.
+  - **Review a shared outline** — Choose where to import a Flowie package and whether to keep completed items checked. When you receive a newer copy, review conflicts before updating or save it separately. Missing pictures cannot overwrite the original.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

@@ -249,10 +249,16 @@ impl Outline {
     /// outline.
     pub fn inspect_package_at_path(&self, path: &str) -> Result<PackageInspection, Error> {
         let package = self.read_package(path)?;
+        self.inspect_package(&package)
+    }
+
+    /// Inspect a validated package from a picker or browser without saving
+    /// attachments or altering the import history.
+    pub fn inspect_package(&self, package: &Package) -> Result<PackageInspection, Error> {
         if let Some(writer) = &self.ws.writer {
             writer.flush().map_err(|message| Error::Storage { message })?;
         }
-        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+        let comparison = compare_package(package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
             .map_err(|e| Error::Storage { message: e.to_string() })?;
 
         let preview_items = package.preview_items(40, 2);
@@ -291,8 +297,8 @@ impl Outline {
         });
 
         Ok(PackageInspection {
-            title: package.manifest.title,
-            author: package.manifest.exported_by.name,
+            title: package.manifest.title.clone(),
+            author: package.manifest.exported_by.name.clone(),
             node_count: package.outline.nodes.len() as u32,
             image_count: package.images.len() as u32,
             preview,
@@ -319,10 +325,21 @@ impl Outline {
         blobs: Vec<BlobInfo>,
     ) -> Result<ImportOutcome, Error> {
         let parent = self.page_root(parent)?;
-        if !package.images.keys().eq(blobs.iter().map(|b| &b.name)) {
+        Self::check_attachments(package, &blobs)?;
+        self.import_package_with(package, parent, keep_completion, |_| Ok(blobs))
+    }
+
+    fn check_attachments(package: &Package, blobs: &[BlobInfo]) -> Result<(), Error> {
+        if package.images.len() != blobs.len()
+            || package.images.iter().zip(blobs).any(|((name, bytes), b)| {
+                *name != b.name
+                    || b.size != bytes.len() as u64
+                    || !matches!(images::sniff(bytes), Some((_, mime, w, h)) if mime == b.mime && (w, h) == (b.width, b.height))
+            })
+        {
             return Err(Error::Storage { message: "stored images do not match the package".into() });
         }
-        self.import_package_with(package, parent, keep_completion, |_| Ok(blobs))
+        Ok(())
     }
 
     fn import_package_with(
@@ -362,8 +379,24 @@ impl Outline {
     /// for conflicts listed in `take_theirs`, as one undo step.
     pub fn update_package_at_path(&mut self, path: &str, take_theirs: &[String]) -> Result<EditOutcome, Error> {
         let package = self.read_package(path)?;
+        self.update_package_with(&package, take_theirs, |doc| doc.store_package_images(&package))
+    }
+
+    /// Apply a reviewed update using the same attachment contract as
+    /// `import_stored_package`. The merge and its baseline form one undo step.
+    pub fn update_stored_package(&mut self, package: &Package, take_theirs: &[String], blobs: Vec<BlobInfo>) -> Result<EditOutcome, Error> {
+        Self::check_attachments(package, &blobs)?;
+        self.update_package_with(package, take_theirs, |_| Ok(blobs))
+    }
+
+    fn update_package_with(
+        &mut self,
+        package: &Package,
+        take_theirs: &[String],
+        store: impl FnOnce(&Self) -> Result<Vec<BlobInfo>, Error>,
+    ) -> Result<EditOutcome, Error> {
         self.flush()?;
-        let comparison = compare_package(&package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
+        let comparison = compare_package(package, &self.ws.tree, &self.ws.imports, self.db_path.as_deref())
             .map_err(|e| Error::Storage { message: e.to_string() })?;
         let Some(plan) = comparison.update.as_ref() else {
             return Err(Error::Storage { message: "this package has no update to apply".into() });
@@ -371,7 +404,7 @@ impl Outline {
         if plan.is_empty() {
             return Ok(EditOutcome::default());
         }
-        let blobs = self.store_package_images(&package)?;
+        let blobs = store(self)?;
         let take_theirs_set: HashSet<NodeId> = take_theirs.iter().filter_map(|s| s.parse().ok()).collect();
         let before = comparison.before;
 
@@ -383,7 +416,7 @@ impl Outline {
             for &id in &plan.removed {
                 ws.tree.trash(id);
             }
-            let after_state = package_import_state(&package, plan.id_map(), flowie_core::tree::now_millis());
+            let after_state = package_import_state(package, plan.id_map(), flowie_core::tree::now_millis());
             ws.commit_with_imports(None, None, Some((before, after_state)));
             None
         }))

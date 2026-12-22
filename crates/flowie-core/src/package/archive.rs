@@ -33,6 +33,14 @@ impl Package {
     /// Read a package file. Only the entries above are read; anything else
     /// in the archive is ignored.
     pub fn read(bytes: &[u8]) -> Result<Package, PackageError> {
+        Self::read_with_image_status(bytes).map(|(package, _)| package)
+    }
+
+    /// Read as in [`Self::read`], returning `true` alongside the package if
+    /// an image reference had to be discarded. A receiver can offer a plain
+    /// copy without overwriting existing pictures in a three-way update.
+    /// Manifest statistics are optional and cannot establish completeness.
+    pub fn read_with_image_status(bytes: &[u8]) -> Result<(Package, bool), PackageError> {
         let archive = zip::Archive::parse(bytes)?;
         let mut budget = MAX_UNPACKED;
         match archive.entries.first() {
@@ -67,14 +75,20 @@ impl Package {
         validate(&mut outline)?;
         // Images the outline refers to, each checked against the hash in its name.
         let mut files = std::collections::BTreeMap::new();
+        let mut missing_images = false;
         for n in &mut outline.nodes {
-            let Some(name) = n.image.clone() else { continue };
-            if !files.contains_key(&name) {
+            let Some(name) = n.image.as_ref() else { continue };
+            if !crate::images::is_name(name) {
+                n.image = None;
+                missing_images = true;
+                continue;
+            }
+            if !files.contains_key(name) {
                 let path = format!("images/{name}");
                 let ok = match archive.entries.iter().find(|e| e.name == path) {
                     Some(e) => {
                         let bytes = archive.read(e, &mut budget)?;
-                        let good = crate::images::info(&bytes).is_ok_and(|i| i.name == name);
+                        let good = crate::images::info(&bytes).is_ok_and(|i| i.name == *name);
                         if good {
                             files.insert(name.clone(), bytes);
                         }
@@ -84,21 +98,25 @@ impl Package {
                 };
                 if !ok {
                     n.image = None;
+                    missing_images = true;
                 }
             }
         }
-        strip_missing_image_kinds(&mut outline.nodes);
-        Ok(Package { manifest, outline, images: files })
+        missing_images |= strip_missing_image_kinds(&mut outline.nodes);
+        Ok((Package { manifest, outline, images: files }, missing_images))
     }
 }
 
-pub(super) fn strip_missing_image_kinds(nodes: &mut [PackageNode]) {
+pub(super) fn strip_missing_image_kinds(nodes: &mut [PackageNode]) -> bool {
     let image_sources: HashSet<_> = nodes.iter().filter(|node| node.image.is_some()).map(|node| node.id).collect();
+    let mut stripped = false;
     for node in nodes {
         if node.kind == BlockKind::Image && node.image.is_none() && !node.mirror_of.is_some_and(|id| image_sources.contains(&id)) {
             node.kind = BlockKind::Bullet;
+            stripped = true;
         }
     }
+    stripped
 }
 
 pub(super) fn outline_json(outline: &Outline) -> Vec<u8> {
@@ -175,7 +193,6 @@ fn validate(outline: &mut Outline) -> Result<(), PackageError> {
             n.mirror_of = None;
             n.was_mirror = true;
         }
-        n.image = n.image.take().filter(|i| crate::images::is_name(i));
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
-//! All incoming outlines are appended in one undo step. No automatic merge or
-//! replacement. Rune grants access to the files the user picked or dropped.
+//! Rune grants access to files the user picked or dropped. A shared package
+//! needs an explicit decision before its attachments or updates are applied.
 use std::path::Path;
 use std::sync::Arc;
 
@@ -59,12 +59,15 @@ pub(crate) struct Transfers {
 }
 
 fn available(s: &State) -> bool {
+    !s.overlay.visible() && idle(s)
+}
+
+fn idle(s: &State) -> bool {
     if s.sync.visible() {
         return false;
     }
     !s.blocked
         && !s.trash
-        && !s.overlay.visible()
         && s.sidebar.calendar.is_none()
         && !s.drawer
         && s.math.is_none()
@@ -377,6 +380,8 @@ mod web;
 #[cfg(any(target_arch = "wasm32", test))]
 mod bundle;
 
+pub(crate) mod package;
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod image_tests;
 
@@ -391,7 +396,7 @@ mod native {
 
     enum Import {
         Text(String),
-        Package(TempPath),
+        Package(package::Prepared),
         Images(Vec<TempPath>),
     }
 
@@ -471,8 +476,7 @@ mod native {
     }
 
     fn stage(files: Vec<FileHandle>, images: bool, zh: bool) -> io::Result<Import> {
-        // Flowie's path-only image and package APIs also work with opaque
-        // Android/iOS provider handles through short-lived, private scratch files.
+        // Opaque provider handles never need to expose a local path.
         if images {
             let mut paths = Vec::with_capacity(files.len());
             let mut remaining = PACKAGE_LIMIT;
@@ -491,9 +495,9 @@ mod native {
             }
             Ok(Import::Images(paths))
         } else if extension_in(Path::new(files[0].name()), &["flowie"]) {
-            let mut tmp = NamedTempFile::new()?;
-            limited_copy(&files[0], &mut tmp, PACKAGE_LIMIT, zh)?;
-            Ok(Import::Package(tmp.into_temp_path()))
+            let mut bytes = Vec::new();
+            limited_copy(&files[0], &mut bytes, PACKAGE_LIMIT, zh)?;
+            package::Prepared::read(&bytes).map(Import::Package).map_err(io::Error::other)
         } else {
             let mut bytes = Vec::new();
             limited_copy(&files[0], &mut bytes, TEXT_LIMIT, zh)?;
@@ -516,10 +520,7 @@ mod native {
                 match result {
                     Err(e) => s.error = Some(e.to_string()),
                     Ok(Import::Text(text)) => s.import_outline_text(&text, tx),
-                    Ok(Import::Package(path)) => {
-                        let result = s.doc.import_package_at_path(&path.to_string_lossy(), target.root.as_deref(), true);
-                        s.import_result(result, tx);
-                    }
+                    Ok(Import::Package(pkg)) => package::open(s, target, pkg, tx),
                     Ok(Import::Images(paths)) => store(s, target, Images::Files(paths), tx),
                 }
             },
@@ -613,6 +614,9 @@ mod native {
             assert!(source.error.is_none(), "{:?}", source.error);
             dest.receive_files(vec![package], &mut tx);
             assert!(dest.error.is_none(), "{:?}", dest.error);
+            assert!(dest.rows.is_empty());
+            assert!(dest.overlay.package.is_some());
+            package::confirm(&mut dest, package::Action::Import, &mut tx);
             assert_eq!(dest.rows[0].note, "笔记");
             assert!(dest.rows.iter().any(|row| row.completed));
             let stored = dest.rows.iter().find_map(|row| row.image.as_ref()?.path.as_deref()).unwrap();

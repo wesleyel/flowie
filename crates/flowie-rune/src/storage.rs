@@ -22,6 +22,38 @@ pub(crate) fn desktop_path() -> Result<PathBuf, String> {
     desktop_db(|key| std::env::var_os(key), dirs::data_local_dir())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn preferences(db: &Path) -> PathBuf {
+    // Keep the standard notebook's path. Never inherit an ambiguous
+    // legacy grant for a different file that only shares its stem.
+    if db.extension().is_some_and(|ext| ext == "sqlite" || cfg!(windows) && ext.eq_ignore_ascii_case("sqlite")) {
+        db.with_extension("rune.json")
+    } else {
+        sidecar(db, ".flowie-rune.json")
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lease(db: &Path) -> Result<(fs::File, fs::File), String> {
+    let open = |path: PathBuf| {
+        fs::File::options().read(true).write(true).create(true).truncate(false).open(path).map_err(|e| format!("{} ({e})", db.display()))
+    };
+    // Older versions lock the shared stem exclusively. Retain a read lock
+    // there so an old writer cannot enter while two distinct files are open.
+    let legacy = open(db.with_extension("rune.lock"))?;
+    legacy.try_lock_shared().map_err(|e| format!("{} ({e})", db.display()))?;
+    let current = open(sidecar(db, ".flowie-rune.lock"))?;
+    current.try_lock().map_err(|e| format!("{} ({e})", db.display()))?;
+    Ok((legacy, current))
+}
+
 #[derive(Default)]
 pub(crate) struct Storage {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -29,7 +61,7 @@ pub(crate) struct Storage {
     #[cfg(not(target_arch = "wasm32"))]
     preferences: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
-    _lease: Option<fs::File>,
+    _lease: Option<(fs::File, fs::File)>,
     #[cfg(target_arch = "wasm32")]
     browser: bool,
 }
@@ -49,20 +81,13 @@ impl Storage {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         // Do not start a second, stale in-memory writer on the same notebook.
-        let lease = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(db.with_extension("rune.lock"))
-            .map_err(|e| e.to_string())?;
-        lease.try_lock().map_err(|e| format!("{} ({e})", db.display()))?;
+        let lease = lease(db)?;
         let doc = Outline::open(db).map_err(|e| e.to_string())?;
         Ok((
             Self {
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 database: Some(db.to_owned()),
-                preferences: Some(db.with_extension("rune.json")),
+                preferences: Some(preferences(db)),
                 _lease: Some(lease),
             },
             doc,
@@ -221,6 +246,41 @@ mod tests {
         assert_eq!(desktop_db(|_| Some("".into()), Some(local)).unwrap(), default);
         let rune = |key: &str| (key == "FLOWIE_RUNE_DB").then(|| "rune-dev.sqlite".into());
         assert_eq!(desktop_db(rune, None).unwrap(), PathBuf::from("rune-dev.sqlite"));
+    }
+
+    #[test]
+    fn same_stem_notebooks_cannot_share_access_or_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("日记.sqlite");
+        let b = dir.path().join("日记.db");
+        let (store_a, _doc_a) = Storage::at(&a).unwrap();
+        let mut prefs = store_a.prefs();
+        prefs.agent.access = crate::agent::Access::ReadWrite;
+        store_a.save_prefs(&prefs).unwrap();
+        store_a.save_formula(Some("math A")).unwrap();
+        assert!(a.with_extension("rune.json").is_file());
+        let (store_b, _doc_b) = Storage::at(&b).unwrap();
+        assert_eq!(store_b.prefs().agent.access, crate::agent::Access::Off);
+        assert!(store_b.read_formula().unwrap().is_none());
+        store_b.save_prefs(&store_b.prefs()).unwrap();
+        store_b.save_formula(Some("math B")).unwrap();
+        assert_eq!(store_a.read_formula().unwrap().as_deref(), Some("math A"));
+        assert_eq!(store_a.prefs().agent.access, crate::agent::Access::ReadWrite);
+        assert!(Storage::at(&a).is_err());
+        assert!(Storage::at(&b).is_err());
+    }
+
+    #[test]
+    fn an_older_exclusive_lease_still_protects_the_notebook() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("example.db");
+        let old = fs::File::create(db.with_extension("rune.lock")).unwrap();
+        old.try_lock().unwrap();
+        assert!(Storage::at(&db).is_err());
+        drop(old);
+        let (_store, _doc) = Storage::at(&db).unwrap();
+        let old = fs::File::options().write(true).open(db.with_extension("rune.lock")).unwrap();
+        assert!(old.try_lock().is_err());
     }
 
     #[test]

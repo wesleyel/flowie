@@ -47,6 +47,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Add a link to selected text** — Use the selection toolbar to insert a link and type its address. The toolbar shows which styles are already active.
   - **Quick capture** — Press Ctrl+Shift+Space or ⌘⇧Space to jot down an outline and paste images. Choose a destination and return to your previous caret after saving.
   - **Reading mode** — Read without opening a text editor by mistake. Links, search, folding and checkboxes stay available. Press Alt+Shift+R or ⌥⌘R to toggle.
+  - **Page navigation** — Jump from a mirror to its original, open the calendar from the command palette, or scroll to either end of a page without moving the caret.
   - **Local assistants** — Desktop notebooks can grant local MCP clients read-only or editing access. Access starts off. Choose a folder separately for image attachments.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.

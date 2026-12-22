@@ -57,6 +57,9 @@ pub(crate) enum Action {
     FindNext,
     FindPrevious,
     ZoomOut,
+    MirrorSource,
+    ScrollTop,
+    ScrollBottom,
     TextSize(i8),
     ContentWidth,
     TypewriterMode,
@@ -80,6 +83,7 @@ pub(crate) enum Action {
     QuickCapture,
     AddTask,
     Today,
+    Calendar,
     Home,
     Trash,
     Levels(u32),
@@ -134,8 +138,12 @@ pub(super) const COMMANDS: &[Action] = &[
     Action::Back,
     Action::Forward,
     Action::ZoomOut,
+    Action::MirrorSource,
     Action::Today,
+    Action::Calendar,
     Action::Home,
+    Action::ScrollTop,
+    Action::ScrollBottom,
     Action::Star,
     Action::ClearFilter,
     Action::SaveSearch,
@@ -243,6 +251,9 @@ impl Action {
             Back => ("back", "arrow-left", "Back", "后退"),
             Forward => ("forward", "arrow-right", "Forward", "前进"),
             ZoomOut => ("zoom-out", "arrow-up", "Go to parent", "回到上一级"),
+            MirrorSource => ("mirror-source", "link", "Go to mirror source", "定位镜像源条目"),
+            ScrollTop => ("scroll-top", "arrow-up-to-line", "Scroll to top", "滚动到顶部"),
+            ScrollBottom => ("scroll-bottom", "arrow-down-to-line", "Scroll to bottom", "滚动到底部"),
             FindNext => ("find-next", "arrow-down", "Next match", "下个匹配项"),
             FindPrevious => ("find-previous", "arrow-up", "Previous match", "上个匹配项"),
             TextSize(0) => ("font-reset", "type", "Reset text size", "还原字号"),
@@ -280,6 +291,7 @@ impl Action {
             AddTask => ("add-task", "square-check", "Add task", "添加待办"),
             QuickCapture => ("quick-capture", "notebook-pen", "Quick capture", "快捷录入"),
             Today => ("today", "calendar", "Today’s journal", "今日日记"),
+            Calendar => ("calendar", "calendar-days", "Calendar", "日历"),
             Home => ("home", "house", "Go home", "返回首页"),
             Trash => ("trash", "trash-2", "Open trash", "打开回收站"),
             Levels(1) => ("one-level", "list-chevrons-down-up", "Show top level", "仅看第一级"),
@@ -370,6 +382,13 @@ impl Action {
             Back => !s.back.is_empty(),
             Forward => !s.forward.is_empty(),
             ZoomOut => s.root.is_some() || s.trash || !s.filter.is_empty(),
+            MirrorSource => mirror_source(s).is_some(),
+            Calendar | ScrollTop | ScrollBottom => {
+                matches!(s.overlay.panel, None | Some(Panel::Commands | Panel::More))
+                    && !s.overlay.query.is_composing()
+                    && s.navigation_ready()
+                    && (!s.drawer || self == Calendar)
+            }
             FindNext | FindPrevious => !s.filter.is_empty() && !s.rows.is_empty(),
             TextSize(1) => s.prefs.font_size < 22.,
             TextSize(-1) => s.prefs.font_size > 14.,
@@ -445,6 +464,17 @@ impl Action {
             Commands => return switch_panel(s, Panel::Commands, tx),
             Appearance => return switch_panel(s, Panel::Appearance, tx),
             Help => return switch_panel(s, Panel::Help, tx),
+            MirrorSource => {
+                if let Some(source) = mirror_source(s) {
+                    s.overlay.close();
+                    s.locate_mirror_source(source, tx);
+                }
+                return;
+            }
+            Calendar => {
+                s.overlay.close();
+                return crate::calendar::open(s, tx);
+            }
             QuickCapture => return crate::capture::open(s, tx),
             Sync => {
                 crate::sync::open(s, tx);
@@ -509,6 +539,7 @@ impl Action {
         match self {
             Back | Forward => s.move_history(self == Back, tx),
             ZoomOut => s.zoom_out(tx),
+            ScrollTop | ScrollBottom => s.scroll_to_edge(self == ScrollBottom, tx),
             FindNext | FindPrevious => s.jump_match(self == FindNext, tx),
             TextSize(step) => s.adjust_font(step),
             ContentWidth => s.cycle_content_width(),
@@ -586,6 +617,18 @@ pub(super) fn row_target(s: &State) -> Option<&str> {
         s.editing.as_deref().or(s.reading_match.as_deref())?
     };
     s.row_by_id.contains_key(id).then_some(id)
+}
+
+fn mirror_source(s: &State) -> Option<flowie_core::NodeId> {
+    if s.overlay.query.is_composing() {
+        return None;
+    }
+    let clicked = match &s.overlay.panel {
+        Some(Panel::Row(id)) => Some(id.as_str()),
+        None | Some(Panel::More | Panel::Commands) => None,
+        _ => return None,
+    };
+    s.mirror_source(clicked)
 }
 
 fn target(s: &State) -> Option<&str> {

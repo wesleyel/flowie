@@ -6,16 +6,17 @@ use flowie_doc::api::ExportFormat;
 use rune::{El, FocusGroupAxis, Key, col};
 
 const PAGE: &[&[Action]] = &[
-    &[Action::Search, Action::FindHere, Action::Commands],
+    &[Action::Search, Action::FindHere, Action::Commands, Action::Calendar, Action::MirrorSource],
     &[Action::Create, Action::QuickCapture, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
     &[Action::ContentWidth, Action::TypewriterMode, Action::ReadingMode, Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
+    &[Action::ScrollTop, Action::ScrollBottom],
     &[Action::Appearance, Action::Help],
 ];
 
 const ROW: &[&[Action]] = &[
-    &[Action::OpenRow, Action::Star, Action::Complete, Action::Note, Action::Format],
+    &[Action::OpenRow, Action::MirrorSource, Action::Star, Action::Complete, Action::Note, Action::Format],
     &[Action::Copy, Action::CopyPlain, Action::CopyLink, Action::Cut],
     &[Action::Duplicate, Action::MoveTo, Action::MirrorTo],
     &[Action::InsertMirror, Action::InsertTemplate, Action::ToggleTemplate],
@@ -96,7 +97,9 @@ pub(super) fn menu(s: &State, p: Palette, panel: &Panel, narrow: bool) -> El {
         ("page-menu", s.tr("Page actions", "页面操作"), "more", PAGE)
     };
     let active_kind = row_targets(s).and_then(|targets| targets.kind.as_deref());
-    let mut card = surface(key, title, p, !narrow).padding(7.);
+    // Rapidly reopening on another row can replace the first action.
+    // Slide-in siblings must never overlap the new action's hit area.
+    let mut card = surface(key, title, p, !narrow).instant_changes().padding(7.);
     if narrow || formatting {
         let mut header = row().center_y().w_full().pl(if formatting { 0. } else { 11. }).gap(4.).pb(4.);
         if formatting {

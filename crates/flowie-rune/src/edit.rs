@@ -13,6 +13,7 @@ pub(crate) use clipboard::Clipboard;
 mod depth;
 mod history;
 pub(crate) mod keys;
+mod navigation;
 mod rich;
 mod selection;
 #[cfg(test)]

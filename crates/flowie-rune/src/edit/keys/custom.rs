@@ -23,8 +23,12 @@ pub(crate) const NAVIGATION: &[(Action, &str)] = &[
     (Forward, "page-forward"),
     (OpenRow, "zoom-in"),
     (ZoomOut, "zoom-out"),
+    (MirrorSource, "mirror-source"),
     (Home, "home-page"),
     (Today, "today"),
+    (Calendar, "calendar"),
+    (ScrollTop, "scroll-top"),
+    (ScrollBottom, "scroll-bottom"),
     (Star, "star"),
     (Trash, "trash"),
     (ToggleSidebar, "sidebar"),
@@ -172,7 +176,7 @@ fn safe(chord: Chord, platform: KeyPlatform, web: bool) -> Result<(), Rejection>
     if mods.contains(&Super)
         || mods.contains(&Hyper)
         || !primary && !ctrl && !alt && !matches!(key, Function(_))
-        || !matches!(key, Char(_) | Enter | Function(_) | Up | Down | Left | Right | Delete | Backspace)
+        || !matches!(key, Char(_) | Enter | Function(_) | Up | Down | Left | Right | ChordKey::Home | End | Delete | Backspace)
         || key == Char(' ')
     {
         return Err(Rejection::Reserved);
@@ -181,6 +185,7 @@ fn safe(chord: Chord, platform: KeyPlatform, web: bool) -> Result<(), Rejection>
     // selection). The outline also has an explicit note and formula key.
     let text_key = key == Enter && shift && primary
         || key == Function(2) && mods.is_empty()
+        || matches!(key, ChordKey::Home | End) && (mac || !primary || alt || shift)
         || matches!(key, Left | Right | Delete | Backspace) && (primary && !alt || mac && alt && !primary)
         || mac && ctrl && !primary && !alt && matches!(key, Char('a' | 'b' | 'e' | 'f' | 'p' | 'n' | 'd' | 'h' | 'k'));
     let system_key = alt && key == Function(4)
@@ -211,6 +216,8 @@ pub(crate) fn record(e: &KeyEvent, tx: &Tx) -> Result<Chord, Rejection> {
         Key::Right => Right,
         Key::Up => Up,
         Key::Down => Down,
+        Key::Home => ChordKey::Home,
+        Key::End => End,
         Key::Function(n @ 1..=24) => Function(*n),
         Key::Command(_) | Key::Text(_) => {
             let c = match &e.key {

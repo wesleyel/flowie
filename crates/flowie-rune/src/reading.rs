@@ -53,6 +53,10 @@ impl Action {
                 | Help
                 | Home
                 | Today
+                | Calendar
+                | MirrorSource
+                | ScrollTop
+                | ScrollBottom
                 | Trash
                 | OpenRow
                 | Star

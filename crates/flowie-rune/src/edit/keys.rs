@@ -72,6 +72,8 @@ const COMMON: &[(Action, Chord)] = &[
 const APPLE: &[(Action, Chord)] = &[
     (Back, primary(Left).with(Alt)),
     (Forward, primary(Right).with(Alt)),
+    (ScrollTop, primary(Up).with(Alt)),
+    (ScrollBottom, primary(Down).with(Alt)),
     (Back, alt(Left)),
     (Forward, alt(Right)),
     (Inline(TextFormat::Link), command('k').with(Alt)),
@@ -85,6 +87,8 @@ const APPLE: &[(Action, Chord)] = &[
 const OTHER: &[(Action, Chord)] = &[
     (Back, alt(Left)),
     (Forward, alt(Right)),
+    (ScrollTop, primary(ChordKey::Home)),
+    (ScrollBottom, primary(ChordKey::End)),
     (Inline(TextFormat::Link), alt(Char('k'))),
     (TypewriterMode, alt(Char('t')).with(Shift)),
     (ReadingMode, alt(Char('r')).with(Shift)),

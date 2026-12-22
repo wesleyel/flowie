@@ -65,5 +65,9 @@ winresource = "0.1"
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+flowie-bench-support = { path = "../flowie-bench-support" }
+sha2 = "0.10"
+
 [lints]
 workspace = true

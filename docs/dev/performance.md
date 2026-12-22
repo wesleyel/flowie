@@ -146,3 +146,22 @@ python3 scripts/bench/record.py --check
 - `scripts/bench/record.py` (`parse_core_runs`, `parse_app_run` and `parse_sync_run`) parses Markdown tables emitted by `large_outline.rs`, `super_outline.rs` and `sync_outline.rs` by exact `Report::step(...)` label, or by a full-label regex (`step`) for labels that carry a count.
 - Adding new `r.step(...)` lines is backward-compatible as long as existing step names stay unchanged and any temporary mutations, zoom changes, or scroll offsets are restored before subsequent sections.
 - When renaming an existing tracked step or adding a new dashboard metric to `docs/dev/benchmarks.json`, update `scripts/bench/record.py` (and `$FLOWIE_SITE_DIR` chart consumers if schema keys change) in lockstep and verify with `python3 scripts/bench/record.py --check`.
+### Rune 与 GPUI 对照 / Comparing Rune and GPUI
+
+Use the same checkout and release profile for both programs. The original GPUI report and release schema are unchanged.
+
+```sh
+python3 scripts/bench/rune.py --articles 315 --warmup 0 --runs 1
+python3 scripts/bench/rune.py --focus edit query io --state opened
+python3 scripts/bench/rune.py --focus edit query --state imported
+python3 scripts/bench/rune.py --markdown target/bench-data/public-wiki/wiki-zh.md
+python3 scripts/bench/rune.py --markdown target/bench-data/public-wiki/wiki-en.md
+python3 -m unittest scripts/bench/test_rune.py scripts/bench/test_journeys.py
+```
+
+Each group starts a new process per editor. The runner stores raw traces and a checked Markdown and JSON summary under `target/bench-data/results/rune-*`. A mismatch in input digest, row count, depth, active edit target, search hit counts or exported Markdown aborts the comparison. Local input stays on the machine. Use plain UTF-8 outlines with visible branches and at least one two-character word. For a downloaded outline both clients edit the first visible item and search for a prefix of a word below the title, extending it by one character. Flat inputs skip level changes.
+
+- `opened` loads in-memory records into an empty undo stack. `imported` measures a real undoable Markdown import. Both require an empty pending journal before typing. Disk reads and synchronous SQLite writes are timed separately by `io`. Direct GPUI journey commands without a state retain their historical initialization, which can include pending fixture edits.
+- The comparison counts Rune event dispatch through a headless frame and GPUI model actions through draw. Neither measures physical keyboard, OS composition latency or display presentation. The common counting allocator reports incremental live Rust heap after open. This excludes the input string, GPU allocations and temporary peaks.
+- The first observation stands alone. The driver discards warm-up rounds, then computes median and nearest-rank P95/P99 from individual samples. The table suppresses tails below 20/100 observations. Rune-only `scroll` and `wide` measure wheel events, jumps and the widest sibling list. They have no GPUI ratio.
+- Compare on an idle machine. Retain GPUI until functional, device and performance comparisons pass, including the existing full outline, synchronization and Wikipedia suites.

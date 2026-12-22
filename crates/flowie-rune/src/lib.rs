@@ -5,6 +5,8 @@ mod agent;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub use agent::run as run_mcp;
 
+#[cfg(all(test, not(target_family = "wasm")))]
+mod bench;
 mod calendar;
 mod chrome;
 mod compose;

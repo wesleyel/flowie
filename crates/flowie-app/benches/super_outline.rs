@@ -22,7 +22,10 @@
 
 #[path = "wikipedia/fixture.rs"]
 mod fixture;
+#[path = "../../flowie-bench-support/fixtures/journeys.rs"]
+mod journey_fixture;
 mod journeys;
+use journey_fixture::build_wikipedia_items;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -39,8 +42,8 @@ use flowie_app::services::file_service::FileService;
 use flowie_app::services::session::DocumentSession;
 use flowie_app::shell::outline_sidebar::visible_outline_rows;
 use flowie_app::shell::page_host::PageHost;
-use flowie_bench_support::{format_mb as mb, CountingAllocator, Report, Words};
-use flowie_core::{images::ImageDir, store, BlockKind, Item, NodeId, Tree, ROOT};
+use flowie_bench_support::{format_mb as mb, CountingAllocator, Report};
+use flowie_core::{images::ImageDir, store, NodeId, Tree, ROOT};
 use flowie_doc::{find, Workspace};
 use flowie_ui::ui::theme::{ActiveTheme, ThemeRegistry};
 use gpui::{px, size, AppContext as _, Entity, TestAppContext, TestDispatcher};
@@ -48,61 +51,6 @@ use serde_json::json;
 
 #[global_allocator]
 static ALLOC: CountingAllocator = CountingAllocator::new();
-
-fn en_words(w: &mut Words, count: usize) -> String {
-    const VOCAB: [&str; 16] = [
-        "whale", "ocean", "history", "article", "section", "theory", "system", "outline", "bridge", "signal", "memory", "layout", "index",
-        "vector", "branch", "search",
-    ];
-    w.pick(&VOCAB, count, " ")
-}
-
-fn cjk_words(w: &mut Words, count: usize) -> String {
-    const VOCAB: [&str; 12] = ["另外", "维基百科", "大纲", "性能", "测试", "节点", "搜索", "结构", "缓存", "算法", "索引", "渲染"];
-    w.pick(&VOCAB, count, "")
-}
-
-/// Builds `1 + articles * 13` nodes: `Wikipedia` with `articles` children, each having 2 sections
-/// and 10 paragraphs/bullets (~247,001 nodes when `articles = 19_000`).
-fn build_wikipedia_items(articles: usize) -> Item {
-    let mut w = Words::new(0x9E37_79B9_7F4A_7C15);
-    let children = (0..articles)
-        .map(|a| {
-            let lead = if a % 2 == 0 { en_words(&mut w, 24) } else { cjk_words(&mut w, 18) };
-            let sec1 = Item {
-                text: format!("Section {a}.1"),
-                kind: BlockKind::H2,
-                children: (0..4)
-                    .map(|k| Item {
-                        text: if (a + k) % 3 == 0 { cjk_words(&mut w, 22) } else { en_words(&mut w, 28) },
-                        kind: BlockKind::Paragraph,
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            let sec2 = Item {
-                text: format!("Section {a}.2"),
-                kind: BlockKind::H2,
-                children: (0..5)
-                    .map(|k| Item {
-                        text: if k % 2 == 0 { en_words(&mut w, 16) } else { cjk_words(&mut w, 14) },
-                        kind: BlockKind::Bullet,
-                        ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            Item {
-                text: format!("Article {a}: {lead}"),
-                kind: BlockKind::H1,
-                children: vec![Item { text: lead, kind: BlockKind::Paragraph, ..Default::default() }, sec1, sec2],
-                ..Default::default()
-            }
-        })
-        .collect();
-    Item { text: "Wikipedia".into(), kind: BlockKind::H1, children, ..Default::default() }
-}
 
 fn test_session(ws: Workspace) -> (TestAppContext, Entity<DocumentSession>) {
     let text_system = gpui_platform::current_platform(false).text_system();

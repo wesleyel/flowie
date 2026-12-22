@@ -30,6 +30,8 @@ pub(crate) struct Prefs {
     pub compact: bool,
     pub(crate) content_width: crate::layout::ContentWidth,
     pub(crate) typewriter_mode: bool,
+    #[serde(deserialize_with = "crate::edit::paragraph::preference")]
+    pub(crate) paragraph_enter: flowie_doc::keys::ParagraphEnter,
     pub sidebar: bool,
     pub font_size: f32,
     pub accent: usize,
@@ -56,6 +58,7 @@ impl Default for Prefs {
             compact: false,
             content_width: Default::default(),
             typewriter_mode: false,
+            paragraph_enter: Default::default(),
             sidebar: true,
             font_size: 15.,
             accent: 1,

@@ -1,5 +1,6 @@
 //! Live appearance controls use the same palette as the editor. Changing language
 //! or colour leaves the dialog, focus and scroll position intact.
+use flowie_doc::keys::ParagraphEnter;
 use rune::{Color, El, LiveRegion, col, el, row, text};
 
 use super::actions::Action;
@@ -188,6 +189,27 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
         widths = widths.child(choice.on_press(move |s: &mut State| s.set_content_width(width)));
     }
 
+    let enter_title = s.tr("Enter in a paragraph", "段落内按回车");
+    let mut enter = radio_group("paragraph-enter", enter_title).radius(crate::styles::MENU_RADIUS).padding(3.).fill(p.hover);
+    let enter_w = ((w - 50.) / 2.).clamp(74., 98.);
+    for (key, mode, name, help) in [
+        (
+            "paragraph-newline",
+            ParagraphEnter::Newline,
+            s.tr("New line", "段内换行"),
+            s.tr("Press Enter twice to start a new paragraph", "连按两次回车新建段落"),
+        ),
+        (
+            "paragraph-split",
+            ParagraphEnter::Split,
+            s.tr("Split", "拆分段落"),
+            s.tr("Press Shift+Enter for a line break", "按 Shift+Enter 在段内换行"),
+        ),
+    ] {
+        let choice = segment(key, name, s.prefs.paragraph_enter == mode, p, enter_w, narrow).help(help);
+        enter = enter.child(choice.on_press(move |s: &mut State| s.set_paragraph_enter(mode)));
+    }
+
     let font_title = s.tr("Text size", "正文字号");
     let mut typewriter = toggle("typewriter-mode", Action::TypewriterMode.item(s).label(s), s.prefs.typewriter_mode, p)
         .help(s.tr("Keep the active line near the middle while typing", "输入时让光标所在行保持在视口中间附近"))
@@ -259,6 +281,7 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             s.prefs.landscape = !s.prefs.landscape;
             s.save_preferences();
         }))
+        .child(field(enter_title, enter, w < 410.))
         .child(rule(p).my(4.))
         .child(field(language, languages, w < 320.))
         .children(mcp)

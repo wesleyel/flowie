@@ -18,13 +18,13 @@ use crate::markup::Folds;
 mod tests;
 mod word;
 
-pub(super) fn enter(tree: &mut Tree, id: NodeId, selection: Range<usize>, root: NodeId) -> Caret {
+pub(super) fn enter(tree: &mut Tree, id: NodeId, selection: Range<usize>, root: NodeId, mode: ParagraphEnter) -> Caret {
     let row = tree.node(id);
-    if row.mirror != ROOT || row.kind == BlockKind::Code {
-        return keys::enter(tree, id, selection, root);
+    if row.mirror != ROOT || row.kind == BlockKind::Code || row.text.is_empty() {
+        return keys::enter_with(tree, id, selection, root, mode);
     }
     let raw = &row.text;
-    let split = if row.kind == BlockKind::Paragraph && !raw.is_empty() {
+    let split = if row.kind == BlockKind::Paragraph && mode == ParagraphEnter::Newline {
         let at = raw.floor_char_boundary(selection.start.min(raw.len()));
         if selection.is_empty()
             && let Some(left) = raw[..at].strip_suffix('\n')

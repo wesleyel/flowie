@@ -109,6 +109,7 @@ fn new_draft(s: &State) -> Box<State> {
     let mut draft = Box::new(State::new(Default::default(), doc, false));
     draft.prefs.zh = s.prefs.zh;
     draft.prefs.font_size = s.prefs.font_size;
+    draft.prefs.paragraph_enter = s.prefs.paragraph_enter;
     draft
 }
 
@@ -125,6 +126,7 @@ fn write(s: &mut State, tx: &mut Tx) {
     let Some(draft) = s.capture.draft.as_deref_mut() else { return };
     draft.prefs.zh = s.prefs.zh;
     draft.prefs.font_size = s.prefs.font_size;
+    draft.prefs.paragraph_enter = s.prefs.paragraph_enter;
     if let Some(key) = &draft.field_key {
         tx.focus(key.clone(), false);
         tx.scroll_into_view(key.clone());

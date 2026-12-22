@@ -24,6 +24,35 @@ fn home(rt: &mut Window) {
 }
 
 #[test]
+fn new_and_resumed_drafts_use_the_current_paragraph_return_setting() {
+    use crate::overlays::Action;
+    use flowie_doc::keys::ParagraphEnter::{Newline, Split};
+
+    let mut s = empty();
+    s.prefs.paragraph_enter = Split;
+    let mut rt = window(s, (940., 740.));
+    show(&mut rt);
+    commit(&mut rt, "段落一");
+    rt.update(|s, tx| {
+        let epoch = s.capture.epoch;
+        assert!(editor::run(s, epoch, Action::Kind("paragraph"), tx));
+    });
+    frame(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(editor(&rt).rows.len(), 2);
+    assert_eq!(editor(&rt).rows[1].kind, "paragraph");
+    commit(&mut rt, "段落二");
+    key(&mut rt, Key::Escape);
+    rt.update(|s, _| s.set_paragraph_enter(Newline));
+    show(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert_eq!(editor(&rt).rows.len(), 2);
+    assert_eq!(editor(&rt).rows[1].text, "段落二\n");
+    assert!(rt.state.doc.is_empty());
+    assert!(!rt.state.doc.can_undo());
+}
+
+#[test]
 fn menu_palette_and_custom_key_all_reopen_the_same_private_draft() {
     use crate::overlays::Action;
     use rune::{Chord, KeyPlatform};

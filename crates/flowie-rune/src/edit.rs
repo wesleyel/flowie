@@ -14,6 +14,7 @@ mod depth;
 mod history;
 pub(crate) mod keys;
 mod navigation;
+pub(crate) mod paragraph;
 mod rich;
 mod selection;
 #[cfg(test)]
@@ -391,7 +392,7 @@ impl State {
             return;
         }
         let before = Caret::text(node, a);
-        let after = rich::enter(&mut ws.tree, node, a..b, root);
+        let after = rich::enter(&mut ws.tree, node, a..b, root, self.prefs.paragraph_enter);
         ws.commit_with_imports(Some(before), Some(after), None);
         self.keep_search_row(node, false);
         self.keep_search_row(after.node, true);

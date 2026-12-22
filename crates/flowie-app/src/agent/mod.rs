@@ -12,7 +12,7 @@ pub mod http_client;
 #[cfg(not(target_family = "wasm"))]
 pub mod http_server;
 #[cfg(not(target_family = "wasm"))]
-pub mod image_codec;
+pub use flowie_agent::image_codec;
 #[cfg(not(target_family = "wasm"))]
 pub mod ipc;
 #[cfg(not(target_family = "wasm"))]

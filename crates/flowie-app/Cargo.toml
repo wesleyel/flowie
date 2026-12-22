@@ -48,7 +48,7 @@ flowie-doc = { path = "../flowie-doc", default-features = false, features = ["na
 flowie-cloudkit = { path = "../flowie-cloudkit" }
 flowie-sync = { workspace = true, features = ["http"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+flowie-agent.workspace = true
 interprocess = "2.4"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
@@ -105,6 +105,7 @@ winresource = "0.1"
 
 # `#[gpui::test]` / `TestAppContext` for page, overlay, and shell tests (no window server needed).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+flowie-agent = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 flowie-bench-support = { path = "../flowie-bench-support" }
 

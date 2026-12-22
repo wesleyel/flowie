@@ -1,6 +1,6 @@
 # MCP Server Design Notes
 
-Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/agent/`, tool handlers in `crates/flowie-app/src/shell/agent_tools.rs`). Public user setup docs live at <https://flowie.org/guide/mcp/>.
+The native clients share the protocol in `crates/flowie-agent/src/`. It defines the tool catalog, JSON-RPC framing, local sockets, projected reads, write planning, short links and image conversion. A host implements `document::Document` and runs each mutation against its active document. The GPUI host lives in `crates/flowie-app/src/agent/` with tool handlers in `crates/flowie-app/src/shell/agent_tools.rs`. Public setup docs live at <https://flowie.org/guide/mcp/>.
 
 ## Six-tool contract (unreleased, breaking)
 
@@ -76,7 +76,7 @@ Send 1–500 `ops` in one `write` with Read & Write permission. Use the `revisio
 2. **Permissions & macOS App Store sandbox**:
    - `read_image` reads content-addressed blobs already stored beside the database (`<db>.images/<ab>/<sha256>.<ext>` inside Flowie's own container).
    - It is read-only (`AgentMode::ReadOnly` suffices; `AgentMode::Off` rejects it) and does **not** require `agent_image_folder` or any security-scoped bookmark (unlike `attach_image`, which reads external user files).
-3. **Downscaling, transcoding, and byte caps** (`agent/image_codec.rs`):
+3. **Downscaling, transcoding, and byte caps** (`flowie-agent/src/image_codec.rs`):
    - Flowie stores images up to 50 MB, which would overwhelm local IPC and LLM vision limits if sent raw.
    - **Max edge**: default `1568` px (optimal for modern vision models), optional `max_edge` MCP values must be in `64..=2048`.
    - **Pass-through fast path**: raster images (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) already within `max_edge` on both axes and `<= 1.5 MB` raw are base64-encoded without decoding or quality loss.

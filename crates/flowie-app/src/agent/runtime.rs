@@ -10,23 +10,7 @@ use serde_json::{json, Value};
 
 pub use super::ipc::{claim, Claim, Listener};
 
-/// Result of an agent request over the local IPC socket.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Reply {
-    /// Plain text reply (serialized as `"result": "..."` for backward compatibility).
-    Plain(String),
-    /// Structured MCP `content` blocks (serialized as `"result": {"content": [...]}`).
-    Content(Vec<Value>),
-}
-
-impl Reply {
-    pub fn into_text(self) -> Result<String, String> {
-        match self {
-            Reply::Plain(text) => Ok(text),
-            Reply::Content(_) => Err("expected text reply, got structured content".into()),
-        }
-    }
-}
+pub use flowie_agent::Reply;
 
 /// Result produced off the UI thread by [`Prepare`].
 pub enum Prepared {
@@ -95,7 +79,7 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
         .spawn(move || {
             // The listener (and on Unix its lock) lives as long as this thread.
             let listener = listener;
-            for stream in listener.inner.incoming().flatten() {
+            for stream in listener.inner().incoming().flatten() {
                 let tx = tx.clone();
                 std::thread::spawn(move || serve(stream, tx));
             }
@@ -148,7 +132,7 @@ pub fn start_sync(listener: Listener) -> (std::sync::mpsc::Receiver<Job>, impl F
         .name("flowie-agent".into())
         .spawn(move || {
             let listener = listener;
-            for stream in listener.inner.incoming().flatten() {
+            for stream in listener.inner().incoming().flatten() {
                 let tx = tx.clone();
                 std::thread::spawn(move || serve(stream, tx));
             }
@@ -198,7 +182,7 @@ mod tests {
         let Claim::Owner(listener) = claim(&db) else { panic!("first claim should own the socket") };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
         let server = std::thread::spawn(move || {
-            let stream = listener.inner.incoming().next().expect("incoming").expect("accept");
+            let stream = listener.inner().incoming().next().expect("incoming").expect("accept");
             serve(stream, tx);
             listener
         });

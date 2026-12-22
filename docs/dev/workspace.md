@@ -8,6 +8,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 |---|---|
 | `flowie-core` | Model and persistence, no UI: tree and edit ops (using `midrank` for sibling ordering and `outlinemd` for Markdown/plain-text/OPML import and export), SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, `.flowie` packages, images. Builds for wasm without its default features. |
 | `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. |
+| `flowie-agent` | Native desktop MCP protocol, user-local IPC, projected reads, batch validation, link resolution and image conversion. Each desktop client supplies access checks, the live document and the transaction boundary. |
 | `flowie-sync` | Sync engine, no IO: built on `treeloom` for HLC, movable-tree CRDT topology, and field-by-field merge; adds the Flowie wire format, `Engine`, and HTTP backend. |
 | `flowie-editor` | Editing logic with no GPUI, builds for wasm: `PageModel` (what an outline page shows: zoom, search filter, rows and leaving rows, block selection) with its row index and splice rules, `rich_edit` (balanced rich-text edits, selection copying, format toggling, and line splits while inline markers stay hidden), inline capsule editing, page state reconciliation after undo, sync or agent edits, and the row height map (backed by `scrollmap`). |
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |
@@ -35,7 +36,7 @@ Desktop code sits across 4 crates (`flowie-editor`, `flowie-ui`, `flowie-app`, `
   - `command_schema.rs`: app command, macro, script seam, keybinding rule, context-expression, and `SettingsTabId` schemas (bridging to `flowie_ui::command_schema::DispatchTarget`).
   - `config.rs`: `settings.json` persistence schema (`AppConfig`, legacy key migration, `SyncConfig`, `AgentMode`, `AgentFolder`, `Author`, `CloseAction`, `ParagraphEnter`).
   - `services/`: `DocumentSession` (transactions, undo), `ConfigStore` (`config_store`), SQLite/OPFS storage (`web_opfs`, `session_images`), `file_service` (`data_path`, `config_path`), `folder_access`, sync runtime, updater.
-  - `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+  - `agent/` hosts the [MCP server](https://flowie.org/guide/mcp/). Its outline operations run on `AppShell` in `shell/agent_tools.rs` using the shared protocol in `flowie-agent`.
   - `actions/`: static user action metadata (`ActionId` / `ACTIONS`), structured icons, target builders, and `KeymapEngine`.
   - `page/`: the `Page` / `PageSlot` trait, `PageEvent`, `PageRoute`, `PageViewState`, `PageScroll`, `ZoomOrigin`, and shared layout helpers.
   - `commands/`: command execution primitives (`CommandRegistry`), macro runner, dispatcher, command palette catalog, native menu builder, and `tutorial.rs` (renders the localized Outline MD content in `crates/flowie-app/tutorial/`).
@@ -75,7 +76,7 @@ A low layer that must call up takes a callback or plain data rather than importi
 
 ### Platform seams
 
-Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `desktop.rs`/`web.rs`, `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `services/file_service/`, `services/session_images/`, `services/sync/`, `services/updater/`, `shell/window/`, `settings/agent/`, and `agent/ipc/`. Extend both files together so a change for one target can't silently skip the other.
+Per-target code sits behind one `#[cfg]` at module level: the parent declares `#[path = "native.rs"]` and `#[path = "web.rs"]` (or `desktop.rs`/`web.rs`, `unix.rs`/`windows.rs`) versions of the same module, with the same signatures in both, as in `services/file_service/`, `services/session_images/`, `services/sync/`, `services/updater/`, `shell/window/`, `settings/agent/`, and `flowie-agent/src/ipc/`. Extend both files together so a change for one target can't silently skip the other.
 
 ## Other directories
 

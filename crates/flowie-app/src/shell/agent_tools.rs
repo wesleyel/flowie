@@ -1,6 +1,7 @@
 //! The outline operations exposed to agents, run on `AppShell`. The socket itself,
 //! which sits below the shell, is `crate::agent`.
 
+use flowie_agent::document::Document;
 use flowie_core::short_id::Lookup;
 use flowie_core::{io, journal, search::today, BlockKind, NodeId, ShortIds, ROOT};
 use std::collections::{HashMap, HashSet};
@@ -261,71 +262,16 @@ fn apply_images(items: &mut [io::Item], stored: &HashMap<String, String>) {
 }
 
 impl AppShell {
-    /// Agents write links with the short ids they were shown:
-    /// `[label](flowie:3f9a1c)` is stored with the full id.
     fn expand_links(&self, text: &str, cx: &App) -> Result<String, String> {
-        const MARK: &str = "](flowie:";
-        if !text.contains(MARK) {
-            return Ok(text.to_string());
-        }
-        let sess = self.session.read(cx);
-        let mut short = sess.short_ids.borrow_mut();
-        short.update(&sess.ws.tree);
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(i) = rest.find(MARK) {
-            let start = i + MARK.len();
-            out.push_str(&rest[..start]);
-            rest = &rest[start..];
-            if rest.starts_with("//") {
-                // A desktop URL is an external destination, not an abbreviated internal link.
-                continue;
-            }
-            let len = rest.find(|c: char| !(c.is_ascii_hexdigit() || c == '-')).unwrap_or(rest.len());
-            let (target, after) = rest.split_at(len);
-            if target.parse::<NodeId>().is_ok() {
-                out.push_str(target);
-            } else {
-                let id = short.resolve(target).map_err(|e| match e {
-                    Lookup::Ambiguous(_) => format!("link target flowie:{target} is ambiguous; use more digits"),
-                    _ => format!("link target flowie:{target} is not a bullet id"),
-                })?;
-                out.push_str(&id.to_string());
-            }
-            rest = after;
-        }
-        out.push_str(rest);
-        Ok(out)
+        self.agent_view(cx).expand_links(text)
     }
 
     fn shorten_links(&self, text: &str, cx: &App) -> String {
-        const MARK: &str = "](flowie:";
-        if !text.contains(MARK) {
-            return text.to_string();
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(i) = rest.find(MARK) {
-            let start = i + MARK.len();
-            out.push_str(&rest[..start]);
-            rest = &rest[start..];
-            let len = rest.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(rest.len());
-            let (target, after) = rest.split_at(len);
-            match target.parse::<NodeId>() {
-                Ok(id) => out.push_str(&self.sid(id, cx)),
-                Err(()) => out.push_str(target),
-            }
-            rest = after;
-        }
-        out.push_str(rest);
-        out
+        self.agent_view(cx).shorten_links(text)
     }
 
     fn sid(&self, id: NodeId, cx: &App) -> String {
-        let sess = self.session.read(cx);
-        let mut short = sess.short_ids.borrow_mut();
-        short.update(&sess.ws.tree);
-        short.short(id)
+        self.agent_view(cx).sid(id)
     }
 
     pub fn agent_node(&mut self, p: &Value, key: &str, cx: &mut Context<Self>) -> Result<NodeId, String> {
@@ -384,134 +330,19 @@ impl AppShell {
     }
 
     fn path_of(&self, id: NodeId, cx: &App) -> String {
-        let sess = self.session.read(cx);
-        let mut parts = vec!["Home".to_string()];
-        for a in sess.ws.tree.ancestors(id) {
-            parts.push(sess.node_label(a).chars().take(40).collect());
-        }
-        parts.join(" › ")
+        self.agent_view(cx).path_of(id)
     }
 
     fn line_for(&self, id: NodeId, cx: &App) -> String {
-        self.line_for_with(id, false, cx)
-    }
-
-    /// `outline` appends the canonical Outline MD `[…]` tag block so the line can be fed back to
-    /// `create` or `patch` without losing identity, mirror, star or fold state.
-    fn line_for_with(&self, id: NodeId, outline: bool, cx: &App) -> String {
-        let sess = self.session.read(cx);
-        let node = sess.ws.tree.node(id);
-        let src = sess.ws.tree.node(sess.ws.tree.source(id));
-        let kind = sess.ws.tree.kind(id);
-        let text = self.shorten_links(&src.text, cx);
-        let body = match kind {
-            BlockKind::H1 => format!("# {text}"),
-            BlockKind::H2 => format!("## {text}"),
-            BlockKind::H3 => format!("### {text}"),
-            BlockKind::Todo => format!("[{}] {text}", if src.completed { "x" } else { " " }),
-            BlockKind::Quote => format!("> {text}"),
-            BlockKind::Code => format!("`{text}`"),
-            _ if src.completed => format!("~~{text}~~"),
-            _ => text,
-        };
-        let mut tags = vec![format!("id:{}", self.sid(id, cx))];
-        if node.mirror != ROOT {
-            tags.push(format!("mirror of id:{}", self.sid(node.mirror, cx)));
-        }
-        if kind == BlockKind::Image {
-            if let Some(info) = sess.ws.blobs.get(&src.image).filter(|b| b.width > 0 && b.height > 0) {
-                tags.push(format!("image {}×{}", info.width, info.height));
-            } else {
-                tags.push("image".to_string());
-            }
-        } else if !matches!(
-            kind,
-            BlockKind::Bullet | BlockKind::H1 | BlockKind::H2 | BlockKind::H3 | BlockKind::Todo | BlockKind::Quote | BlockKind::Code
-        ) {
-            tags.push(kind.name().to_string());
-        }
-        if outline {
-            let short = |id: NodeId| self.sid(id, cx);
-            let mut block = vec![format!("id:{}", short(id))];
-            if node.mirror != ROOT {
-                block.push(format!("mirror:{}", short(node.mirror)));
-            }
-            if node.collapsed && !sess.ws.tree.children(id).is_empty() {
-                block.push("collapsed".into());
-            }
-            if sess.ws.tree.is_starred(id) {
-                block.push("star".into());
-            }
-            if kind == BlockKind::Paragraph {
-                block.push("kind:paragraph".into());
-            } else if kind == BlockKind::Image && !src.image.is_empty() {
-                block.push(format!("image:{}", src.image));
-            }
-            return format!("{body}  [{}]", block.join(", "));
-        }
-        format!("{body}  [{}]", tags.join(", "))
+        self.agent_view(cx).line_for(id)
     }
 
     fn write_tree(&self, id: NodeId, depth: usize, max: usize, out: &mut String, cx: &App) {
-        self.write_tree_as(id, depth, max, out, false, cx)
-    }
-
-    fn write_tree_as(&self, id: NodeId, depth: usize, max: usize, out: &mut String, outline: bool, cx: &App) {
-        let sess = self.session.read(cx);
-        let pad = "  ".repeat(depth);
-        out.push_str(&format!("{pad}- {}\n", self.line_for_with(id, outline, cx)));
-        let src = sess.ws.tree.source(id);
-        let note = &sess.ws.tree.node(src).note;
-        for l in self.shorten_links(note, cx).lines() {
-            out.push_str(&format!("{pad}  > {l}\n"));
-        }
-        let kids = sess.ws.tree.children(src);
-        if kids.is_empty() {
-            return;
-        }
-        if depth + 1 >= max {
-            out.push_str(&format!("{pad}  - … {} more (read id:{} to expand)\n", sess.ws.tree.descendants(src).len(), self.sid(id, cx)));
-            return;
-        }
-        for &k in kids {
-            self.write_tree_as(k, depth + 1, max, out, outline, cx);
-        }
+        self.agent_view(cx).write_tree(id, depth, max, out)
     }
 
     pub(super) fn agent_read(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<String, String> {
         selection::read(self, p, cx)
-    }
-
-    fn read_outline(&self, id: NodeId, depth: usize, cx: &App) -> String {
-        let sess = self.session.read(cx);
-        let mut out = String::new();
-        if id == ROOT {
-            out.push_str("# Home  [id:home]\n");
-            for &k in sess.ws.tree.children(ROOT) {
-                self.write_tree_as(k, 0, depth, &mut out, true, cx);
-            }
-        } else {
-            out.push_str(&format!("Path: {}\n", self.path_of(id, cx)));
-            let src = sess.ws.tree.source(id);
-            out.push_str(&format!("# {}\n", self.line_for_with(id, true, cx)));
-            for l in self.shorten_links(&sess.ws.tree.node(src).note, cx).lines() {
-                out.push_str(&format!("> {l}\n"));
-            }
-            for &k in sess.ws.tree.children(src) {
-                self.write_tree_as(k, 0, depth, &mut out, true, cx);
-            }
-            let links = sess.ws.tree.backlinks(src);
-            if !links.is_empty() {
-                out.push_str(&format!(
-                    "\nLinked from: {}\n",
-                    links.iter().map(|l| format!("id:{}", self.sid(*l, cx))).collect::<Vec<_>>().join(", ")
-                ));
-            }
-        }
-        if sess.ws.tree.children(sess.ws.tree.source(id)).is_empty() && id == ROOT {
-            out.push_str("(empty)\n");
-        }
-        out
     }
 
     pub(super) fn resolve_read_image_targets(
@@ -1198,8 +1029,6 @@ impl AppShell {
 
 mod updates;
 
-const MAX_BATCH: usize = 500;
-
 #[derive(Default)]
 struct Applied {
     msg: String,
@@ -1207,28 +1036,4 @@ struct Applied {
     created: Vec<NodeId>,
     completed: Vec<NodeId>,
     fallback: Option<NodeId>,
-}
-
-fn substitute_keys(op: &Value, keys: &[(String, NodeId)]) -> Result<Value, String> {
-    let resolve = |v: &Value| -> Result<Value, String> {
-        match v.as_str().and_then(|s| s.strip_prefix('$')) {
-            Some(key) => keys
-                .iter()
-                .rev()
-                .find(|(k, _)| k == key)
-                .map(|(_, id)| json!(id.to_string()))
-                .ok_or_else(|| format!("no earlier op in this batch has key {key:?}")),
-            None => Ok(v.clone()),
-        }
-    };
-    let mut out = op.clone();
-    for field in ["id", "parent", "after"] {
-        if let Some(v) = op.get(field) {
-            out[field] = resolve(v)?;
-        }
-    }
-    if let Some(Value::Array(ids)) = op.get("ids") {
-        out["ids"] = Value::Array(ids.iter().map(resolve).collect::<Result<_, _>>()?);
-    }
-    Ok(out)
 }

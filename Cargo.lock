@@ -1817,11 +1817,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
+name = "flowie-agent"
+version = "1.2.3"
+dependencies = [
+ "flowie-core",
+ "flowie-doc",
+ "image",
+ "interprocess",
+ "libc",
+ "resvg",
+ "serde_json",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "flowie-app"
 version = "1.2.3"
 dependencies = [
  "axum",
  "chrono",
+ "flowie-agent",
  "flowie-bench-support",
  "flowie-cloudkit",
  "flowie-core",
@@ -1839,7 +1855,6 @@ dependencies = [
  "js-sys",
  "libc",
  "mathglyph",
- "resvg",
  "scrollmap",
  "self-replace",
  "serde",

@@ -8,7 +8,7 @@ use interprocess::local_socket::{prelude::*, ListenerOptions, Name};
 use super::{hash_u32, wait_for_owner, Claim};
 
 /// Socket file for the database at `db` (short path: Unix sockets allow ~100 bytes).
-pub fn socket_path(db: &Path) -> PathBuf {
+pub fn socket_path(db: &Path, container: Option<&Path>) -> PathBuf {
     // Screenshot builds: the script picks the socket.
     if super::shot_socket_enabled() {
         if let Ok(p) = std::env::var("FLOWIE_SHOT_SOCKET") {
@@ -19,7 +19,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
     let uid = unsafe { libc::getuid() };
     let name = format!("flowie-{uid}-{:08x}.sock", hash_u32(db));
     // The sandbox can't use /tmp; its container has its own tmp.
-    if let Some(data) = flowie_ui::platform::desktop::sandbox_container() {
+    if let Some(data) = container {
         return data.join("tmp").join(name);
     }
     #[cfg(not(target_os = "macos"))]
@@ -48,9 +48,9 @@ fn runtime_dir(uid: u32, name: &str, xdg_runtime_dir: Option<std::ffi::OsString>
 }
 
 /// The socket's name for the database at `db`.
-pub fn socket_name(db: &Path) -> Result<Name<'static>, String> {
+pub fn socket_name(db: &Path, container: Option<&Path>) -> Result<Name<'static>, String> {
     use interprocess::local_socket::GenericFilePath;
-    socket_path(db).to_fs_name::<GenericFilePath>().map(|n| n.into_owned()).map_err(|e| e.to_string())
+    socket_path(db, container).to_fs_name::<GenericFilePath>().map(|n| n.into_owned()).map_err(|e| e.to_string())
 }
 
 /// The socket this process listens on. It also holds the database's lock
@@ -71,7 +71,7 @@ impl Listener {
     }
 
     /// Remove the socket and lock files (tests only; a real run leaves the lock).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn remove_files(&self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("lock"));
@@ -80,11 +80,11 @@ impl Listener {
 
 /// An exclusive `flock` on `<socket>.lock` decides ownership without
 /// races; the owner then replaces whatever socket file a crashed run left.
-pub fn claim_name(db: &Path, name: Name<'static>) -> Claim {
+pub fn claim_name(db: &Path, name: Name<'static>, container: Option<&Path>, handoff: bool) -> Claim {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let path = socket_path(db);
+    let path = socket_path(db, container);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -102,7 +102,7 @@ pub fn claim_name(db: &Path, name: Name<'static>) -> Claim {
     };
     // SAFETY: the descriptor is open for the duration of the call.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return wait_for_owner(name);
+        return if handoff { wait_for_owner(name) } else { Claim::Unresponsive };
     }
     // A Flowie from before the lock file may still be serving the socket.
     if let Ok(s) = LocalSocketStream::connect(name.clone()) {
@@ -115,6 +115,12 @@ pub fn claim_name(db: &Path, name: Name<'static>) -> Claim {
         }
         Err(e) => Claim::Unavailable(e.to_string()),
     }
+}
+
+/// Wake readers and writers when the notebook closes or its permissions change.
+pub fn disconnect(stream: &LocalSocketStream) {
+    let LocalSocketStream::UdSocket(socket) = stream;
+    let _ = socket.inner().shutdown(std::net::Shutdown::Both);
 }
 
 #[cfg(test)]

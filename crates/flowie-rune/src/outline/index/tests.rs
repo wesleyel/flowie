@@ -1,0 +1,113 @@
+use super::*;
+use crate::tests::{command, commit, empty, key, window};
+use flowie_core::ROOT;
+use rune::Key;
+
+fn filter(index: &mut RowIndex, doc: &mut Outline, raw: &str) -> Vec<RowView> {
+    index.page(doc, None, Some(raw), None, Arc::default()).unwrap()
+}
+
+#[test]
+fn widening_narrowing_and_edits_rebuild_the_right_keys() {
+    let mut doc = Outline::in_memory();
+    doc.import_text("- Plans\n  - beach\n  - bear\n  - bean\n- Heard\n  - beachside", None).unwrap();
+    let mut index = RowIndex::default();
+    let all = filter(&mut index, &mut doc, "");
+    assert_eq!(all, doc.page(None).unwrap());
+    assert_eq!(index.len(), all.len());
+    for (i, r) in all.iter().enumerate() {
+        assert_eq!(index.get(&r.id), Some(&i));
+    }
+    for term in ["bea", "beac", "beach", "beachside", "be", "bear"] {
+        let rows = filter(&mut index, &mut doc, term);
+        let full = filter(&mut RowIndex::default(), &mut doc, term);
+        assert_eq!(rows, full, "{term}");
+        assert_eq!(index.len(), rows.len());
+        let hits: Vec<_> = rows.iter().enumerate().filter_map(|(i, r)| r.text.contains(term).then_some(i)).collect();
+        assert_eq!(index.matches(&doc, None, &doc.parse_query(term)), Some(hits.as_slice()));
+        assert!(index.matches(&doc, Some(&all[0].id), &doc.parse_query(term)).is_none());
+    }
+    assert!(!index.contains_key(&all[1].id));
+    doc.set_text(&all[1].id, "bears").unwrap();
+    assert!(index.matches(&doc, None, &doc.parse_query("bear")).is_none());
+    assert_eq!(filter(&mut index, &mut doc, "bears")[1].id, all[1].id);
+    assert!(index.page(&mut doc, Some("invalid"), None, None, Arc::default()).is_err());
+    assert_eq!(index.len(), 0);
+}
+
+#[test]
+fn dynamic_queries_and_transient_context_cannot_leak_into_refinement() {
+    let mut doc = Outline::in_memory();
+    doc.import_text("- topic\n  - extra\n  - topical\n- topical two", None).unwrap();
+    let mut index = RowIndex::default();
+    let all = filter(&mut index, &mut doc, "");
+    let topic = all[0].id.parse::<NodeId>().unwrap();
+    let expanded = Arc::new(HashSet::from([topic]));
+    let open = index.page(&mut doc, None, Some("topic"), None, expanded).unwrap();
+    assert_eq!(open.len(), 4);
+    assert!(!open[0].collapsed);
+    assert_eq!(index.matches(&doc, None, &doc.parse_query("topic")).unwrap(), [0, 2, 3]);
+    assert!(index.search.as_ref().unwrap().rows.is_none());
+    let kept = index.page(&mut doc, None, Some("topical"), Some(&all[1].id), Arc::default()).unwrap();
+    assert_eq!(kept.len(), 4);
+    assert_eq!(index.matches(&doc, None, &doc.parse_query("topical")).unwrap(), [2, 3]);
+    let narrowed = filter(&mut index, &mut doc, "topical");
+    assert_eq!(narrowed.len(), 3);
+    assert!(narrowed[0].collapsed);
+    assert_eq!(index.matches(&doc, None, &doc.parse_query("topical")).unwrap(), [1, 2]);
+
+    let revision = doc.ws.tree.revision();
+    assert!(filter(&mut index, &mut doc, "is:template").is_empty());
+    doc.ws.set_pref("templates", &all[0].id);
+    assert_eq!(doc.ws.tree.revision(), revision);
+    assert!(index.matches(&doc, None, &doc.parse_query("is:template")).is_none());
+    assert_eq!(filter(&mut index, &mut doc, "is:template topic")[0].id, all[0].id);
+    filter(&mut index, &mut doc, "-changed:1m");
+    assert!(index.matches(&doc, None, &doc.parse_query("-changed:1m")).is_none());
+}
+
+#[test]
+fn virtual_row_keys_stay_distinct_from_the_same_source_on_the_page() {
+    let mut doc = Outline::in_memory();
+    doc.import_text("- branch\n  - child", None).unwrap();
+    let branch = doc.ws.tree.children(ROOT)[0];
+    let mirror = doc.ws.tree.create_mirror(branch, ROOT, 1).unwrap();
+    doc.ws.tree.set_collapsed(mirror, false);
+    let mut index = RowIndex::default();
+    let all = filter(&mut index, &mut doc, "");
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[1].text, all[3].text);
+    assert_ne!(all[1].id, all[3].id);
+    assert_eq!(index.get(&all[1].id), Some(&1));
+    assert_eq!(index.get(&all[3].id), Some(&3));
+    let root = mirror.to_string();
+    let zoom = index.page(&mut doc, Some(&root), Some("child"), None, Arc::default()).unwrap();
+    assert_eq!(zoom[0].id, all[3].id);
+    assert_eq!(index.get(&all[3].id), Some(&0));
+    assert!(!index.contains_key(&all[1].id));
+}
+
+#[test]
+fn find_shortcuts_use_narrowed_hits_and_escape_restores_the_original_index() {
+    let mut state = empty();
+    state.doc.import_text("- 计划\n  - 周一\n  - 周五早晨\n- 其他\n  - 周五傍晚", None).unwrap();
+    state.refresh(true);
+    let mut rt = window(state, (1024., 660.));
+    command(&mut rt, 'f');
+    commit(&mut rt, "周");
+    assert_eq!(rt.state.rows.len(), 5);
+    commit(&mut rt, "五");
+    assert_eq!(rt.state.rows.len(), 4);
+    command(&mut rt, 'g');
+    assert_eq!(rt.state.editing.as_ref(), Some(&rt.state.rows[1].id));
+    command(&mut rt, 'f');
+    command(&mut rt, 'a');
+    commit(&mut rt, "周五傍");
+    assert_eq!(rt.state.rows.len(), 2);
+    key(&mut rt, Key::Escape);
+    assert_eq!(rt.state.filter, "周五");
+    assert_eq!(rt.state.rows.len(), 4);
+    assert_eq!(rt.state.editing.as_ref(), Some(&rt.state.rows[1].id));
+    command(&mut rt, 'g');
+    assert_eq!(rt.state.editing.as_ref(), Some(&rt.state.rows[3].id));
+}

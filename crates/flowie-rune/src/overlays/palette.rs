@@ -1,15 +1,19 @@
 //! Search and command palettes share the input, keyboard navigation and result layout.
 //! Search calls the document's parser so tags, quoted strings, notes and predicates
 //! have identical semantics on every host.
-use std::collections::HashSet;
+mod search;
+#[cfg(test)]
+mod workflows;
 
-use flowie_core::NodeId;
+use flowie_core::{NodeId, template::TemplateEntry};
 use flowie_doc::api::BulletView;
 use rune::{Align, El, EnterKeyHint, InputMode, Key, KeyEvent, LiveRegion, TextHighlight, Tx, col, el, row, text_input};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::actions::{Action, COMMANDS, shortcut};
-use super::{Palette, Panel, Placement, State, clickable, close_button, font, icon, icon_button, label, rule, scrollable, surface};
+use super::actions::{Action, COMMANDS};
+use super::{
+    Insertion, Palette, Panel, Placement, State, clickable, close_button, font, icon, icon_button, label, rule, scrollable, surface,
+};
 
 pub(super) const FIELD: &str = "palette-query";
 const LIST: &str = "palette-results";
@@ -18,8 +22,11 @@ const LIMIT: usize = 80;
 #[derive(Clone)]
 enum Target {
     Bullet(String),
+    Search(String),
     Command(Action),
     Destination(Placement, Option<NodeId>),
+    Insert(Insertion, NodeId),
+    EditTemplate(u64, TemplateEntry),
 }
 
 pub(super) struct ResultItem {
@@ -65,7 +72,7 @@ fn bullet(s: &State, b: BulletView) -> ResultItem {
     }
 }
 
-fn destinations(s: &State, op: Placement, query: &str) -> Vec<ResultItem> {
+fn destinations(s: &State, op: &Placement, query: &str) -> Vec<ResultItem> {
     let mut items = Vec::new();
     let home = ["", "/", "home", "root", "首页", "根目录"].iter().any(|name| query.eq_ignore_ascii_case(name));
     if home && op.allows(s, None) {
@@ -74,7 +81,7 @@ fn destinations(s: &State, op: Placement, query: &str) -> Vec<ResultItem> {
             title: s.tr("Home", "首页").into(),
             detail: s.tr("Top level of the outline", "大纲根目录").into(),
             glyph: "house",
-            target: Target::Destination(op, None),
+            target: Target::Destination(op.clone(), None),
         });
     }
     // Exclude the whole source subtree before ranking the remaining pages.
@@ -83,7 +90,11 @@ fn destinations(s: &State, op: Placement, query: &str) -> Vec<ResultItem> {
     for page in candidates {
         let Ok(id) = page.id.parse() else { continue };
         if op.allows(s, Some(id)) {
-            items.push(ResultItem { key: format!("palette-parent-{id}"), target: Target::Destination(op, Some(id)), ..bullet(s, page) });
+            items.push(ResultItem {
+                key: format!("palette-parent-{id}"),
+                target: Target::Destination(op.clone(), Some(id)),
+                ..bullet(s, page)
+            });
             if items.len() == LIMIT {
                 break;
             }
@@ -92,11 +103,49 @@ fn destinations(s: &State, op: Placement, query: &str) -> Vec<ResultItem> {
     items
 }
 
+fn sources(s: &State, query: &str, insertion: Option<&Insertion>) -> Vec<ResultItem> {
+    if let Some(op) = insertion.filter(|op| op.action == Action::InsertMirror) {
+        return s
+            .doc
+            .quick_find(query, &[], (LIMIT + 1) as u32)
+            .into_iter()
+            .filter_map(|b| {
+                let id = b.id.parse().ok()?;
+                op.can_mirror(s, id).then(|| ResultItem {
+                    key: format!("palette-source-{id}"),
+                    target: Target::Insert(op.clone(), id),
+                    ..bullet(s, b)
+                })
+            })
+            .take(LIMIT)
+            .collect();
+    }
+    s.matching_templates(query)
+        .into_iter()
+        .map(|item| {
+            let entry = item.entry;
+            ResultItem {
+                key: format!("palette-template-{}", entry.id),
+                title: item.title,
+                detail: if entry.abbr.is_empty() { s.tr("Template", "模板").to_owned() } else { format!("/{}", entry.abbr) },
+                glyph: "layout-template",
+                target: match insertion {
+                    Some(op) => Target::Insert(op.clone(), entry.id),
+                    None => Target::EditTemplate(s.doc.ws.tree.instance_id(), entry),
+                },
+            }
+        })
+        .collect()
+}
+
 fn result_items(s: &State) -> &[ResultItem] {
     s.overlay.results.get_or_init(|| {
         let query = s.overlay.query.text.trim();
         if let Some(op) = s.overlay.placement() {
             return destinations(s, op, query);
+        }
+        if s.overlay.insertion().is_some() || matches!(s.overlay.panel, Some(Panel::Templates)) {
+            return sources(s, query, s.overlay.insertion());
         }
         if matches!(s.overlay.panel, Some(Panel::Commands)) {
             let q = query.to_lowercase();
@@ -106,33 +155,25 @@ fn result_items(s: &State) -> &[ResultItem] {
                 .filter_map(|a| {
                     let item = a.item(s);
                     // Search both languages even if the UI is in Chinese.
-                    let haystack = format!("{} {} {}", item.en, item.zh, item.shortcut).to_lowercase();
+                    let keys = a.shortcut_labels().collect::<Vec<_>>().join(" ");
+                    let aliases = match a {
+                        Action::Appearance => "preferences appearance 外观设置 语言 字号 强调色 跟随系统",
+                        Action::ToggleDark => "theme switch theme dark mode light mode 切换主题 明暗切换 浅色模式 深色模式 夜间模式",
+                        Action::Help => "keyboard shortcuts 键盘 快捷键 帮助",
+                        _ => "",
+                    };
+                    let haystack = format!("{} {} {} {keys} {aliases}", item.en, item.zh, item.id).to_lowercase();
                     q.split_whitespace().all(|word| haystack.contains(word)).then(|| ResultItem {
                         key: format!("palette-cmd-{}", item.id),
                         title: item.label(s).into(),
-                        detail: shortcut(item.shortcut),
+                        detail: a.shortcut(),
                         glyph: item.icon,
                         target: Target::Command(item.action),
                     })
                 })
                 .collect();
         }
-        if !query.is_empty() {
-            return s.doc.search(query, LIMIT as u32).into_iter().map(|b| bullet(s, b)).collect();
-        }
-
-        // Recent navigation may include deleted pages or pages also present in
-        // quick find. A key must occur at most once in the result list.
-        let mut seen = HashSet::new();
-        s.recent
-            .iter()
-            .take(12)
-            .filter_map(|id| s.doc.bullet(id).ok())
-            .chain(s.doc.quick_find("", &[], 16))
-            .filter(|b| seen.insert(b.id.clone()))
-            .take(16)
-            .map(|b| bullet(s, b))
-            .collect()
+        search::items(s, query)
     })
 }
 
@@ -143,12 +184,24 @@ fn changed(s: &mut State, tx: &mut Tx) {
 }
 
 fn pick(target: &Target, s: &mut State, tx: &mut Tx) {
+    if s.overlay.query.is_composing() {
+        return;
+    }
     match target {
         Target::Destination(op, parent) => op.commit(s, *parent, tx),
+        Target::Insert(op, id) => op.commit(s, *id, tx),
+        Target::EditTemplate(tree, entry) => {
+            if matches!(s.overlay.panel, Some(Panel::Templates)) {
+                s.open(Panel::EditTemplate(*tree, entry.clone()), tx);
+            }
+        }
         Target::Command(action) => action.run(s, tx),
+        Target::Search(query) => s.search_outline(query.clone(), tx),
         Target::Bullet(id) => {
+            let query = s.overlay.query.text.clone();
             s.close_panel(tx);
             if s.doc.bullet(id).is_ok() {
+                s.remember_search(&query);
                 s.go(Some(id.clone()), tx);
             }
         }
@@ -182,7 +235,10 @@ fn step(key: &Key, cursor: usize, count: usize, page: usize) -> Option<usize> {
 }
 
 fn move_selection(s: &mut State, ev: &KeyEvent, page: usize) -> bool {
-    if s.overlay.query.is_composing() || ev.mods.alt || ev.mods.cmd || ev.mods.ctrl || ev.mods.shift || ev.mods.logo {
+    if let Some(handled) = crate::edit::composing_key(&s.overlay.query, ev) {
+        return handled;
+    }
+    if !ev.mods.is_empty() {
         return false;
     }
     let Some(next) = step(&ev.key, s.overlay.cursor, result_items(s).len(), page) else { return false };
@@ -192,7 +248,7 @@ fn move_selection(s: &mut State, ev: &KeyEvent, page: usize) -> bool {
 
 fn filter(s: &mut State, tx: &mut Tx) {
     let query = s.overlay.query.text.trim().to_owned();
-    if !s.trash && !query.is_empty() {
+    if !s.trash && !s.overlay.query.is_composing() && !query.is_empty() {
         s.close_panel(tx);
         s.apply_filter(query, tx);
     }
@@ -234,7 +290,7 @@ fn option(s: &State, p: Palette, item: &ResultItem, index: usize, height: f32, s
         .w_full()
         .h(height)
         .px(12.)
-        .radius(10.)
+        .radius(crate::styles::CONTROL_RADIUS)
         .center_y()
         .gap(11.)
         .fill(if selected { p.selected } else { rune::Color::TRANSPARENT })
@@ -251,7 +307,9 @@ fn option(s: &State, p: Palette, item: &ResultItem, index: usize, height: f32, s
     } else {
         result = result
             .child(col().grow(1.).shrink().min_w(0.).gap(2.).child(title).child(label(&item.detail, 13., 400., p.muted).truncate_head()));
-        if selected && !small {
+        if let Target::Search(query) = &item.target {
+            result = result.child(search::row_star(s, p, query, index, small));
+        } else if selected && !small {
             result = result.child(icon("corner-down-left", 15., p.muted));
         }
     }
@@ -272,7 +330,7 @@ fn mode_button(s: &State, p: Palette, small: bool, commands: bool) -> El {
                 .center_y()
                 .h(32.)
                 .gap(6.)
-                .radius(16.)
+                .radius(crate::styles::CONTROL_RADIUS)
                 .px(11.)
                 .border(1., p.line),
             p,
@@ -285,10 +343,18 @@ fn mode_button(s: &State, p: Palette, small: bool, commands: bool) -> El {
 
 pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> El {
     let commands = matches!(s.overlay.panel, Some(Panel::Commands));
+    let searching = matches!(s.overlay.panel, Some(Panel::Search));
     let placing = s.overlay.placement();
+    let picker = !commands && !searching;
+    let templates =
+        matches!(s.overlay.panel, Some(Panel::Templates)) || s.overlay.insertion().is_some_and(|op| op.action == Action::InsertTemplate);
     let (panel_key, title, hint, glyph) = if let Some(op) = placing {
         let action = op.action().item(s);
         ("destination-palette", action.label(s), s.tr("Find a page", "搜索页面"), action.icon)
+    } else if picker {
+        let action = s.overlay.insertion().map_or(Action::Templates, |op| op.action).item(s);
+        let hint = if templates { s.tr("Name or abbreviation", "名称或缩写") } else { s.tr("Find a source", "搜索原条目") };
+        ("source-palette", action.label(s), hint, action.icon)
     } else if commands {
         ("command-palette", s.tr("Command palette", "命令面板"), s.tr("Find a command", "查找命令"), "command")
     } else {
@@ -298,9 +364,9 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
     let results = result_items(s);
     let small = w < 492.;
     let compact = max_h < 300.;
-    let header_h = if compact { 50. } else { 62. };
-    let footer_h = if compact { 0. } else { 42. };
-    let option_h = if commands { if narrow { 46. } else { 40. } } else { 54. };
+    let header_h = if compact { 50. } else { 54. };
+    let footer_h = if compact { 0. } else { 38. };
+    let option_h = if commands { if narrow { 46. } else { 36. } } else { 52. };
     let list_space = (max_h - header_h - footer_h - 17.).max(0.);
     let page_size = ((list_space / option_h).floor() as usize).clamp(1, 8);
     let visible = results.len().min(page_size);
@@ -335,13 +401,16 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
         row().w_full().h(header_h).center_y().pl(if small { 14. } else { 20. }).pr(8.).gap(if small { 4. } else { 10. }).child(icon(
             glyph,
             19.,
-            if placing.is_some() { p.accent } else { p.muted },
+            if picker { p.accent } else { p.muted },
         ));
-    if placing.is_some() {
+    if picker && (!small || placing.is_some()) {
         header = header.child(label(title.trim_end_matches('…'), 15., 560., p.text).mr(4.));
     }
     header = header.child(field);
-    if !input.text.is_empty() && (w >= 310. || placing.is_some()) {
+    if searching && !input.text.trim().is_empty() && !input.is_composing() && !s.blocked {
+        header = header.child(search::input_star(s, p, narrow));
+    }
+    if !input.text.is_empty() && (w >= 350. || picker) {
         header = header.child(
             icon_button("palette-clear", s.tr("Clear", "清空"), "circle-x", p, narrow).preserve_focus_on_press(true).on_press(
                 |s: &mut State, tx: &mut Tx| {
@@ -352,7 +421,7 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
             ),
         );
     }
-    if placing.is_none() {
+    if !picker {
         header = header.child(mode_button(s, p, small, commands));
     }
     header = header.child(close_button(s, p, narrow));
@@ -361,6 +430,12 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
     if results.is_empty() {
         let empty = if placing.is_some() {
             s.tr("No available destinations", "没有可选的目标页")
+        } else if templates && input.text.trim().is_empty() {
+            s.tr("Save an item as a template from its menu", "在条目菜单中选择「设为模板」")
+        } else if templates {
+            s.tr("No matching templates", "没有匹配的模板")
+        } else if picker {
+            s.tr("No available sources", "没有可选的原条目")
         } else if commands {
             s.tr("No matching commands", "没有匹配的命令")
         } else if input.text.trim().is_empty() {
@@ -381,7 +456,9 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
     }
     let mut card =
         surface(panel_key, title, p, false).max_h(max_h).child(header).child(rule(p)).child(col().padding(8.).w_full().child(list));
-    if let Some(op) = placing {
+    if let Some(op) = placing
+        && s.selected.is_empty()
+    {
         let key = s.field_key.clone().unwrap_or_else(|| format!("row-more-{}", op.row()));
         card = card.focus_return(key);
     }
@@ -396,7 +473,11 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
         };
         footer = footer.child(label(count, 12., 480., p.muted).role("status").live_region(LiveRegion::Polite)).child(el().grow(1.));
         if let Some(op) = placing {
-            if let Ok(source) = s.doc.bullet(&op.row()) {
+            if op.count() > 1 {
+                let count = op.count();
+                let title = if s.prefs.zh { format!("{count} 个分支") } else { format!("{count} branches") };
+                footer = footer.child(label(title, 13., 440., p.muted).min_w(0.).shrink().truncate());
+            } else if let Ok(source) = s.doc.bullet(&op.row()) {
                 let title = line(&source.text, s.tr("Untitled", "未命名"));
                 footer = footer.child(label(title, 13., 440., p.muted).min_w(0.).shrink().truncate());
             }
@@ -405,15 +486,31 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, max_h: f32, narrow: bool) -> 
                     .child(icon("corner-down-left", 14., p.accent).ml(6.))
                     .child(label(s.tr("Confirm", "确认"), 13., 500., p.accent).mr(8.));
             }
-        } else if !commands && !s.trash && !input.text.trim().is_empty() {
-            let name = s.tr("Filter this page", "在当前页筛选");
-            footer = footer.child(
-                clickable(row().key("palette-filter").role("button").label(name).h(36.).center_y().px(10.).gap(6.).radius(9.), p)
+        } else if searching && !input.text.trim().is_empty() {
+            footer = footer.child(search::global_button(s, p, small));
+            if !s.trash {
+                let name = s.tr("Filter this page", "在当前页筛选");
+                footer = footer.child(
+                    clickable(
+                        row()
+                            .key("palette-filter")
+                            .role("button")
+                            .label(name)
+                            .h(36.)
+                            .center_y()
+                            .px(10.)
+                            .gap(6.)
+                            .radius(crate::styles::CONTROL_RADIUS),
+                        p,
+                    )
                     .child(icon("list-filter", 15., p.accent))
                     .child(label(name, 13., 500., p.accent))
                     .on_press(filter),
-            );
-        } else if small && !commands {
+                );
+            }
+        } else if searching && !s.prefs.recent_searches.is_empty() && !s.blocked {
+            footer = footer.child(search::clear_button(s, p));
+        } else if small && searching {
             footer = footer.child(label("#tag   is:todo   has:note", 12., 400., p.muted).truncate());
         } else if !small {
             footer = footer
@@ -562,7 +659,10 @@ mod tests {
         s.open(Panel::Commands, &mut tx);
         s.overlay.query.replace_text("外观");
         changed(&mut s, &mut tx);
-        assert_eq!(result_items(&s)[0].title, "Appearance");
+        assert_eq!(result_items(&s)[0].title, "Settings");
+        s.overlay.query.replace_text("appearance");
+        changed(&mut s, &mut tx);
+        assert_eq!(result_items(&s)[0].title, "Settings");
         assert_eq!(s.overlay.panel, Some(Panel::Commands));
         submit(&mut s, &mut tx);
         assert_eq!(s.overlay.panel, Some(Panel::Appearance));

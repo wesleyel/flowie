@@ -1,11 +1,19 @@
 //! All edits use Flowie's shared journal, including split, join and batch operations.
 //! Rune selection offsets are UTF-8 byte offsets. The portable API counts UTF-16 units.
-use crate::{State, overlays::Panel};
+use crate::State;
+use flowie_core::{Caret, NodeId, ROOT};
 use flowie_doc::{
     api::{self, EditOutcome, ExportFormat, FocusView, TextFormat},
     utf16::{from_utf16, to_utf16},
 };
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Mods, TextEdit, Tx};
+
+mod clipboard;
+pub(crate) use clipboard::Clipboard;
+mod keys;
+mod selection;
+#[cfg(test)]
+mod tests;
 
 pub(crate) fn field(id: &str, note: bool) -> String {
     format!("{}-{id}", if note { "note" } else { "edit" })
@@ -13,6 +21,27 @@ pub(crate) fn field(id: &str, note: bool) -> String {
 pub(crate) fn range_utf16(edit: &TextEdit) -> (u32, u32) {
     let (start, end) = edit.range();
     (to_utf16(&edit.text, start) as u32, to_utf16(&edit.text, end) as u32)
+}
+
+/// Rune bypasses window shortcuts during preedit but still offers navigation
+/// to the field. Shift+Up must not select the text preceding the candidate
+/// and let an IME commit replace it. Leave IME confirmation to the host.
+pub(crate) fn composing_key(edit: &TextEdit, e: &KeyEvent) -> Option<bool> {
+    edit.is_composing().then_some(matches!(
+        e.key,
+        Key::Up
+            | Key::Down
+            | Key::Left
+            | Key::Right
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Tab
+            | Key::Backspace
+            | Key::Delete
+            | Key::Command(_)
+    ))
 }
 
 impl State {
@@ -47,6 +76,7 @@ impl State {
         if !self.fields.contains_key(&k) {
             let text = self.raw(id, note)?.to_owned();
             self.fields.insert(k.clone(), TextEdit::new(&text));
+            crate::formula::mark_field(self, id, note);
         }
         self.fields.get_mut(&k)
     }
@@ -58,9 +88,7 @@ impl State {
             return;
         }
         self.slash = None;
-        self.selected.clear();
-        self.touch_more = false;
-        self.selection_anchor = None;
+        self.clear_selection();
         self.toast = None;
         self.fields.retain(|key, _| key == &k);
         if self.bind_field(id, note).is_none() {
@@ -103,6 +131,7 @@ impl State {
     }
 
     pub(crate) fn field_changed(&mut self, id: &str, note: bool) {
+        crate::formula::mark_field(self, id, note);
         let k = field(id, note);
         let Some(text) = self.fields.get(&k).map(|e| e.text.clone()) else { return };
         if self.raw(id, note).is_none() {
@@ -129,6 +158,7 @@ impl State {
                 if let Some(&i) = self.row_by_id.get(key) {
                     self.rows[i].text.clone_from(&source.text);
                     self.rows[i].note.clone_from(&source.note);
+                    self.heights.changed(i);
                 }
                 if !note && let Some(&i) = self.nav_by_id.get(key) {
                     self.tree[i].title = flowie_core::markup::plain_text(source.text.lines().next().unwrap_or(""));
@@ -151,22 +181,34 @@ impl State {
 
     /// A structural operation can return the real id of a node shown through
     /// several mirrors. Keep typing at the occurrence the user was editing.
-    fn visible_target(&self, id: &str, near: Option<usize>, was_virtual: bool) -> Option<String> {
+    fn visible_target(&self, id: &str, near: Option<usize>, virtual_parent: Option<NodeId>) -> Option<String> {
         if self.root.as_deref() == Some(id) {
             return Some(id.to_owned());
         }
         let node = id.parse::<flowie_core::NodeId>().ok()?;
-        if (!was_virtual || node.is_virtual()) && self.row_by_id.contains_key(id) {
+        if (virtual_parent.is_none() || node.is_virtual()) && self.row_by_id.contains_key(id) {
             return Some(id.to_owned());
         }
         let tree = &self.doc.ws.tree;
         let real = tree.resolve(node);
+        if let Some(parent) = virtual_parent {
+            // Inserting a subtree above a mirror shifts the mirror itself. Its
+            // new sibling key stays exact even when the source is now closer.
+            let sibling = flowie_core::tree::virtual_id(parent, real).to_string();
+            if self.row_by_id.contains_key(&sibling) {
+                return Some(sibling);
+            }
+        }
         self.rows
             .iter()
             .enumerate()
             .filter_map(|(index, row)| {
                 let row_node = row.id.parse::<flowie_core::NodeId>().ok()?;
-                (tree.resolve(row_node) == real).then_some((index.abs_diff(near.unwrap_or_default()), !row_node.is_virtual(), &row.id))
+                (tree.resolve(row_node) == real).then_some((
+                    row_node.is_virtual() != virtual_parent.is_some(),
+                    index.abs_diff(near.unwrap_or_default()),
+                    &row.id,
+                ))
             })
             .min()
             .map(|(_, _, id)| id.clone())
@@ -178,30 +220,46 @@ impl State {
         match result {
             Err(e) => self.error = Some(e.to_string()),
             Ok(outcome) => {
-                let prior = self.current_focus();
-                let near = prior.as_ref().and_then(|at| self.row_by_id.get(&at.id)).copied();
-                let was_virtual = prior.as_ref().and_then(|at| at.id.parse::<flowie_core::NodeId>().ok()).is_some_and(|n| n.is_virtual());
-                let note = self.note_mode && outcome.focus.is_none();
-                let target = outcome.focus.or(prior);
-                self.settle();
-                self.refresh_for_edit(true, target.as_ref().map(|f| f.id.as_str()));
-                self.persist();
-                if self.selected.is_empty()
-                    && let Some(FocusView { id, start, end }) = target
-                {
-                    if let Some(row) = self.visible_target(&id, near, was_virtual) {
-                        self.focus(&row, note, Some((start, end)), tx);
-                    } else if let Some(index) = near
-                        && !self.rows.is_empty()
-                    {
-                        // The active line was deleted or just hidden. Continue
-                        // on the next visible line, or at the end of the last.
-                        let next = self.rows[index.min(self.rows.len() - 1)].id.clone();
-                        self.focus(&next, false, (index < self.rows.len()).then_some((0, 0)), tx);
-                    } else {
-                        tx.blur();
-                    }
-                }
+                self.after_edit(outcome.focus.map(|f| (f, false)), tx);
+            }
+        }
+    }
+
+    // FocusView alone cannot distinguish a body caret from a note caret.
+    // Keep that bit from the shared journal when crossing between the two.
+    fn finish_caret(&mut self, caret: Option<Caret>, tx: &mut Tx) {
+        let tree = &self.doc.ws.tree;
+        let focus = caret.filter(|c| tree.contains(c.node)).map(|c| {
+            let node = tree.content(c.node);
+            let raw = if c.in_note { &node.note } else { &node.text };
+            let at = to_utf16(raw, c.offset) as u32;
+            (FocusView { id: c.node.to_string(), start: at, end: at }, c.in_note)
+        });
+        tx.instant();
+        self.after_edit(focus, tx);
+    }
+
+    fn after_edit(&mut self, focus: Option<(FocusView, bool)>, tx: &mut Tx) {
+        let prior = self.current_focus();
+        let near = prior.as_ref().and_then(|at| self.row_by_id.get(&at.id)).copied();
+        let virtual_parent = prior.as_ref().and_then(|at| self.virtual_parent(&at.id));
+        let target = focus.or_else(|| prior.map(|f| (f, self.note_mode)));
+        self.settle();
+        self.refresh_for_edit(true, target.as_ref().map(|(f, _)| f.id.as_str()));
+        self.persist();
+        if self.selected.is_empty()
+            && let Some((FocusView { id, start, end }, note)) = target
+        {
+            if let Some(row) = self.visible_target(&id, near, virtual_parent) {
+                self.focus(&row, note, Some((start, end)), tx);
+            } else if let Some(index) = near
+                && !self.rows.is_empty()
+            {
+                // Continue on the next visible line, or at the end of the last.
+                let next = self.rows[index.min(self.rows.len() - 1)].id.clone();
+                self.focus(&next, false, (index < self.rows.len()).then_some((0, 0)), tx);
+            } else {
+                tx.blur();
             }
         }
     }
@@ -211,8 +269,7 @@ impl State {
         }
         self.drawer = false;
         self.filter.clear();
-        self.selected.clear();
-        self.touch_more = false;
+        self.clear_selection();
         let result = self.doc.create(self.root.as_deref(), u32::MAX, "");
         self.finish_edit(result, tx);
     }
@@ -230,8 +287,7 @@ impl State {
         }
     }
     pub(crate) fn insert_after(&mut self, id: &str, tx: &mut Tx) {
-        self.selected.clear();
-        self.touch_more = false;
+        self.clear_selection();
         self.filter.clear();
         let result = self.doc.create_after(id, "");
         self.finish_edit(result, tx);
@@ -261,17 +317,51 @@ impl State {
             }
             return;
         }
+        // The /query completion leaves the caret before the closing braces.
+        // Return accepts the query there. At either outer edge it still inserts
+        // a sibling, as it would for any other item.
+        if id.parse().is_ok_and(|node| self.doc.ws.tree.is_inline_query(node))
+            && let Some(edit) = self.fields.get(&field(id, false))
+            && edit.focus > 0
+            && edit.focus < edit.text.len()
+        {
+            self.settle();
+            tx.blur();
+            return;
+        }
         let Some(edit) = self.bind_field(id, false) else { return };
         let (a, b) = range_utf16(edit);
         let result = self.doc.enter(id, a, b, self.root.as_deref());
         self.finish_edit(result, tx);
     }
     pub(crate) fn collapse(&mut self, id: &str, value: bool, tx: &mut Tx) {
-        let res = self.doc.set_collapsed(id, value);
+        if self.editing.as_deref() == Some(id) && id.parse().is_ok_and(|node| self.doc.ws.tree.is_inline_query(node)) {
+            self.settle();
+            tx.blur();
+        }
+        if !self.filter.is_empty() {
+            self.search_fold([id], value, tx);
+            return;
+        }
+        let mut res = self.doc.set_collapsed(id, value);
+        if let Ok(outcome) = &mut res {
+            if outcome.is_empty() {
+                return;
+            }
+            if value
+                && let (Some(&parent), Some(&child)) = (self.row_by_id.get(id), self.editing.as_ref().and_then(|k| self.row_by_id.get(k)))
+                && parent < child
+                && child < self.branches[parent].end
+            {
+                // Keep typing at the end of the branch that just closed.
+                let end = self.rows[parent].text.encode_utf16().count() as u32;
+                outcome.focus = Some(FocusView { id: id.to_owned(), start: end, end });
+            }
+        }
         self.finish_edit(res, tx);
     }
     pub(crate) fn toggle_completed(&mut self, id: &str, tx: &mut Tx) {
-        let completed = self.rows.iter().find(|r| r.id == id).is_some_and(|r| r.completed);
+        let completed = self.row_by_id.get(id).is_some_and(|&i| self.rows[i].completed);
         let res = self.doc.set_completed(id, !completed);
         self.finish_edit(res, tx);
     }
@@ -291,37 +381,86 @@ impl State {
         }
     }
     pub(crate) fn duplicate(&mut self, id: &str, tx: &mut Tx) {
-        let result = self.doc.duplicate(id);
+        let offset = self.current_focus().filter(|f| f.id == id).map(|f| if self.note_mode { 0 } else { f.start });
+        let mut result = self.doc.duplicate(id);
+        if let Some(at) = offset
+            && let Ok(out) = &mut result
+            && let Some(focus) = &mut out.focus
+        {
+            focus.start = at.min(focus.end);
+            focus.end = focus.start;
+        }
         self.finish_edit(result, tx);
     }
+    // Structural comparisons in Tree use physical parents. A mirror page
+    // presents its source's children, so its floor is the source itself.
+    fn movement_floor(&self) -> Option<String> {
+        let root = self.root.as_ref()?.parse().ok()?;
+        Some(self.doc.ws.tree.source(root).to_string())
+    }
+
     pub(crate) fn indent(&mut self, id: &str, outdent: bool, tx: &mut Tx) {
-        let res = if outdent { self.doc.outdent(id, self.root.as_deref()) } else { self.doc.indent(id) };
+        let res = if outdent { self.doc.outdent(id, self.movement_floor().as_deref()) } else { self.doc.indent(id) };
         self.finish_edit(res, tx)
     }
     pub(crate) fn move_row(&mut self, id: &str, down: bool, tx: &mut Tx) {
-        let res = if down { self.doc.move_down(id, self.root.as_deref()) } else { self.doc.move_up(id, self.root.as_deref()) };
+        let floor = self.movement_floor();
+        let res = if down { self.doc.move_down(id, floor.as_deref()) } else { self.doc.move_up(id, floor.as_deref()) };
         self.finish_edit(res, tx)
     }
     pub(crate) fn edit_note(&mut self, id: &str, tx: &mut Tx) {
         let note = !(self.note_mode && self.editing.as_deref() == Some(id));
         self.focus(id, note, None, tx);
     }
+
+    fn note_from_caret(&mut self, id: &str, at: usize, tx: &mut Tx) {
+        let Ok(node) = id.parse::<NodeId>() else { return };
+        let ws = &mut self.doc.ws;
+        if !ws.tree.contains(node) {
+            return;
+        }
+        if self.note_mode || at >= ws.tree.content(node).text.len() {
+            self.edit_note(id, tx);
+            return;
+        }
+        let src = ws.tree.source(node);
+        let (stem, full) = flowie_core::markup::default_link_labels_for_text(&ws.tree.node(src).text);
+        if flowie_doc::keys::split_to_note(&mut ws.tree, node, at) {
+            let (new_stem, new_full) = flowie_core::markup::default_link_labels_for_text(&ws.tree.node(src).text);
+            ws.tree.sync_default_link_labels(src, &stem, &full, &new_stem, &new_full);
+            let note = Caret::note(node, 0);
+            ws.commit_with_imports(Some(Caret::text(node, at)), Some(note), None);
+            self.finish_caret(Some(note), tx);
+        }
+    }
+
+    fn leave_note_on_blank_line(&mut self, id: &str, at: usize, tx: &mut Tx) -> bool {
+        let Ok(node) = id.parse::<NodeId>() else { return false };
+        let root = self.root.as_ref().and_then(|s| s.parse().ok()).unwrap_or(ROOT);
+        if self.doc.ws.tree.contains(node)
+            && let Some(caret) = self.doc.ws.note_enter(node, at, root)
+        {
+            self.finish_caret(Some(caret), tx);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn undo(&mut self, tx: &mut Tx) {
-        if self.doc.can_undo() {
+        if let Some(caret) = self.doc.ws.undo() {
             self.toast = None;
-            let result = self.doc.undo();
-            self.finish_edit(Ok(result), tx);
+            self.finish_caret(caret, tx);
         }
     }
     pub(crate) fn redo(&mut self, tx: &mut Tx) {
-        if self.doc.can_redo() {
-            let result = self.doc.redo();
-            self.finish_edit(Ok(result), tx);
+        if let Some(caret) = self.doc.ws.redo() {
+            self.finish_caret(caret, tx);
         }
     }
     pub(crate) fn export_clipboard(&mut self, tx: &mut Tx) {
         match self.doc.export_text(ExportFormat::Markdown, self.root.as_deref()) {
             Ok(s) => {
+                self.copied.clear();
                 tx.copy(s);
                 self.toast = Some(self.tr("Markdown copied", "已复制 Markdown").into());
             }
@@ -341,48 +480,24 @@ impl State {
         self.isolated_field_change(&f.id, self.note_mode);
         self.restore_focus(tx);
     }
-    pub(crate) fn select_all_rows(&mut self, tx: &mut Tx) {
-        self.settle();
-        self.selected = self.rows.iter().map(|r| r.id.clone()).collect();
-        self.selection_anchor = self.rows.first().map(|r| r.id.clone());
-        tx.blur();
-    }
-    pub(crate) fn select(&mut self, id: &str, extend: bool, tx: &mut Tx) {
-        self.find = None;
-        self.settle();
-        if extend
-            && let Some(anchor) = &self.selection_anchor
-            && let (Some(a), Some(b)) = (self.rows.iter().position(|r| &r.id == anchor), self.rows.iter().position(|r| r.id == id))
-        {
-            self.selected = self.rows[a.min(b)..=a.max(b)].iter().map(|r| r.id.clone()).collect();
-        } else {
-            if !self.selected.remove(id) {
-                self.selected.insert(id.into());
-            }
-            self.selection_anchor = Some(id.into());
-        }
-        tx.blur();
-    }
-    pub(crate) fn copy_branches(&self, ids: &[String]) -> Result<String, api::Error> {
-        let roots = self.doc.block_roots(ids, self.root.as_deref())?;
-        let tree = &self.doc.ws.tree;
-        let nodes: Vec<_> = roots.iter().filter_map(|id| id.parse().ok()).map(|id| tree.resolve(id)).collect();
-        let items = if self.filter.is_empty() {
-            tree.to_items(&nodes)
-        } else {
-            let visible: std::collections::HashSet<_> =
-                self.rows.iter().filter_map(|r| r.id.parse().ok()).map(|id| tree.resolve(id)).collect();
-            tree.to_items_where(&nodes, &|id| visible.contains(&id))
-        };
-        Ok(flowie_core::io::to_markdown(&items))
-    }
-
     pub(crate) fn selected_action(&mut self, action: &str, tx: &mut Tx) {
-        let ids: Vec<_> = self.rows.iter().filter(|r| self.selected.contains(&r.id)).map(|r| r.id.clone()).collect();
+        let mut ids: Vec<_> = self.rows.iter().filter(|r| self.selected.contains(&r.id)).map(|r| r.id.clone()).collect();
         if ids.is_empty() {
             return;
         }
-        let page = self.root.as_deref();
+        let floor = self.movement_floor();
+        let page = floor.as_deref();
+        if matches!(action, "indent" | "outdent" | "up" | "down" | "duplicate") && ids.len() > 1 && self.doc.ws.tree.has_mirrors() {
+            // Selecting both an original and its virtual child must not move
+            // the same physical record twice. Drop nested roots first.
+            let mut seen = flowie_core::NodeIdSet::default();
+            let tree = &self.doc.ws.tree;
+            if ids.iter().filter_map(|raw| raw.parse().ok()).any(|id| !seen.insert(tree.resolve(id))) {
+                let Ok(roots) = self.doc.block_roots(&ids, self.root.as_deref()) else { return };
+                seen.clear();
+                ids = roots.into_iter().filter(|raw| raw.parse().is_ok_and(|id| seen.insert(tree.resolve(id)))).collect();
+            }
+        }
         let res = match action {
             "indent" => self.doc.indent_many(&ids, page),
             "outdent" => self.doc.outdent_many(&ids, page),
@@ -390,12 +505,13 @@ impl State {
             "down" => self.doc.move_down_many(&ids, page),
             "complete" => self.doc.set_completed_many(&ids, None),
             "delete" => self.doc.delete_many(&ids),
-            "duplicate" => self.doc.duplicate_many(&ids).map(|out| out.outcome),
-            "copy" => {
-                match self.copy_branches(&ids) {
-                    Ok(data) => tx.copy(data),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+            "duplicate" => self.duplicate_selected(&ids),
+            "copy" | "copy-plain" | "cut" => {
+                self.write_selection(&ids, action, tx);
+                return;
+            }
+            "paste" => {
+                self.paste_selection(tx);
                 return;
             }
             _ => return,
@@ -477,15 +593,31 @@ impl State {
         true
     }
 
+    pub(crate) fn adjust_font(&mut self, step: i8) {
+        let size = if step == 0 { crate::Prefs::default().font_size } else { (self.prefs.font_size + f32::from(step)).clamp(14., 22.) };
+        if self.prefs.font_size != size {
+            self.prefs.font_size = size;
+            self.save_preferences();
+        }
+    }
+
     pub(crate) fn toggle_theme(&mut self) {
-        self.prefs.dark = !self.prefs.dark;
-        self.save_preferences();
+        self.set_theme(Some(!self.prefs.is_dark()));
     }
     pub(crate) fn show_levels(&mut self, depth: u32, tx: &mut Tx) {
         if self.trash || !self.filter.is_empty() {
             return;
         }
-        let result = self.doc.expand_to_level(self.root.as_deref(), depth);
+        let mut result = self.doc.expand_to_level(self.root.as_deref(), depth);
+        if let Ok(out) = &mut result
+            && let Some(&i) = self.editing.as_ref().and_then(|id| self.row_by_id.get(id))
+            && u32::from(self.rows[i].depth) >= depth
+            && let Some(parent) = self.rows[..i].iter().rev().find(|r| u32::from(r.depth) < depth)
+            && parent.id.parse().is_ok_and(|node| self.doc.ws.tree.get(node).is_some_and(|n| n.collapsed))
+        {
+            let end = parent.text.encode_utf16().count() as u32;
+            out.focus = Some(FocusView { id: parent.id.clone(), start: end, end });
+        }
         self.finish_edit(result, tx);
     }
     pub(crate) fn add_bullet(&mut self, tx: &mut Tx) {
@@ -511,18 +643,37 @@ impl State {
         i > 0 && full > 0 && self.rows[i - 1].id == all[full - 1].id
     }
 
+    fn join_next(&mut self, id: &str, tx: &mut Tx) {
+        let Some(next) = self.adjacent(id, false) else { return };
+        if !self.can_join_previous(&next) {
+            self.hint(self.tr("Clear the filter to join two items", "清除筛选后才能合并条目"));
+            return;
+        }
+        let (Ok(node), Ok(next)) = (id.parse(), next.parse()) else { return };
+        let ws = &mut self.doc.ws;
+        if !ws.tree.contains(node) || !ws.tree.contains(next) || ws.tree.has_children(next) {
+            return;
+        }
+        if let Some(at) = ws.tree.merge_into(next, node) {
+            let caret = Some(Caret::text(node, at));
+            ws.commit_with_imports(caret, caret, None);
+            self.finish_caret(caret, tx);
+        }
+    }
+
     pub(crate) fn on_field_key(&mut self, id: &str, note: bool, e: &KeyEvent, tx: &mut Tx) -> bool {
         if self.overlay.visible() {
             return false;
         }
-        if self.slash.is_some() && self.handle_suggestion(e, tx) {
+        let key = field(id, note);
+        if let Some(handled) = self.fields.get(&key).and_then(|edit| composing_key(edit, e)) {
+            return handled;
+        }
+        if self.slash.is_some() && e.mods.is_empty() && self.handle_suggestion(e, tx) {
             return true;
         }
-        let Some(cur) = self.fields.get(&field(id, note)) else { return false };
+        let Some(cur) = self.fields.get(&key) else { return false };
         let at_start = cur.focus == 0 && cur.anchor == 0;
-        if cur.is_composing() {
-            return false;
-        }
         let at_end = cur.focus == cur.text.len() && cur.anchor == cur.focus;
         let row = self.root.as_deref() != Some(id);
         match e.key {
@@ -530,10 +681,17 @@ impl State {
                 self.settle();
                 tx.blur();
             }
-            Key::Enter if row && e.mods.cmd && e.mods.shift => self.edit_note(id, tx),
-            Key::Enter if row && e.mods.cmd => self.toggle_completed(id, tx),
-            Key::Enter if !note && !e.mods.alt && !e.mods.shift => self.enter(id, tx),
-            Key::Backspace if row && !note && at_start => {
+            Key::Enter if e.mods == Mods::ALT => self.note_from_caret(id, cur.focus, tx),
+            Key::Enter if e.mods.cmd && e.mods.shift && !e.mods.alt => self.edit_note(id, tx),
+            Key::Enter if note && e.mods.is_empty() && at_end && cur.text.ends_with('\n') => {
+                return self.leave_note_on_blank_line(id, cur.focus, tx);
+            }
+            Key::Enter if !note && e.mods.is_empty() => self.enter(id, tx),
+            Key::PageUp | Key::PageDown if row && !note && (e.mods.is_empty() || e.mods == Mods::SHIFT) => {
+                self.page_from_editor(id, e.key == Key::PageDown, e.mods.shift, tx);
+            }
+            Key::Backspace if note && cur.text.is_empty() && e.mods.is_empty() => self.focus(id, false, None, tx),
+            Key::Backspace if row && !note && at_start && e.mods.is_empty() => {
                 if !self.can_join_previous(id) {
                     self.hint(self.tr("Clear the filter to join two items", "清除筛选后才能合并条目"));
                     return true;
@@ -541,11 +699,34 @@ impl State {
                 let result = self.doc.backspace_at_start(id, self.root.as_deref());
                 self.finish_edit(result, tx);
             }
-            Key::Tab if row && !e.mods.cmd && !e.mods.alt => self.indent(id, e.mods.shift, tx),
-            Key::Up | Key::Down if row && e.mods.alt => self.move_row(id, e.key == Key::Down, tx),
-            Key::Up | Key::Down if row && !note && e.mods.cmd && !e.mods.shift => {
-                if self.rows.iter().find(|r| r.id == id).is_some_and(|r| r.has_children) {
-                    self.collapse(id, e.key == Key::Up, tx)
+            Key::Delete if row && !note && at_end && e.mods.is_empty() => self.join_next(id, tx),
+            Key::Tab if row && (e.mods.is_empty() || e.mods == Mods::SHIFT) => self.indent(id, e.mods.shift, tx),
+            Key::Up | Key::Down if e.mods == Mods::SHIFT => {
+                let up = e.key == Key::Up;
+                let edge = if up { 0 } else { cur.text.len() };
+                if cur.focus == edge && row && !note {
+                    self.select_from_editor(id, up, tx);
+                } else if cur.focus != edge && tx.input_at_visual_edge(&key, up) == Some(true) {
+                    // On the first/last visual line select to the text boundary
+                    // first. Only the next stroke should include another row.
+                    let anchor = cur.anchor;
+                    if let Some(edit) = self.fields.get_mut(&key) {
+                        edit.set_selection(anchor, edge);
+                        self.selection_changed(tx);
+                    }
+                } else {
+                    return false;
+                }
+            }
+            Key::Up | Key::Down if note && e.mods.is_empty() && cur.anchor == cur.focus => {
+                let up = e.key == Key::Up;
+                if tx.input_at_visual_edge(&key, up) != Some(true) {
+                    return false;
+                }
+                if up {
+                    self.focus(id, false, Some((0, 0)), tx);
+                } else if let Some(next) = self.adjacent(id, false) {
+                    self.focus(&next, false, Some((0, 0)), tx);
                 } else {
                     return false;
                 }
@@ -572,10 +753,18 @@ impl State {
         if self.find.is_some() {
             return self.find_key(e, tx);
         }
+        if let Some(handled) = crate::formula::keys(self, e, tx) {
+            return handled;
+        }
         if tx.text_focused() && self.fields.values().any(TextEdit::is_composing) {
             return false;
         }
-        let shift = e.mods.shift;
+        let has_editor = tx.text_focused() && self.editing.is_some() && self.field_key.as_deref() == tx.focused();
+        // Never leak editor commands into a dialog, a sidebar text field or
+        // a control that acquired focus while a page field was still bound.
+        if tx.text_focused() && !has_editor {
+            return false;
+        }
         if e.key == Key::Escape {
             if self.drawer {
                 self.drawer = false;
@@ -586,8 +775,7 @@ impl State {
                 return true;
             }
             if !self.selected.is_empty() {
-                self.selected.clear();
-                self.touch_more = false;
+                self.clear_selection();
                 return true;
             }
             if !tx.text_focused() && !self.filter.is_empty() {
@@ -599,84 +787,23 @@ impl State {
             }
             return false;
         }
-        if e.mods.alt && matches!(e.key, Key::Left | Key::Right) {
+        if !self.selected.is_empty() && !tx.text_focused() && self.selection_key(e, tx) {
+            return true;
+        }
+        if self.shortcut_key(e, tx, has_editor) {
+            return true;
+        }
+        // Keep Option+Left/Right as word navigation inside Mac text fields.
+        if !tx.text_focused() && tx.key_platform() == KeyPlatform::Mac && e.mods == Mods::ALT && matches!(e.key, Key::Left | Key::Right) {
             self.move_history(e.key == Key::Left, tx);
             return true;
         }
-        if !self.selected.is_empty() && !tx.text_focused() {
-            let action = match e.key {
-                Key::Tab if shift => "outdent",
-                Key::Tab => "indent",
-                Key::Backspace | Key::Delete => "delete",
-                Key::Up if e.mods.alt => "up",
-                Key::Down if e.mods.alt => "down",
-                Key::Enter if e.mods.cmd => "complete",
-                Key::Command('c') => "copy",
-                Key::Command('d') => "duplicate",
-                _ => "",
-            };
-            if !action.is_empty() {
-                self.selected_action(action, tx);
-                return true;
-            }
+        if has_editor
+            && matches!(e.key, Key::Tab | Key::Enter | Key::Up | Key::Down | Key::PageUp | Key::PageDown)
+            && let Some(id) = self.editing.clone()
+        {
+            return self.on_field_key(&id, self.note_mode, e, tx);
         }
-        let has_editor = self.editing.is_some() && tx.text_focused();
-        match e.key {
-            Key::Command(']') if has_editor => self.zoom_into(tx),
-            Key::Command('[') => self.zoom_out(tx),
-            Key::Command('h') if shift => self.go(None, tx),
-            Key::Text(ref digit) if e.mods.alt && !e.mods.cmd && !e.mods.ctrl && !shift && !cfg!(target_vendor = "apple") => {
-                let level = match digit.as_str() {
-                    "0" => u32::MAX,
-                    "1" => 1,
-                    "2" => 2,
-                    "3" => 3,
-                    _ => return false,
-                };
-                self.show_levels(level, tx)
-            }
-            Key::Command('k') => self.open(if shift { Panel::Commands } else { Panel::Search }, tx),
-            Key::Command('f') => self.find_here(tx),
-            Key::Command(',') => self.open(Panel::Appearance, tx),
-            Key::Command('/') => self.open(Panel::Help, tx),
-            Key::Command('l') if shift => self.toggle_theme(),
-            Key::Command('\\') => self.toggle_sidebar(),
-            Key::Command('n') if shift => self.new_page(tx),
-            Key::Command('n') => self.add_bullet(tx),
-            Key::Command('j') => self.today(tx),
-            Key::Command('s') => self.flush(),
-            Key::Command('a') if !tx.text_focused() => self.select_all_rows(tx),
-            Key::Command('z') if !tx.text_focused() || has_editor => {
-                if shift {
-                    self.redo(tx)
-                } else {
-                    self.undo(tx)
-                }
-            }
-            Key::Command('y') if shift && has_editor => self.format(TextFormat::Highlight, tx),
-            Key::Command('y') if !tx.text_focused() || has_editor => self.redo(tx),
-            Key::Command('b') if has_editor => self.format(TextFormat::Bold, tx),
-            Key::Command('i') if has_editor => self.format(TextFormat::Italic, tx),
-            Key::Command('x') if shift && has_editor => self.format(TextFormat::Strikethrough, tx),
-            Key::Command('e') if has_editor => self.format(TextFormat::Code, tx),
-            Key::Command('d') if has_editor => {
-                if let Some(id) = self.editing.clone() {
-                    self.duplicate(&id, tx)
-                }
-            }
-            Key::Backspace if e.mods.cmd && shift && has_editor => {
-                if let Some(id) = self.editing.clone() {
-                    self.delete(&id, tx)
-                }
-            }
-            Key::Tab | Key::Enter | Key::Up | Key::Down if has_editor => {
-                if let Some(id) = self.editing.clone() {
-                    return self.on_field_key(&id, self.note_mode, e, tx);
-                }
-                return false;
-            }
-            _ => return false,
-        }
-        true
+        false
     }
 }

@@ -9,12 +9,17 @@ use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Prefs {
     pub navigation: Option<crate::sidebar::SidebarPrefs>,
     pub dark: bool,
+    pub follow_system: bool,
+    #[serde(skip)]
+    pub system_dark: Cell<bool>,
+    pub landscape: bool,
     pub zh: bool,
     pub hide_completed: bool,
     pub compact: bool,
@@ -22,6 +27,7 @@ pub(crate) struct Prefs {
     pub font_size: f32,
     pub accent: usize,
     pub recent: Vec<String>,
+    pub recent_searches: Vec<String>,
     pub last: Option<String>,
 }
 impl Default for Prefs {
@@ -29,17 +35,50 @@ impl Default for Prefs {
         Self {
             navigation: None,
             dark: false,
+            follow_system: false,
+            system_dark: Cell::default(),
+            landscape: false,
             zh: storage::chinese(),
             hide_completed: false,
             compact: false,
             sidebar: true,
-            font_size: 17.,
+            font_size: 15.,
             accent: 1,
             recent: Vec::new(),
+            recent_searches: Vec::new(),
             last: None,
         }
     }
 }
+impl Prefs {
+    pub(crate) fn scheme(&self) -> rune::ColorScheme {
+        if self.follow_system {
+            rune::ColorScheme::System
+        } else if self.dark {
+            rune::ColorScheme::Dark
+        } else {
+            rune::ColorScheme::Light
+        }
+    }
+
+    pub(crate) fn is_dark(&self) -> bool {
+        if self.follow_system { self.system_dark.get() } else { self.dark }
+    }
+}
+
+impl State {
+    pub(crate) fn set_theme(&mut self, dark: Option<bool>) {
+        self.prefs.follow_system = dark.is_none();
+        if let Some(value) = dark {
+            self.prefs.dark = value;
+        }
+        if let Some(app) = &self.app_handle {
+            app.set_color_scheme(self.prefs.scheme());
+        }
+        self.save_preferences();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct NavItem {
     pub id: String,
@@ -52,13 +91,17 @@ pub(crate) struct NavItem {
 pub(crate) struct Location {
     root: Option<String>,
     trash: bool,
-    filter: String,
-    scroll: f32,
+    pub(crate) filter: String,
+    pub(crate) scroll: f32,
+    pub(crate) anchor: Option<rune::ScrollAnchor>,
 }
 
 pub struct State {
     pub(crate) app_handle: Option<rune::AppHandle<State>>,
     pub(crate) formulas: crate::formula::Cache,
+    pub(crate) transfers: crate::exchange::Transfers,
+    pub(crate) math: Option<crate::formula::Draft>,
+    pub(crate) queries: crate::query::Queries,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) images: crate::picture::Cache,
     pub(crate) doc: Outline,
@@ -77,6 +120,7 @@ pub struct State {
     pub(crate) trash: bool,
     pub(crate) trashed: Vec<TrashView>,
     pub(crate) filter: String,
+    pub(crate) search_expanded: Arc<HashSet<NodeId>>,
     pub(crate) find: Option<crate::find::Find>,
     pub(crate) editing: Option<String>,
     pub(crate) field_key: Option<String>,
@@ -91,16 +135,22 @@ pub struct State {
     pub(crate) back: Vec<Location>,
     pub(crate) forward: Vec<Location>,
     pub(crate) selected: HashSet<String>,
+    pub(crate) copied: crate::edit::Clipboard,
     pub(crate) selection_anchor: Option<String>,
+    pub(crate) selection_head: Option<String>,
     pub(crate) touch_more: bool,
     pub(crate) error: Option<String>,
     pub(crate) blocked: bool,
     pub(crate) toast: Option<crate::chrome::Toast>,
     pub(crate) revision: u64,
     pub(crate) layout_revision: u64,
+    pub(crate) heights: crate::outline::Heights,
     pub(crate) page_scroll: f32,
-    pub(crate) row_by_id: HashMap<String, usize>,
+    pub(crate) row_by_id: crate::outline::RowIndex,
     pub(crate) nav_by_id: HashMap<String, usize>,
+    nav_revision: Option<(u64, u64, u64)>,
+    // None for flat pages, Some(true) if every branch is folded.
+    pub(crate) folded: Option<bool>,
     long_page: bool,
     pub(crate) slash: Option<usize>,
 }
@@ -165,6 +215,9 @@ impl State {
             sync: Default::default(),
             app_handle: None,
             formulas: Default::default(),
+            transfers: Default::default(),
+            math: None,
+            queries: Default::default(),
             #[cfg(not(target_family = "wasm"))]
             images: Default::default(),
             doc,
@@ -181,6 +234,7 @@ impl State {
             trash: false,
             trashed: Vec::new(),
             filter: String::new(),
+            search_expanded: Arc::default(),
             find: None,
             editing: None,
             field_key: None,
@@ -195,12 +249,17 @@ impl State {
             back: Vec::new(),
             forward: Vec::new(),
             layout_revision: 0,
+            heights: Default::default(),
             page_scroll: 0.,
-            row_by_id: HashMap::new(),
+            row_by_id: Default::default(),
             nav_by_id: HashMap::new(),
+            nav_revision: None,
+            folded: None,
             long_page: false,
             selected: HashSet::new(),
+            copied: Default::default(),
             selection_anchor: None,
+            selection_head: None,
             touch_more: false,
             error: None,
             blocked: false,
@@ -247,6 +306,10 @@ impl State {
         crate::sync::pump(self);
     }
 
+    pub(crate) fn shutdown(&mut self) {
+        self.flush();
+    }
+
     pub(crate) fn flush(&mut self) {
         if !self.blocked && self.flush_document() {
             self.save_local()
@@ -256,11 +319,11 @@ impl State {
     // An interactive close can still be cancelled here. on_close / on_quit
     // also flush for forced shutdowns but cannot keep a failed writer alive.
     pub(crate) fn close_request(&mut self) -> rune::CloseResponse {
-        if self.flush_document() { rune::CloseResponse::Close } else { rune::CloseResponse::Defer }
+        if self.flush_document() && crate::formula::can_close(self) { rune::CloseResponse::Close } else { rune::CloseResponse::Defer }
     }
 
     pub(crate) fn quit_request(&mut self) -> rune::QuitResponse {
-        if self.flush_document() { rune::QuitResponse::Quit } else { rune::QuitResponse::Defer }
+        if self.flush_document() && crate::formula::can_close(self) { rune::QuitResponse::Quit } else { rune::QuitResponse::Defer }
     }
 
     fn flush_document(&mut self) -> bool {
@@ -304,6 +367,31 @@ impl State {
         // Use document order, not the expanded outline. A closed page still has
         // navigable children. Mirrors lead to their own page, never a recursive copy.
         let tree = &self.doc.ws.tree;
+        let version = (tree.instance_id(), tree.structure_rev(), tree.content_rev());
+        if let Some((instance, structure, content)) = self.nav_revision
+            && instance == version.0
+            && structure == version.1
+        {
+            // Folding changes the visible outline but never the document
+            // order. A full navigation rebuild would reparse every title.
+            if content == version.2 {
+                return;
+            }
+            if let Some(changed) = tree.recent_records_since(content) {
+                for id in changed.filter(|&id| tree.contains(id)) {
+                    let source = tree.source(id);
+                    let label = plain_text(tree.node(source).text.lines().next().unwrap_or(""));
+                    for key in std::iter::once(source).chain(tree.mirrors_of(source)) {
+                        if let Some(&index) = self.nav_by_id.get(&key.to_string()) {
+                            self.tree[index].title.clone_from(&label);
+                        }
+                    }
+                }
+                self.nav_revision = Some(version);
+                return;
+            }
+        }
+        self.nav_revision = Some(version);
         let mut stack: Vec<_> = tree.children(ROOT).iter().rev().map(|&id| (id, 0usize)).collect();
         self.sidebar.invalidate();
         self.tree.clear();
@@ -340,30 +428,31 @@ impl State {
         if structure {
             self.nav_tree();
         }
+        let previous = std::mem::take(&mut self.rows);
         if self.trash {
-            self.rows.clear();
+            self.row_by_id.clear();
             self.trashed = self.doc.trashed();
         } else {
             self.trashed.clear();
             let query = (!self.filter.trim().is_empty()).then_some(self.filter.as_str());
-            match self.doc.page_matching_keeping(self.root.as_deref(), query, keep) {
+            if query.is_none() && !self.search_expanded.is_empty() {
+                self.search_expanded = Arc::default();
+            }
+            match self.row_by_id.page(&mut self.doc, self.root.as_deref(), query, keep, self.search_expanded.clone()) {
                 Ok(rows) => self.rows = rows,
-                Err(e) => {
-                    self.rows.clear();
-                    self.error = Some(e.to_string())
-                }
+                Err(e) => self.error = Some(e.to_string()),
             }
         }
-        self.branches = crate::outline::branches(&self.rows);
+        let branches = crate::outline::branches(&self.rows);
+        self.heights.project(&previous, &self.branches, &self.rows, &branches);
+        self.branches = branches;
+        self.retain_selection(&previous);
+        drop(previous);
+        self.queries.retain(&self.doc.ws.tree);
         self.long_page = self.rows.len() > 96 || self.rows.iter().filter(|r| r.image.is_some()).take(9).count() > 8;
-        self.row_by_id.clear();
-        self.row_by_id.extend(self.rows.iter().enumerate().map(|(i, r)| (r.id.clone(), i)));
+        self.folded = self.rows.iter().any(|r| r.has_children).then(|| !self.rows.iter().any(|r| r.depth > 0));
         self.layout_revision = self.layout_revision.wrapping_add(1);
         self.revision = self.revision.wrapping_add(1);
-        if !self.selected.is_empty() {
-            let ids: HashSet<_> = self.rows.iter().map(|r| r.id.as_str()).collect();
-            self.selected.retain(|id| ids.contains(id.as_str()));
-        }
         // A preference or remote update can reflow the page while the IME owns
         // the active field. Reuse it only while that exact text is still shown.
         if let Some(id) = self.editing.as_deref() {
@@ -375,6 +464,8 @@ impl State {
                     {
                         let e = TextEdit::new(raw);
                         self.fields.insert(k.clone(), e);
+                        let (id, note) = (id.to_owned(), self.note_mode);
+                        crate::formula::mark_field(self, &id, note);
                         self.slash = None;
                     }
                 }
@@ -399,10 +490,16 @@ impl State {
             .unwrap_or("")
     }
 
-    fn here(&self) -> Location {
-        Location { root: self.root.clone(), trash: self.trash, filter: self.filter.clone(), scroll: self.page_scroll }
+    pub(crate) fn here(&self) -> Location {
+        Location {
+            root: self.root.clone(),
+            trash: self.trash,
+            filter: self.filter.clone(),
+            scroll: self.page_scroll,
+            anchor: self.heights.anchor(self),
+        }
     }
-    fn navigate(&mut self, dest: Location, tx: &mut Tx, record: bool) {
+    fn navigate(&mut self, dest: Location, tx: &mut Tx, from: Option<Location>) {
         if !dest.trash && dest.root.as_ref().is_some_and(|id| self.doc.bullet(id).is_err()) {
             self.hint(self.tr("This page is no longer available", "此页面已不可用"));
             return;
@@ -411,12 +508,13 @@ impl State {
         self.find = None;
         self.drawer = false;
         self.overlay.close();
-        self.selected.clear();
-        self.selection_anchor = None;
+        self.clear_selection();
         self.toast = None;
         tx.blur();
-        if record && (self.root != dest.root || self.trash != dest.trash || self.filter != dest.filter) {
-            self.back.push(self.here());
+        if let Some(from) = from
+            && (from.root != dest.root || from.trash != dest.trash || from.filter != dest.filter)
+        {
+            self.back.push(from);
             if self.back.len() > 100 {
                 self.back.remove(0);
             }
@@ -425,6 +523,7 @@ impl State {
         self.root = dest.root;
         self.trash = dest.trash;
         self.filter = dest.filter;
+        self.search_expanded = Arc::default();
         if let Some(id) = self.root.as_deref() {
             self.recent.retain(|x| x != id);
             self.recent.insert(0, id.to_owned());
@@ -433,11 +532,10 @@ impl State {
         }
         self.refresh(false);
         self.save_local();
-        self.page_scroll = dest.scroll;
-        tx.scroll_to_instant("page-scroll", 0., dest.scroll);
+        self.restore_scroll(dest.scroll, dest.anchor, tx);
     }
     pub(crate) fn go(&mut self, root: Option<String>, tx: &mut Tx) {
-        self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0. }, tx, true);
+        self.navigate(Location { root, trash: false, filter: String::new(), scroll: 0., anchor: None }, tx, Some(self.here()));
     }
     pub(crate) fn move_history(&mut self, back: bool, tx: &mut Tx) {
         while let Some(loc) = if back { self.back.pop() } else { self.forward.pop() } {
@@ -449,7 +547,7 @@ impl State {
             } else {
                 self.back.push(self.here())
             }
-            self.navigate(loc, tx, false);
+            self.navigate(loc, tx, None);
             break;
         }
     }
@@ -469,11 +567,25 @@ impl State {
         }
     }
     pub(crate) fn show_trash(&mut self, tx: &mut Tx) {
-        self.navigate(Location { root: None, trash: true, filter: String::new(), scroll: 0. }, tx, true)
+        self.navigate(Location { root: None, trash: true, filter: String::new(), scroll: 0., anchor: None }, tx, Some(self.here()))
     }
     pub(crate) fn apply_filter(&mut self, query: String, tx: &mut Tx) {
+        self.filter_from(query, self.here(), tx);
+    }
+    pub(crate) fn filter_from(&mut self, query: String, from: Location, tx: &mut Tx) {
         tx.instant();
-        self.navigate(Location { root: self.root.clone(), trash: false, filter: query, scroll: 0. }, tx, true)
+        self.remember_search(&query);
+        self.navigate(Location { root: self.root.clone(), trash: false, filter: query, scroll: 0., anchor: None }, tx, Some(from))
+    }
+    // A saved search always covers Home, even when opened inside a page.
+    // Keep a single history entry so Back restores that page and its scroll.
+    pub(crate) fn search_outline(&mut self, query: String, tx: &mut Tx) {
+        if query.trim().is_empty() {
+            return;
+        }
+        tx.instant();
+        self.remember_search(&query);
+        self.navigate(Location { root: None, trash: false, filter: query, scroll: 0., anchor: None }, tx, Some(self.here()))
     }
     pub(crate) fn toggle_sidebar(&mut self) {
         if self.narrow.get() {
@@ -491,11 +603,31 @@ impl State {
         self.overlay.open(panel, tx);
     }
     pub(crate) fn close_panel(&mut self, tx: &mut Tx) {
+        let trigger = self.overlay.trigger.take();
         self.overlay.close();
-        self.restore_focus(tx);
+        if self.field_key.is_none()
+            && self.math.is_none()
+            && self.selected.is_empty()
+            && let Some(key) = trigger
+        {
+            tx.focus(key, true);
+        } else {
+            self.restore_focus(tx);
+        }
     }
     pub(crate) fn restore_focus(&self, tx: &mut Tx) {
-        if let Some(key) = &self.field_key {
+        if self.math.is_some() {
+            tx.focus("math-source", false);
+            return;
+        }
+        if let Some(key) = &self.field_key
+            && let Some(id) = &self.editing
+            && self.virtualized()
+            && self.row_by_id.contains_key(id)
+        {
+            tx.scroll_into_view_in("page-scroll", id.clone());
+            tx.focus_when_shown_in("lines", key.clone(), false);
+        } else if let Some(key) = &self.field_key {
             tx.focus(key.clone(), false);
         } else {
             tx.blur();

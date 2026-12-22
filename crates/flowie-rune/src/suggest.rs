@@ -7,10 +7,15 @@ use flowie_doc::{
     api::{self, InlineTriggerKind},
     utf16::from_utf16,
 };
-use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
+use rune::{Cursor, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 
 pub(crate) enum Choice {
     Kind(&'static str),
+    Query,
+    Mirror,
+    Template(flowie_core::NodeId),
+    Templates,
+    Math(bool),
     Replace(String),
     Link(String),
     Page(String),
@@ -31,6 +36,7 @@ impl State {
         let mut list = Vec::new();
         match trigger.kind {
             InlineTriggerKind::Slash => {
+                let needle = query.to_lowercase();
                 for (kind, ico, en, zh) in [
                     ("todo", "square-check", "To-do", "待办事项"),
                     ("h1", "heading-1", "Heading 1", "一级标题"),
@@ -42,8 +48,65 @@ impl State {
                     ("code", "square-code", "Code", "代码块"),
                     ("paragraph", "pilcrow", "Paragraph", "段落"),
                 ] {
-                    if format!("{kind} {en} {zh}").to_lowercase().contains(&query.to_lowercase()) {
+                    if format!("{kind} {en} {zh}").to_lowercase().contains(&needle) {
                         list.push(Suggestion { label: self.tr(en, zh).into(), glyph: ico, action: Choice::Kind(kind) });
+                    }
+                }
+                let supports_markup =
+                    self.editing.as_ref().and_then(|id| self.row_by_id.get(id)).is_some_and(|&i| self.rows[i].kind != "code");
+                if supports_markup {
+                    for (name, en, zh, glyph, display) in [
+                        ("math latex", "Inline math", "行内公式", "sigma", false),
+                        ("display_math latex", "Display math", "独立公式", "square-sigma", true),
+                    ] {
+                        if format!("{name} {en} {zh}").to_lowercase().contains(&needle) {
+                            list.push(Suggestion { label: self.tr(en, zh).into(), glyph, action: Choice::Math(display) });
+                        }
+                    }
+                }
+                // The document parser recognizes a search only when it occupies
+                // the whole item. Never replace surrounding prose or source code.
+                if "query inline search 实时内联搜索 查询".contains(&needle)
+                    && edit.text[..from_utf16(&edit.text, trigger.start as usize)].trim().is_empty()
+                    && edit.text[edit.focus..].trim().is_empty()
+                    && supports_markup
+                {
+                    list.push(Suggestion {
+                        label: self.tr("Inline search", "实时内联搜索").into(),
+                        glyph: "search",
+                        action: Choice::Query,
+                    });
+                }
+                if supports_markup {
+                    if "mirror insert mirror 插入镜像".contains(&needle) {
+                        list.push(Suggestion {
+                            label: self.tr("Insert mirror…", "插入镜像…").into(),
+                            glyph: "file-symlink",
+                            action: Choice::Mirror,
+                        });
+                    }
+                    let mut exact = 0;
+                    if self.editing.as_ref().and_then(|id| self.row_by_id.get(id)).is_some_and(|&i| self.rows[i].kind != "image") {
+                        for item in self.matching_templates(&needle) {
+                            let label =
+                                if item.entry.abbr.is_empty() { item.title } else { format!("{} · /{}", item.title, item.entry.abbr) };
+                            let choice = Suggestion { label, glyph: "layout-template", action: Choice::Template(item.entry.id) };
+                            // An explicit abbreviation can override a built-in
+                            // slash command, as on the GPUI desktop.
+                            if item.rank == 0 {
+                                list.insert(exact, choice);
+                                exact += 1;
+                            } else {
+                                list.push(choice);
+                            }
+                        }
+                    }
+                    if "templates manage templates 管理模板".contains(&needle) {
+                        list.push(Suggestion {
+                            label: self.tr("Manage templates…", "管理模板…").into(),
+                            glyph: "layout-template",
+                            action: Choice::Templates,
+                        });
                     }
                 }
             }
@@ -101,7 +164,17 @@ impl State {
         let Some(item) = items.get(index) else { return };
         self.slash = None;
         let insert = match &item.action {
-            Choice::Kind(_) => String::new(),
+            Choice::Kind(_) | Choice::Templates => String::new(),
+            Choice::Query => "{{query }}".into(),
+            Choice::Mirror | Choice::Template(_) => {
+                let target = if let Choice::Template(id) = item.action { Some(id) } else { None };
+                self.insert_from_slash((trigger.start, trigger.end), target, tx);
+                return;
+            }
+            Choice::Math(display) => {
+                crate::formula::slash(self, *display, trigger.start, trigger.end, tx);
+                return;
+            }
             Choice::Replace(tag) => tag.clone(),
             Choice::Link(target) => match self.doc.link(target, self.tr("Untitled", "未命名")) {
                 Ok(link) => link,
@@ -124,7 +197,16 @@ impl State {
         }
         edit.set_selection(a, b);
         edit.insert(&insert);
-        self.field_changed(&id, false);
+        if matches!(item.action, Choice::Templates) {
+            self.isolated_field_change(&id, false);
+            self.open(crate::overlays::Panel::Templates, tx);
+            return;
+        } else if matches!(item.action, Choice::Query) {
+            edit.set_caret(a + "{{query ".len());
+            self.isolated_field_change(&id, false);
+        } else {
+            self.field_changed(&id, false);
+        }
         self.slash = None;
         if let Choice::Kind(kind) = item.action {
             self.set_kind(&id, kind, tx)
@@ -147,7 +229,7 @@ impl State {
             return None;
         }
         let [left, top, width, height] = cx.window_layout("page-scroll")?;
-        let [inset_y, _, _, inset_x] = cx.safe_area();
+        let [inset_y, _, _, inset_x] = crate::window::safe_area(cx);
         if y + line <= top || y >= top + height || width < 110. {
             return None;
         }
@@ -169,18 +251,15 @@ impl State {
         let px = (x - 16.).clamp(left + 12., left + width - menu_w - 12.);
         // Position relative to the safe-area root, outside the measured row.
         // Showing or filtering suggestions must never displace subsequent lines.
-        let mut list = col()
+        let mut list = p
+            .floating(col(), false)
             .key("suggestions")
             .role("listbox")
             .absolute(px - inset_x, py - inset_y)
             .size(menu_w, h)
             .instant_changes()
             .padding(5.)
-            .radius(12.)
-            .border(1., p.line)
-            .fill(p.paper)
             .preserve_focus_on_press(true)
-            .shadow(5., 19., Color::BLACK.alpha(if p.dark { 0.32 } else { 0.095 }))
             .scroll(ScrollSpec { stick_bottom: false });
         for (i, item) in items.iter().enumerate() {
             list = list.child(
@@ -195,7 +274,7 @@ impl State {
                     .center_y()
                     .px(10.)
                     .gap(10.)
-                    .radius(8.)
+                    .radius(crate::styles::CONTROL_RADIUS)
                     .cursor(Cursor::Pointer)
                     .fill(if i == index { p.tint } else { p.paper })
                     .hover(p.hover)

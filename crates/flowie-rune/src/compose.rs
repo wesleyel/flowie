@@ -7,7 +7,7 @@ use rune::{InputCause, Tx};
 
 use crate::State;
 
-mod markdown;
+pub(crate) mod markdown;
 
 impl State {
     /// The next key may erase or replace the selection. Preserve the text that
@@ -22,6 +22,9 @@ impl State {
     }
 
     pub(crate) fn input_changed(&mut self, id: &str, note: bool, tx: &mut Tx) {
+        if crate::formula::dollar(self, id, note, tx) {
+            return;
+        }
         if self.compose_input(id, note, tx) {
             return;
         }

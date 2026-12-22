@@ -20,7 +20,13 @@ impl<B: Backend> Guarded<B> {
         if !self.live.load(Ordering::Acquire) {
             return Err("Sync stopped".into());
         }
-        call(&mut self.backend).map_err(|_| "Sync request failed".into())
+        let result = call(&mut self.backend);
+        // Stop can race an already running fetch. Discard its bytes before the
+        // driver can stage images in the old workspace's attachment directory.
+        if !self.live.load(Ordering::Acquire) {
+            return Err("Sync stopped".into());
+        }
+        result.map_err(|_| "Sync request failed".into())
     }
 }
 

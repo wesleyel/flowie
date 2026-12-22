@@ -1,6 +1,7 @@
 //! All incoming outlines are appended in one undo step. No automatic merge or
 //! replacement. Rune grants access to the files the user picked or dropped.
 use std::path::Path;
+use std::sync::Arc;
 
 use flowie_doc::api::{ExportFormat, ImportOutcome};
 use rune::{El, FileDialogOptions, FileHandle, Tx};
@@ -21,7 +22,7 @@ fn accepted(path: &Path) -> bool {
 
 pub(crate) fn drop_target(el: El) -> El {
     el.accepts_files(accepted).on_drop_file_handles(|s: &mut State, files, tx| {
-        if !s.trash && !s.blocked && !s.overlay.visible() {
+        if available(s) {
             s.receive_files(files.to_vec(), tx);
         }
     })
@@ -34,20 +35,62 @@ fn filename(title: &str, extension: &str) -> String {
     if name.is_empty() { format!("Flowie.{extension}") } else { format!("Flowie - {name}.{extension}") }
 }
 
+/// The most recent picker owns its callback, even if it was cancelled. Two
+/// different notebooks can have the very same root, revision and field key.
+#[derive(Default)]
+pub(crate) struct Transfers {
+    import: Arc<()>,
+    export: Arc<()>,
+}
+
+fn available(s: &State) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.sync.visible() {
+        return false;
+    }
+    !s.blocked
+        && !s.trash
+        && !s.overlay.visible()
+        && s.sidebar.calendar.is_none()
+        && !s.drawer
+        && s.math.is_none()
+        && s.lifting.is_none()
+        && s.find.is_none()
+        && !s.fields.values().any(rune::TextEdit::is_composing)
+}
+
 struct Target {
     root: Option<String>,
     revision: u64,
+    field: Option<String>,
+    ticket: Arc<()>,
+    export: bool,
 }
 
 impl Target {
-    fn new(s: &State) -> Self {
-        Self { root: s.root.clone(), revision: s.revision }
+    fn new(s: &mut State, export: bool) -> Self {
+        let ticket = Arc::new(());
+        let latest = if export { &mut s.transfers.export } else { &mut s.transfers.import };
+        *latest = ticket.clone();
+        Self { root: s.root.clone(), revision: s.revision, field: s.field_key.clone(), ticket, export }
+    }
+
+    fn begin(s: &mut State, export: bool) -> Option<Self> {
+        if !available(s) {
+            s.hint(s.tr("Finish editing before transferring files.", "请先完成当前编辑，再导入或导出文件。"));
+            return None;
+        }
+        Some(Self::new(s, export))
     }
 
     // An async picker or read can finish after the user navigates to a new
     // page, starts editing, or opens another dialog. Never redirect the import.
     fn still_current(&self, s: &mut State) -> bool {
-        if s.blocked || s.trash || s.overlay.visible() || s.root != self.root || s.revision != self.revision {
+        let latest = if self.export { &s.transfers.export } else { &s.transfers.import };
+        if !Arc::ptr_eq(&self.ticket, latest) {
+            return false;
+        }
+        if !available(s) || s.root != self.root || s.revision != self.revision || s.field_key != self.field {
             s.hint(s.tr("The page changed. Please try again.", "页面已更改，请重试。"));
             false
         } else {
@@ -62,7 +105,7 @@ impl State {
     }
 
     pub(crate) fn pick_outline(&mut self, tx: &mut Tx) {
-        let target = Target::new(self);
+        let Some(target) = Target::begin(self, false) else { return };
         let mut options = FileDialogOptions::new().add_to_recent(false);
         options.title = self.tr("Import outline", "导入大纲").into();
         let mut extensions = TEXT.to_vec();
@@ -72,7 +115,7 @@ impl State {
         options = options.filter(self.tr("Outlines", "大纲文件"), &extensions);
         tx.pick_file(options, move |s: &mut State, chosen, tx| match chosen {
             Ok(Some(file)) if target.still_current(s) => s.receive_files(vec![file], tx),
-            Err(e) => s.error = Some(e.to_string()),
+            Err(e) if target.still_current(s) => s.error = Some(e.to_string()),
             _ => {}
         });
     }
@@ -81,18 +124,18 @@ impl State {
         if !self.images_available() {
             return;
         }
-        let target = Target::new(self);
+        let Some(target) = Target::begin(self, false) else { return };
         let mut options = FileDialogOptions::new().add_to_recent(false).filter("PNG / JPEG", IMAGES);
         options.title = self.tr("Insert images", "插入图片").into();
         tx.pick_files(options, move |s: &mut State, chosen, tx| match chosen {
             Ok(Some(files)) if target.still_current(s) => s.receive_files(files, tx),
-            Err(e) => s.error = Some(e.to_string()),
+            Err(e) if target.still_current(s) => s.error = Some(e.to_string()),
             _ => {}
         });
     }
 
     pub(crate) fn paste_outline(&mut self, tx: &mut Tx) {
-        let target = Target::new(self);
+        let Some(target) = Target::begin(self, false) else { return };
         tx.read_clipboard(move |s: &mut State, clipboard, tx| {
             if target.still_current(s) {
                 s.import_outline_text(clipboard.text(), tx);
@@ -113,8 +156,7 @@ impl State {
     fn import_result(&mut self, result: Result<ImportOutcome, flowie_doc::api::Error>, tx: &mut Tx) {
         match result {
             Ok(imported) if imported.count > 0 => {
-                self.selected.clear();
-                self.selection_anchor = None;
+                self.clear_selection();
                 self.filter.clear();
                 self.finish_edit(Ok(imported.outcome), tx);
                 let n = imported.count;
@@ -132,7 +174,7 @@ impl State {
     }
 
     fn receive_files(&mut self, files: Vec<FileHandle>, tx: &mut Tx) {
-        if files.is_empty() || self.blocked || self.trash {
+        if files.is_empty() || !available(self) {
             return;
         }
         let images = self.images_available() && files.iter().all(|f| extension_in(Path::new(f.name()), IMAGES));
@@ -147,7 +189,7 @@ impl State {
             );
             return;
         }
-        let target = Target::new(self);
+        let target = Target::new(self, false);
         #[cfg(not(target_arch = "wasm32"))]
         native::read(self, files, target, images, tx);
         #[cfg(target_arch = "wasm32")]
@@ -166,14 +208,14 @@ impl State {
             None if !cfg!(target_arch = "wasm32") => ("Flowie", "flowie"),
             None => return,
         };
-        let target = Target::new(self);
+        let Some(target) = Target::begin(self, true) else { return };
         let mut options = FileDialogOptions::new().add_to_recent(false).filter(name, &[ext]);
         options.file_name = Some(filename(&self.title(), ext));
         options.title = self.tr("Export page", "导出页面").into();
         tx.pick_save_file(options, move |s: &mut State, chosen, tx| {
             let file = match chosen {
                 Ok(Some(file)) if target.still_current(s) => file,
-                Err(e) => {
+                Err(e) if target.still_current(s) => {
                     s.error = Some(e.to_string());
                     return;
                 }
@@ -247,11 +289,16 @@ mod web {
         let Some(handle) = s.app_handle.clone() else {
             return;
         };
+        let ticket = s.transfers.export.clone();
         spawn_local(async move {
             let result = file.write(text.as_bytes()).await;
-            handle.update(move |s, _| match result {
-                Ok(()) => s.exported(),
-                Err(e) => s.error = Some(e.to_string()),
+            handle.update(move |s, _| {
+                if Arc::ptr_eq(&ticket, &s.transfers.export) {
+                    match result {
+                        Ok(()) => s.exported(),
+                        Err(e) => s.error = Some(e.to_string()),
+                    }
+                }
             });
         });
     }
@@ -284,22 +331,18 @@ mod native {
         s: &mut State,
         tx: &mut Tx,
         work: impl FnOnce() -> io::Result<T> + Send + 'static,
-        done: impl FnOnce(&mut State, T, &mut Tx) + Send + 'static,
+        done: impl FnOnce(&mut State, io::Result<T>, &mut Tx) + Send + 'static,
     ) {
-        let finish = move |s: &mut State, result: io::Result<T>, tx: &mut Tx| match result {
-            Ok(value) => done(s, value, tx),
-            Err(e) => s.error = Some(e.to_string()),
-        };
         if let Some(handle) = s.app_handle.clone() {
             if let Err(e) = rune::task::spawn("Flowie file transfer", move || {
                 let result = work();
-                handle.update(move |s, tx| finish(s, result, tx));
+                handle.update(move |s, tx| done(s, result, tx));
             }) {
                 s.error = Some(e.to_string());
             }
         } else {
             // Headless runtimes may have no host task queue.
-            finish(s, work(), tx);
+            done(s, work(), tx);
         }
     }
 
@@ -325,9 +368,16 @@ mod native {
             let mut paths = Vec::with_capacity(files.len());
             let mut remaining = PACKAGE_LIMIT;
             for file in files {
-                let mut tmp = NamedTempFile::new()?;
                 let limit = remaining.min(flowie_core::images::MAX_BYTES as u64);
-                remaining -= limited_copy(&file, &mut tmp, limit, zh)?;
+                let mut bytes = Vec::new();
+                remaining -= limited_copy(&file, &mut bytes, limit, zh)?;
+                // Validate every header before insert_images can write even
+                // the first blob. Provider filenames alone are not reliable.
+                if !matches!(flowie_core::images::sniff(&bytes), Some(("jpg" | "png", ..))) {
+                    return Err(io::Error::other(if zh { "请使用 PNG 或 JPEG 图片。" } else { "Choose a PNG or JPEG image." }));
+                }
+                let mut tmp = NamedTempFile::new()?;
+                tmp.write_all(&bytes)?;
                 paths.push(tmp.into_temp_path());
             }
             Ok(Import::Images(paths))
@@ -350,17 +400,18 @@ mod native {
             s,
             tx,
             move || stage(files, images, zh),
-            move |s, data, tx| {
+            move |s, result, tx| {
                 if !target.still_current(s) {
                     return;
                 }
-                match data {
-                    Import::Text(text) => s.import_outline_text(&text, tx),
-                    Import::Package(path) => {
+                match result {
+                    Err(e) => s.error = Some(e.to_string()),
+                    Ok(Import::Text(text)) => s.import_outline_text(&text, tx),
+                    Ok(Import::Package(path)) => {
                         let result = s.doc.import_package_at_path(&path.to_string_lossy(), target.root.as_deref(), true);
                         s.import_result(result, tx);
                     }
-                    Import::Images(paths) => {
+                    Ok(Import::Images(paths)) => {
                         let names = paths.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
                         let count = names.len() as u32;
                         let result =
@@ -393,7 +444,20 @@ mod native {
     }
 
     pub(super) fn save(s: &mut State, file: FileHandle, data: Export, tx: &mut Tx) {
-        io_task(s, tx, move || write_to(file, data), |s, (), _| s.exported());
+        let ticket = s.transfers.export.clone();
+        io_task(
+            s,
+            tx,
+            move || write_to(file, data),
+            move |s, result, _| {
+                if Arc::ptr_eq(&ticket, &s.transfers.export) {
+                    match result {
+                        Ok(()) => s.exported(),
+                        Err(e) => s.error = Some(e.to_string()),
+                    }
+                }
+            },
+        );
     }
 
     pub(super) fn save_package(s: &mut State, file: FileHandle, tx: &mut Tx) {
@@ -463,6 +527,43 @@ mod native {
         }
 
         #[test]
+        fn late_import_never_overwrites_a_new_request_or_an_ime() {
+            let mut s = crate::tests::empty();
+            let mut tx = Tx::default();
+            let superseded = Target::new(&mut s, false);
+            let cancelled = Target::new(&mut s, false);
+            drop(Target::new(&mut s, false));
+            read(&mut s, vec![FileHandle::from_bytes("late.md", b"- old")], superseded, false, &mut tx);
+            read(&mut s, vec![FileHandle::from_bytes("broken.md", vec![0xff])], cancelled, false, &mut tx);
+            assert!(s.error.is_none() && s.rows.is_empty());
+            s.create(&mut tx);
+            let target = Target::new(&mut s, false);
+            let k = s.field_key.clone().unwrap();
+            s.fields.get_mut(&k).unwrap().ime(&rune::Ime::Preedit("ni".into(), None, vec![]));
+            read(&mut s, vec![FileHandle::from_bytes("late.md", b"- new")], target, false, &mut tx);
+            assert_eq!(s.rows.len(), 1);
+            assert!(s.fields[&k].is_composing());
+        }
+
+        #[test]
+        fn malformed_image_batch_leaves_no_item_or_attachment_behind() {
+            let dir = tempfile::tempdir().unwrap();
+            let doc = flowie_doc::api::Outline::open(&dir.path().join("images.sqlite")).unwrap();
+            let mut s = State::new(Default::default(), doc, false);
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            png.extend(40u32.to_be_bytes());
+            png.extend(30u32.to_be_bytes());
+            png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+            let blob = flowie_core::images::info(&png).unwrap();
+            s.receive_files(
+                vec![FileHandle::from_bytes("first.png", png), FileHandle::from_bytes("spoofed.jpg", b"GIF89a\x01\0\x01\0")],
+                &mut Tx::default(),
+            );
+            assert!(s.error.is_some() && s.rows.is_empty());
+            assert!(!s.doc.ws.image_dir.as_ref().unwrap().has(&blob.name));
+        }
+
+        #[test]
         fn disk_export_only_replaces_chosen_file() {
             let folder = tempfile::tempdir().unwrap();
             let target = folder.path().join("selected.txt");
@@ -503,13 +604,31 @@ mod tests {
     #[test]
     fn pending_file_selection_is_bound_to_one_page_revision() {
         let mut state = State::new(Default::default(), flowie_doc::api::Outline::in_memory(), false);
-        let original = Target::new(&state);
+        let original = Target::new(&mut state, false);
         assert!(original.still_current(&mut state));
         state.revision = state.revision.wrapping_add(1);
         assert!(!original.still_current(&mut state));
-        let latest = Target::new(&state);
+        let latest = Target::new(&mut state, false);
         state.trash = true;
         assert!(!latest.still_current(&mut state));
+    }
+
+    #[test]
+    fn callbacks_belong_to_one_notebook_and_cannot_steal_another_field() {
+        let mut a = crate::tests::empty();
+        let mut b = crate::tests::empty();
+        let request = Target::new(&mut a, false);
+        assert!(!request.still_current(&mut b));
+        let id = a.doc.create(None, 0, "原稿").unwrap().focus.unwrap().id;
+        a.refresh(true);
+        let current = Target::new(&mut a, false);
+        let _export = Target::new(&mut a, true);
+        assert!(current.still_current(&mut a));
+        a.activate(&id, false);
+        assert!(!current.still_current(&mut a));
+        let pending = Target::new(&mut a, false);
+        a.activate(&id, true);
+        assert!(!pending.still_current(&mut a));
     }
 
     #[test]

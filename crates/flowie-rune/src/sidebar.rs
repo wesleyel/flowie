@@ -14,6 +14,7 @@ use crate::{
     overlays::Panel,
     reorder,
     styles::{Palette, font, icon},
+    window::{Frame, HEADER_HEIGHT},
 };
 
 mod dock;
@@ -24,16 +25,18 @@ mod drop_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Section {
+    Saved,
     Starred,
     Recent,
     Pages,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Pages, Self::Starred, Self::Recent];
+    const ALL: [Self; 4] = [Self::Pages, Self::Starred, Self::Recent, Self::Saved];
 
     fn key(self) -> &'static str {
         match self {
+            Self::Saved => "nav-saved",
             Self::Starred => "nav-starred",
             Self::Recent => "nav-recent",
             Self::Pages => "nav-tree",
@@ -42,6 +45,7 @@ impl Section {
 
     fn label(self, s: &State) -> &'static str {
         match self {
+            Self::Saved => s.tr("Saved searches", "收藏的搜索"),
             Self::Starred => s.tr("Starred", "收藏"),
             Self::Recent => s.tr("Recent", "最近"),
             Self::Pages => s.tr("Pages", "页面"),
@@ -177,7 +181,7 @@ impl Rail {
             .press_on_return()
             .focus_ring(1.5, -1.5, p.accent)
             .center_y()
-            .radius(10.)
+            .radius(crate::styles::CONTROL_RADIUS)
             .cursor(Cursor::Pointer)
             .fill(if active { p.accent.alpha(if p.dark { 0.20 } else { 0.115 }) } else { Color::TRANSPARENT })
             .hover_fill(if active { p.accent.alpha(if p.dark { 0.25 } else { 0.15 }) } else { p.hover })
@@ -195,9 +199,10 @@ impl Rail {
         self.control(label, false).key(key).help(label).size(size, size).center().child(icon(glyph, 17., self.colors.muted))
     }
 
-    fn header(self, s: &State) -> El {
+    fn header(self, s: &State, frame: Frame) -> El {
         let p = self.colors;
-        let brand = text("Flowie").font(font(21., 680.)).color(p.text).truncate();
+        let space = frame.available(self.width);
+        let tight = space < if self.narrow { 200. } else { 144. };
         let button = |key: &'static str, title: &'static str, label: &'static str, color: Color| {
             self.control(label, false)
                 .key(key)
@@ -205,18 +210,31 @@ impl Rail {
                 .center()
                 .h(if self.touch { 44. } else { 32. })
                 .px(10.)
-                .radius(8.)
+                .radius(crate::styles::CONTROL_RADIUS)
                 .child(text(title).font(font(if self.touch { 15. } else { 14. }, 550.)).color(color))
         };
+        let add = s.tr("New page", "新建页面");
         let new_page =
-            button("nav-new", s.tr("New", "新建"), s.tr("New page", "新建页面"), p.accent).hover_fill(p.tint).on_press(State::new_page);
-        let mut bar = row().w_full().h(if self.touch { 68. } else { 64. }).pl(9.).center_y().child(brand).child(spacer()).child(new_page);
-        if self.narrow {
-            bar = bar.child(
-                button("nav-close", s.tr("Close", "收起"), s.tr("Hide sidebar", "收起侧栏"), p.muted).on_press(State::toggle_sidebar),
-            );
+            if tight { self.icon_button("nav-new", "plus", add) } else { button("nav-new", s.tr("New", "新建"), add, p.accent) };
+        let height = if frame.desktop() {
+            HEADER_HEIGHT
+        } else if self.touch {
+            68.
+        } else {
+            64.
+        };
+        let mut bar = row().w_full().h(height).pl(if space < self.width { 8. } else { 21. }).pr(12.).center_y();
+        if !tight {
+            bar = bar.child(text("Flowie").font(font(19., 660.)).color(p.text).min_w(0.).shrink().truncate());
         }
-        bar
+        bar = bar.child(spacer()).child(new_page.hover_fill(p.tint).on_press(State::new_page));
+        if self.narrow {
+            let hide = s.tr("Hide sidebar", "收起侧栏");
+            let close =
+                if tight { self.icon_button("nav-close", "x", hide) } else { button("nav-close", s.tr("Close", "收起"), hide, p.muted) };
+            bar = bar.child(close.on_press(State::toggle_sidebar));
+        }
+        frame.header("sidebar-window-bar", bar)
     }
 
     fn search(self, s: &State) -> El {
@@ -227,7 +245,7 @@ impl Rail {
             .control(label, false)
             .key("nav-search")
             .w_full()
-            .h(if self.touch { 44. } else { 37. })
+            .h(if self.touch { 44. } else { 34. })
             .pl(11.)
             .pr(8.)
             .gap(9.)
@@ -257,12 +275,12 @@ impl Rail {
                 .child(icon(glyph, 17., if current { p.accent } else { p.muted }))
                 .child(
                     text(label)
-                        .font(font(if self.touch { 16. } else { 15. }, if current { 610. } else { 480. }))
+                        .font(font(if self.touch { 16. } else { 14. }, if current { 610. } else { 480. }))
                         .color(if current { p.accent } else { p.text })
                         .truncate(),
                 )
         };
-        let home = link("nav-home", "layers-2", s.tr("All outlines", "所有大纲"), !s.trash && s.root.is_none())
+        let home = link("nav-home", "layers-2", s.tr("All outlines", "所有大纲"), !s.trash && s.root.is_none() && s.filter.is_empty())
             .w_full()
             .on_press(|s: &mut State, tx: &mut Tx| s.go(None, tx));
         let journal =
@@ -325,7 +343,7 @@ impl Rail {
                 s.save_preferences();
             }));
         }
-        let mut group = col().key(format!("{}-group", section.key())).w_full().pt(16.).child(header);
+        let mut group = col().key(format!("{}-group", section.key())).w_full().pt(12.).child(header);
         if !folded {
             group = group.child(body());
         }
@@ -345,7 +363,7 @@ impl Rail {
                 text(title)
                     .grow(1.)
                     .min_w(0.)
-                    .font(font(if self.touch { 16. } else { 15. }, if current { 620. } else { 440. }))
+                    .font(font(if self.touch { 16. } else { 14. }, if current { 620. } else { 440. }))
                     .color(if current { self.colors.accent } else { self.colors.text })
                     .truncate()
                     .help_when_truncated(title),
@@ -367,6 +385,38 @@ impl Rail {
                     let (id, title) = &pages[i];
                     let marker = el().size(36., self.row_h).center().child(icon(glyph, 15., self.colors.muted));
                     self.page_link(s, id, title, current.as_deref() == Some(id.as_str()), marker)
+                },
+            )
+        })
+    }
+
+    fn searches(self, s: &State, queries: Vec<String>) -> El {
+        let section = Section::Saved;
+        let p = self.colors;
+        let active = if !s.trash && s.root.is_none() { queries.iter().position(|q| q.trim() == s.filter) } else { None };
+        self.section(s, section, || {
+            col().key(section.key()).role("list").label(section.label(s)).focus_group().w_full().growth(GrowthSpec::default()).virtual_rows(
+                queries.len(),
+                self.row_h,
+                |_: &State, i| format!("nav-saved-{i}").into(),
+                move |_: &State, i| {
+                    let query = queries[i].trim().to_owned();
+                    let selected = Some(i) == active;
+                    self.control(&query, selected)
+                        .w_full()
+                        .h(self.row_h)
+                        .pr(10.)
+                        .child(el().size(36., self.row_h).center().child(icon("search", 15., if selected { p.accent } else { p.muted })))
+                        .child(
+                            text(query.clone())
+                                .grow(1.)
+                                .min_w(0.)
+                                .truncate()
+                                .help_when_truncated(&query)
+                                .font(font(if self.touch { 16. } else { 14. }, if selected { 610. } else { 440. }))
+                                .color(if selected { p.accent } else { p.text }),
+                        )
+                        .on_press(move |s: &mut State, tx: &mut Tx| s.search_outline(query.clone(), tx))
                 },
             )
         })
@@ -423,7 +473,7 @@ impl Rail {
                 .focusable(false)
                 .expanded(expanded)
                 .label(if expanded { s.tr("Collapse", "收起") } else { s.tr("Expand", "展开") })
-                .radius(8.)
+                .radius(crate::styles::CONTROL_RADIUS)
                 .hover_fill(self.colors.hover)
                 .press_fill(self.colors.selected)
                 .cursor(Cursor::Pointer)
@@ -486,7 +536,7 @@ impl Rail {
                 .focusable(false)
                 .cursor(Cursor::Pointer)
                 .size(if self.touch { 44. } else { 30. }, self.row_h)
-                .radius(9.)
+                .radius(crate::styles::CONTROL_RADIUS)
                 .center()
                 .hover_fill(p.paper)
                 .press_fill(p.selected)
@@ -568,14 +618,14 @@ impl Shortcuts {
     }
 }
 
-pub(crate) fn sidebar(s: &State, cx: &mut Cx<State>, p: Palette, width: f32, narrow: bool) -> El {
+pub(crate) fn sidebar(s: &State, cx: &mut Cx<State>, p: Palette, width: f32, narrow: bool, frame: Frame) -> El {
     let touch = narrow || cx.touch_controls();
     let row_h = if touch {
         44.
     } else if s.prefs.compact {
-        32.
+        29.
     } else {
-        38.
+        34.
     };
     let rail = Rail { colors: p, width, touch, narrow, row_h };
     let visible = Rc::clone(s.sidebar.visible_rows.get_or_init(|| Rc::new(s.sidebar.visible(&s.tree))));
@@ -591,6 +641,10 @@ pub(crate) fn sidebar(s: &State, cx: &mut Cx<State>, p: Palette, width: f32, nar
         .pb(14.)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(rail.primary(s));
+    let saved = s.doc.saved_searches();
+    if !saved.is_empty() {
+        scroll = scroll.child(rail.searches(s, saved));
+    }
     if !s.tree.is_empty() {
         scroll = scroll.child(rail.page_tree(s, visible, tree_current, starred));
     }
@@ -608,13 +662,42 @@ pub(crate) fn sidebar(s: &State, cx: &mut Cx<State>, p: Palette, width: f32, nar
         .h_full()
         .min_h(0.)
         .fill(p.rail)
-        .child(col().w_full().grow(1.).min_h(0.).px(12.).child(rail.header(s)).child(rail.search(s)).child(scroll))
+        .child(rail.header(s, frame))
+        .child(col().w_full().grow(1.).min_h(0.).px(12.).child(rail.search(s)).child(scroll))
         .child(dock::footer(rail, s, cx))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_search_is_a_single_navigation_step_from_a_page_or_drawer() {
+        use crate::tests::{click, empty, frame, window};
+        for width in [1100., 390.] {
+            let mut s = empty();
+            s.doc.import_text("- 工作\n  - 待办 #本周\n- 家庭\n  - 看展 #本周", None).unwrap();
+            s.refresh(true);
+            let page = s.rows[0].id.clone();
+            s.go(Some(page.clone()), &mut Tx::default());
+            s.toggle_saved_search("#本周");
+            s.drawer = width < 760.;
+            let mut rt = window(s, (width, 740.));
+            click(&mut rt, "nav-saved-toggle");
+            assert!(rt.state.sidebar.snapshot().folded.contains(&"nav-saved".to_owned()));
+            assert!(rt.find("nav-saved-0").is_none());
+            click(&mut rt, "nav-saved-toggle");
+            click(&mut rt, "nav-saved-0");
+            assert!(!rt.state.drawer);
+            assert!(rt.state.root.is_none());
+            assert_eq!(rt.state.filter, "#本周");
+            assert!(rt.state.rows.iter().any(|r| r.text.contains("看展")));
+            rt.update(|s, tx| s.move_history(true, tx));
+            frame(&mut rt);
+            assert_eq!(rt.state.root.as_ref(), Some(&page));
+            assert!(rt.state.filter.is_empty());
+        }
+    }
 
     fn tree() -> Vec<NavItem> {
         [("a", 0, true), ("b", 1, true), ("c", 2, false), ("d", 1, false), ("e", 0, false)]

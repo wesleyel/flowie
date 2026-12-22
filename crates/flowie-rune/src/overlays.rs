@@ -12,10 +12,14 @@ use crate::{
 
 mod actions;
 mod appearance;
+mod insertion;
 mod menus;
 mod palette;
 mod placement;
+mod templates;
 
+pub(crate) use actions::Action;
+use insertion::Insertion;
 use placement::Placement;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +27,9 @@ pub(crate) enum Panel {
     Search,
     Commands,
     Place(Placement),
+    Insert(Insertion),
+    Templates,
+    EditTemplate(u64, flowie_core::template::TemplateEntry),
     Appearance,
     Exchange,
     More,
@@ -32,14 +39,16 @@ pub(crate) enum Panel {
 
 impl Panel {
     fn is_palette(&self) -> bool {
-        matches!(self, Self::Search | Self::Commands | Self::Place(_))
+        matches!(self, Self::Search | Self::Commands | Self::Place(_) | Self::Insert(_) | Self::Templates)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Overlay {
     panel: Option<Panel>,
+    pub(crate) trigger: Option<String>,
     query: TextEdit,
+    template_abbr: TextEdit,
     cursor: usize,
     // Page editing is inactive while the palette has focus. Reuse the matching
     // documents across cursor movement, hovering and resizing.
@@ -48,6 +57,13 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
+    pub(crate) fn search_for(&mut self, expr: &str) {
+        self.query = TextEdit::new(expr);
+        self.query.set_selection(0, expr.len());
+        self.results.take();
+        self.cursor = 0;
+    }
+
     pub(crate) fn appearance_open(&self) -> bool {
         self.panel == Some(Panel::Appearance)
     }
@@ -56,18 +72,42 @@ impl Overlay {
         self.panel.is_some()
     }
 
-    fn placement(&self) -> Option<Placement> {
+    fn placement(&self) -> Option<&Placement> {
         match &self.panel {
-            Some(Panel::Place(value)) => Some(*value),
+            Some(Panel::Place(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn insertion(&self) -> Option<&Insertion> {
+        match &self.panel {
+            Some(Panel::Insert(value)) => Some(value),
             _ => None,
         }
     }
 
     pub(crate) fn open(&mut self, panel: Panel, tx: &mut Tx) {
+        // Switching surfaces keeps the original trigger. A button inside the
+        // outgoing panel is no longer mounted when the final panel closes.
+        let trigger = if self.visible() {
+            self.trigger.take()
+        } else {
+            match &panel {
+                Panel::Row(id) => Some(format!("row-more-{id}")),
+                Panel::More => Some("page-more".to_owned()),
+                _ => tx.focused().filter(|_| !tx.text_focused()).map(str::to_owned),
+            }
+        };
+        let mut next = Self { trigger, ..Self::default() };
         if panel.is_palette() {
             tx.focus(palette::FIELD, false);
+        } else if let Panel::EditTemplate(_, entry) = &panel {
+            next.query = TextEdit::new(&entry.name);
+            next.template_abbr = TextEdit::new(&entry.abbr);
+            tx.focus(templates::NAME, false);
         }
-        *self = Self { panel: Some(panel), ..Self::default() };
+        next.panel = Some(panel);
+        *self = next;
     }
 
     pub(crate) fn close(&mut self) {
@@ -99,7 +139,7 @@ fn clickable(base: El, p: Palette) -> El {
 
 fn icon_button(key: &'static str, title: &'static str, glyph: &str, p: Palette, touch: bool) -> El {
     let extent = if touch { 44. } else { 32. };
-    clickable(el().key(key).role("button").label(title).help(title).size(extent, extent).center().radius(10.), p)
+    clickable(el().key(key).role("button").label(title).help(title).size(extent, extent).center().radius(crate::styles::CONTROL_RADIUS), p)
         .child(icon(glyph, 17., p.muted))
 }
 
@@ -110,12 +150,12 @@ fn close_button(s: &State, p: Palette, touch: bool) -> El {
 fn heading(s: &State, p: Palette, title: &'static str, narrow: bool) -> El {
     row()
         .w_full()
-        .h(if narrow { 60. } else { 64. })
+        .h(if narrow { 56. } else { 52. })
         .center_y()
         .pl(22.)
         .pr(12.)
         .gap(8.)
-        .child(label(title, 19., 620., p.text).role("heading").level(2).truncate().grow(1.))
+        .child(label(title, 18., 620., p.text).role("heading").level(2).truncate().grow(1.))
         .child(close_button(s, p, narrow))
 }
 
@@ -124,26 +164,23 @@ fn scrollable(id: &'static str) -> El {
 }
 
 fn switch_panel(s: &mut State, next: Panel, tx: &mut Tx) {
-    s.overlay.close();
     s.open(next, tx);
 }
 
 fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.alt {
+    if s.overlay.query.is_composing() || s.overlay.template_abbr.is_composing() || ev.mods.alt {
         return false;
     }
-    if s.overlay.formatting && ev.key == rune::Key::Left {
+    if s.overlay.formatting && ev.mods.is_empty() && ev.key == rune::Key::Left {
         escape(s, tx);
         return true;
     }
-    let next = if ev.is_command('k') {
-        if ev.mods.shift { Panel::Commands } else { Panel::Search }
-    } else if ev.is_command(',') {
-        Panel::Appearance
-    } else if ev.is_command('/') {
-        Panel::Help
-    } else {
-        return false;
+    let next = match Action::from_event(ev, tx) {
+        Some(Action::Commands) => Panel::Commands,
+        Some(Action::Search) => Panel::Search,
+        Some(Action::Appearance) => Panel::Appearance,
+        Some(Action::Help) => Panel::Help,
+        _ => return false,
     };
     if s.overlay.panel.as_ref() == Some(&next) {
         s.close_panel(tx);
@@ -154,7 +191,9 @@ fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn escape(s: &mut State, tx: &mut Tx) {
-    if s.overlay.formatting {
+    if matches!(s.overlay.panel, Some(Panel::EditTemplate(..))) {
+        switch_panel(s, Panel::Templates, tx);
+    } else if s.overlay.formatting {
         s.overlay.formatting = false;
         tx.focus("row-format", true);
     } else {
@@ -163,14 +202,10 @@ fn escape(s: &mut State, tx: &mut Tx) {
 }
 
 fn surface(key: &'static str, title: &'static str, p: Palette, menu: bool) -> El {
-    col()
+    p.floating(col(), !menu)
         .key(key)
         .role(if menu { "menu" } else { "dialog" })
         .label(title)
-        .radius(if menu { 15. } else { 21. })
-        .fill(p.paper)
-        .border(1., p.line)
-        .shadow(8., 34., Color::BLACK.alpha(if p.dark { 0.34 } else { 0.12 }))
         .modal_tx(true, |s: &mut State, tx: &mut Tx| s.close_panel(tx))
         .on_escape(escape)
         .on_key_preview(handle_key)
@@ -194,14 +229,15 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>, p: Palette, width: f32, heigh
                 .w(available.min(292.))
                 .max_h(max_h)
                 .anchored_fit(&anchor, Side::Bottom, Align::End, 6.)
+                .anchored_in("overlay-backdrop")
                 .anchored_margin(10.)
-                .focus_return(anchor),
+                .focus_return(s.field_key.clone().unwrap_or(anchor)),
         );
     }
 
-    backdrop = backdrop.fill(Color::BLACK.alpha(if p.dark { 0.38 } else { 0.15 }));
+    backdrop = backdrop.fill(p.scrim());
     let dialog = match panel {
-        Panel::Search | Panel::Commands | Panel::Place(_) => {
+        Panel::Search | Panel::Commands | Panel::Place(_) | Panel::Insert(_) | Panel::Templates => {
             // Keep the input still as the number of search results changes.
             let y = if narrow { 0. } else { ((max_h - 436.) * 0.28).clamp(0., 110.) };
             let w = available.min(612.);
@@ -211,6 +247,10 @@ pub(crate) fn view(s: &State, _cx: &mut Cx<State>, p: Palette, width: f32, heigh
             backdrop = backdrop.justify_center();
             let w = available.min(488.);
             appearance::sheet(s, p, panel, w, narrow).w(w).max_h(max_h)
+        }
+        Panel::EditTemplate(_, entry) => {
+            backdrop = backdrop.justify_center();
+            templates::sheet(s, p, entry, narrow).w(available.min(440.)).max_h(max_h)
         }
         Panel::Exchange => {
             backdrop = backdrop.justify_center();

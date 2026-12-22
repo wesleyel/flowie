@@ -122,7 +122,7 @@ fn button(base: El, p: Palette) -> El {
         .tab_always(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
-        .radius(9.)
+        .radius(crate::styles::CONTROL_RADIUS)
         .hover_fill(p.hover)
         .press_fill(p.selected)
         .focus_ring(1.5, -1.5, p.muted)
@@ -249,7 +249,8 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
         }
         grid = grid.child(line);
     }
-    let panel = col()
+    let panel = p
+        .floating(col(), false)
         .key("journal-calendar")
         .role("dialog")
         .label(title)
@@ -257,10 +258,6 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
         .h(panel_h.min(fixed + 6. * cell_h))
         .px(pad)
         .py(8.)
-        .radius(17.)
-        .fill(p.paper)
-        .border(1., p.line)
-        .shadow(7., 26., Color::BLACK.alpha(if p.dark { 0.32 } else { 0.11 }))
         .modal_tx(true, dismiss)
         .on_escape(dismiss)
         .on_key_preview(key)
@@ -270,9 +267,9 @@ pub(crate) fn view(s: &State, p: Palette, width: f32, height: f32, narrow: bool)
         .child(footer(s, p, action));
     let backdrop = col().key("calendar-backdrop").pin(Some(0.), Some(0.), Some(0.), Some(0.));
     Some(if narrow || !s.prefs.sidebar {
-        backdrop.center().fill(Color::BLACK.alpha(if p.dark { 0.38 } else { 0.15 })).child(panel)
+        backdrop.center().fill(p.scrim()).child(panel)
     } else {
-        backdrop.child(panel.anchored_fit(TRIGGER, Side::Bottom, Align::Start, 6.).anchored_margin(8.))
+        backdrop.child(panel.anchored_fit(TRIGGER, Side::Bottom, Align::Start, 6.).anchored_in("calendar-backdrop").anchored_margin(8.))
     })
 }
 

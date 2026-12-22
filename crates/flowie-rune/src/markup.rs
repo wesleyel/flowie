@@ -131,6 +131,12 @@ fn parse_runs(raw: &str, p: Palette, completed: bool, equations: &[Range<usize>]
     if completed {
         styled.lines.push(TextDecoration::strikethrough(0..raw.len()).color(p.faint).thickness(1.));
     }
+    // Avoid allocating the parser's one-run Vec for ordinary outline text.
+    // Every outlinemd token contains a syntax byte, including ISO dates (-)
+    // and bare web URLs (/). The completion stroke still covers plain rows.
+    if !raw.bytes().any(|b| matches!(b, b'\\' | b'`' | b'[' | b'*' | b'_' | b'~' | b'=' | b'{' | b'$' | b'#' | b'@' | b'-' | b'/')) {
+        return styled;
+    }
     let mut hidden_bytes = 0;
     // Most lines contain no dates. Read the local day at most once per line.
     let today = OnceCell::new();
@@ -249,6 +255,7 @@ pub(crate) fn with_equations(
 
 fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, field: bool) -> El {
     let Inline { hidden, dates, spans, lines, links } = styles;
+    let concealed = field && !hidden.is_empty();
     if completed {
         base = base.color(p.muted);
     }
@@ -264,11 +271,29 @@ fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, f
     if !lines.is_empty() {
         base = base.text_decorations(lines);
     }
-    if links.is_empty() {
+    if links.is_empty() && !concealed {
         return base;
     }
 
     let key = base.key_ref().unwrap_or("inline").to_owned();
+    if !links.is_empty() {
+        base = attach_links(s, base, links, &key, p);
+    }
+    if !field {
+        return base;
+    }
+    // Focus activates on pointer-down. Preserve the displayed glyph positions
+    // until release for both link activation and drag selection across markup.
+    base.on_pressing_change(move |s: &mut State, held, _| {
+        if held {
+            s.pressed_markup = Some(key.clone());
+        } else if s.pressed_markup.as_deref() == Some(&key) {
+            s.pressed_markup = None;
+        }
+    })
+}
+
+fn attach_links(s: &State, mut base: El, links: Vec<(Range<usize>, Destination)>, key: &str, p: Palette) -> El {
     let hover = LinkPaint::new().bg(p.tint).underline(p.accent);
     let mut destinations = Vec::with_capacity(links.len());
     for (range, target) in links {
@@ -289,23 +314,11 @@ fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, f
         base = base.link(link);
         destinations.push(target);
     }
-    base = base.on_link(move |s: &mut State, id, tx| {
+    base.on_link(move |s: &mut State, id, tx| {
         if let Some(index) = id.rsplit_once('-').and_then(|(_, i)| i.parse::<usize>().ok())
             && let Some(target) = destinations.get(index)
         {
             target.activate(s, tx);
-        }
-    });
-    if !field {
-        return base;
-    }
-    // On desktop, pointer-down activates the edit lens. Keep the same glyph
-    // boxes until pointer-up so the link click survives that intermediate frame.
-    base.on_pressing_change(move |s: &mut State, held, _| {
-        if held {
-            s.pressed_markup = Some(key.clone());
-        } else if s.pressed_markup.as_deref() == Some(&key) {
-            s.pressed_markup = None;
         }
     })
 }
@@ -314,6 +327,106 @@ fn apply(s: &State, mut base: El, styles: Inline, p: Palette, completed: bool, f
 mod tests {
     use super::*;
     use rune::{Cx, Env, Runtime, TextEdit, TextStyle, col, text_input};
+
+    // Read a real Rune caret in the concealed, unfocused field. Discard the
+    // probe before clicking so native focus must recover the byte from x/y.
+    fn visible_point(rt: &mut Runtime<State>, id: &str, note: bool, at: usize) -> (f32, f32) {
+        let key = crate::edit::field(id, note);
+        rt.update(|s, _| s.bind_field(id, note).unwrap().set_caret(at));
+        crate::tests::frame(rt);
+        let [x, y, w, h] = rt.input_caret(&key).unwrap();
+        let point = (x + w * 0.5, y + h * 0.5);
+        rt.update(|s, _| s.fields.clear());
+        crate::tests::frame(rt);
+        assert_eq!(rt.text_offset_at(&key, point.0, point.1), Some(at), "caret and hit test disagree");
+        point
+    }
+
+    fn field_window(raw: &str, note: bool, width: f32) -> (Runtime<State>, String) {
+        let mut s = crate::tests::empty();
+        s.prefs.sidebar = false;
+        s.doc.import_text("- Paragraph", None).unwrap();
+        s.refresh(true);
+        let id = s.rows[0].id.clone();
+        if note {
+            s.doc.set_note(&id, raw).unwrap();
+        } else {
+            s.doc.set_text(&id, raw).unwrap();
+        }
+        s.refresh(true);
+        (crate::tests::window(s, (width, 700.)), id)
+    }
+
+    #[test]
+    fn pressing_after_hidden_links_and_emoji_edits_the_authored_byte_on_wrapped_lines() {
+        let raw = "前缀 **粗体** e\u{301} 👩‍💻 [参考文档](https://example.org/a/long/path) *斜体* 普通文字继续换行测试😀 最后几字";
+        let face = raw.find('😀').unwrap();
+        let tail = raw.find("后几字").unwrap();
+        for (note, width, at) in [(false, 1120., face), (false, 1120., face + '😀'.len_utf8()), (false, 320., tail), (true, 320., tail)] {
+            let (mut rt, id) = field_window(raw, note, width);
+            let key = crate::edit::field(&id, note);
+            let (x, y) = visible_point(&mut rt, &id, note, at);
+            if width < 400. {
+                assert!(rt.text_line(&key, at).unwrap().prev.is_some(), "expected a soft wrap");
+            }
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            crate::tests::frame(&mut rt);
+            rt.pointer_up(x, y);
+            crate::tests::frame(&mut rt);
+            assert_eq!(rt.state.fields[&key].range(), (at, at));
+            let focus = rt.state.current_focus().unwrap();
+            let column = raw[..at].encode_utf16().count() as u32;
+            assert_eq!((focus.start, focus.end), (column, column));
+            assert!(rt.state.pressed_markup.is_none());
+            crate::tests::commit(&mut rt, "字");
+            let mut expected = raw.to_owned();
+            expected.insert(at, '字');
+            assert_eq!(rt.state.raw(&id, note), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn dragging_over_hidden_bold_without_a_link_keeps_both_visual_endpoints() {
+        let raw = "起点 **加粗部分** 和 *斜体* 😀 后面终点";
+        let (mut rt, id) = field_window(raw, false, 1080.);
+        let key = crate::edit::field(&id, false);
+        let (a, b) = (raw.find('点').unwrap(), raw.find("面终").unwrap());
+        let start = visible_point(&mut rt, &id, false, a);
+        let end = visible_point(&mut rt, &id, false, b);
+        rt.pointer_move(start.0, start.1);
+        rt.pointer_down(start.0, start.1);
+        crate::tests::frame(&mut rt);
+        assert_eq!(rt.text_offset_at(&key, end.0, end.1), Some(b), "markup moved under the drag");
+        rt.pointer_move(end.0, end.1);
+        crate::tests::frame(&mut rt);
+        rt.pointer_up(end.0, end.1);
+        crate::tests::frame(&mut rt);
+        assert_eq!(rt.state.fields[&key].range(), (a, b));
+        assert!(rt.state.pressed_markup.is_none());
+    }
+
+    #[test]
+    fn a_visible_internal_link_after_emoji_goes_to_the_correct_page() {
+        let mut s = crate::tests::empty();
+        s.prefs.sidebar = false;
+        s.doc.import_text("- Main\n- Other\n- Target", None).unwrap();
+        s.refresh(true);
+        let id = s.rows[0].id.clone();
+        let target = s.rows[2].id.clone();
+        let raw = format!("**前文** 👩‍💻 [打开目标页面](flowie:{target}) #主题");
+        s.doc.set_text(&id, &raw).unwrap();
+        s.refresh(true);
+        let mut rt = crate::tests::window(s, (1060., 650.));
+        let key = crate::edit::field(&id, false);
+        let link = format!("{key}-link-0");
+        let (x, y) = rt.find(&link).unwrap();
+        let hit = rt.text_offset_at(&key, x, y).unwrap();
+        assert!((raw.find("打开").unwrap()..raw.find(']').unwrap()).contains(&hit));
+        crate::tests::click(&mut rt, &link);
+        assert_eq!(rt.state.root.as_deref(), Some(target.as_str()));
+        assert!(rt.state.pressed_markup.is_none());
+    }
 
     #[test]
     fn token_inks_remain_readable_across_themes_and_accents() {

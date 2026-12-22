@@ -3,9 +3,10 @@
 use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 use mathglyph::{DisplayItem, MathLayout, PathCommand};
-use rune::{Color, El, LineCap, Path, Shape, TextStyle, canvas, text};
+use rune::{Color, El, InlineImage, LineCap, Path, Shape, TextStyle, canvas, text};
 
 const PAD: f32 = 2.;
+pub(super) const MAX_SOURCE: usize = 4096;
 const MAX_DRAW_BYTES: usize = 2 << 20;
 const CACHE_BYTES: usize = 6 << 20;
 
@@ -15,6 +16,7 @@ pub(super) struct Drawing {
     pub width: f32,
     pub height: f32,
     pub baseline: f32,
+    pub image: Option<InlineImage>,
 }
 
 struct Cached {
@@ -23,6 +25,7 @@ struct Cached {
     color: Color,
     struck: bool,
     drawing: Drawing,
+    rasterized: bool,
     size: usize,
 }
 
@@ -32,7 +35,32 @@ struct Cached {
 pub(crate) struct Cache(RefCell<VecDeque<Cached>>);
 
 pub(super) fn draw(cache: &Cache, source: &str, display: bool, size: f32, available: f32, color: Color, struck: bool) -> Option<Drawing> {
-    if source.trim().is_empty() || source.len() > 4096 || !size.is_finite() || !available.is_finite() || available < 16. {
+    prepare(cache, source, display, size, available, color, struck, false)
+}
+
+pub(super) fn input(
+    cache: &Cache,
+    source: &str,
+    display: bool,
+    size: f32,
+    available: f32,
+    color: Color,
+    struck: bool,
+) -> Option<InlineImage> {
+    prepare(cache, source, display, size, available, color, struck, true)?.image
+}
+
+fn prepare(
+    cache: &Cache,
+    source: &str,
+    display: bool,
+    size: f32,
+    available: f32,
+    color: Color,
+    struck: bool,
+    raster: bool,
+) -> Option<Drawing> {
+    if source.trim().is_empty() || source.len() > MAX_SOURCE || !size.is_finite() || !available.is_finite() || available < 16. {
         return None;
     }
     // mathglyph already bounds parse depth and validates layout output. We also
@@ -57,9 +85,11 @@ pub(super) fn draw(cache: &Cache, source: &str, display: bool, size: f32, availa
             .position(|entry| Arc::ptr_eq(&entry.layout, &layout) && entry.em == em && entry.color == color && entry.struck == struck)
         {
             let hit = entries.remove(i)?;
-            let drawing = hit.drawing.clone();
-            entries.push_back(hit);
-            return Some(drawing);
+            if !raster || hit.rasterized {
+                let drawing = hit.drawing.clone();
+                entries.push_back(hit);
+                return Some(drawing);
+            }
         }
     }
 
@@ -71,15 +101,25 @@ pub(super) fn draw(cache: &Cache, source: &str, display: bool, size: f32, availa
         let y = (baseline - em * 0.27).clamp(0., height - 1.);
         shape = shape.rect([PAD, y, width - PAD * 2., 1.], color);
     }
-    let bytes = shape.retained_bytes() + labels.len() * 512;
+    let mut bytes = shape.retained_bytes() + labels.len() * 512;
     if (shape.is_empty() && labels.is_empty()) || bytes > MAX_DRAW_BYTES {
         return None;
     }
+    // Only the active native input needs an image. The preview remains sharp
+    // vector geometry. Both share the same cache, metrics, colour and paths.
+    let image = if raster {
+        super::raster::inline(&shape, &labels, width, height, baseline).map(|(image, size)| {
+            bytes += size;
+            image
+        })
+    } else {
+        None
+    };
     let mut element = canvas(shape).size(width, height);
     for label in labels {
-        element = element.child(label);
+        element = element.child(label.element());
     }
-    let drawing = Drawing { element, width, height, baseline };
+    let drawing = Drawing { element, width, height, baseline, image };
     {
         let mut cache = cache.0.borrow_mut();
         let mut total = cache.iter().map(|entry| entry.size).sum::<usize>() + bytes;
@@ -87,7 +127,7 @@ pub(super) fn draw(cache: &Cache, source: &str, display: bool, size: f32, availa
             let Some(removed) = cache.pop_front() else { break };
             total -= removed.size;
         }
-        cache.push_back(Cached { layout, em, color, struck, drawing: drawing.clone(), size: bytes });
+        cache.push_back(Cached { layout, em, color, struck, drawing: drawing.clone(), rasterized: raster, size: bytes });
     }
     Some(drawing)
 }
@@ -121,7 +161,21 @@ fn contour(commands: &[PathCommand], x: f64, y: f64, scale: f64, em: f32, budget
     Some(path)
 }
 
-fn render(layout: &MathLayout, em: f32, ink: Color) -> Option<(Shape, Vec<El>)> {
+pub(super) struct Label {
+    pub text: String,
+    pub style: TextStyle,
+    pub top_left: [f32; 2],
+    pub ink: Color,
+}
+
+impl Label {
+    fn element(self) -> El {
+        let side = self.style.line_height;
+        text(self.text).font(self.style).absolute(self.top_left[0], self.top_left[1]).size(side, side).color(self.ink).selectable(false)
+    }
+}
+
+fn render(layout: &MathLayout, em: f32, ink: Color) -> Option<(Shape, Vec<Label>)> {
     let mut budget = 32_768;
     let mut shape = Shape::with_capacity(layout.items().len());
     let mut labels = Vec::new();
@@ -141,14 +195,12 @@ fn render(layout: &MathLayout, em: f32, ink: Color) -> Option<(Shape, Vec<El>)> 
                         return None;
                     }
                     let top = if *char_code >= 0x1f000 { 0.74 } else { 0.92 };
-                    labels.push(
-                        text(ch.to_string())
-                            .font(TextStyle::new(side * 0.94, 430.).lh(side))
-                            .absolute(pos(*x), pos(*y) - side * top)
-                            .size(side, side)
-                            .color(tint(color, ink))
-                            .selectable(false),
-                    );
+                    labels.push(Label {
+                        text: ch.to_string(),
+                        style: TextStyle::new(side * 0.94, 430.).lh(side),
+                        top_left: [pos(*x), pos(*y) - side * top],
+                        ink: tint(color, ink),
+                    });
                     continue;
                 }
                 // Missing glyphs must leave the formula editable as source. A

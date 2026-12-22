@@ -78,11 +78,11 @@ impl Tones {
 
 pub(super) fn footer(rail: Rail, s: &State, cx: &Cx<State>) -> El {
     let p = rail.colors;
-    let [top, _, bottom, _] = cx.safe_area();
+    let [top, _, bottom, _] = crate::window::safe_area(cx);
     let viewport = cx.window_height() - top - bottom.max(cx.keyboard_inset());
-    let art = landscape::visible(rail.width, viewport).then(|| Landscape::new(p));
+    let art = (s.prefs.landscape && landscape::visible(rail.width, viewport)).then(|| Landscape::new(p));
     let t = Tones::resolve(p, art);
-    let (size, glyph, height) = if rail.touch { (44., 19., 52.) } else { (26., 15., 36.) };
+    let (size, glyph, height) = if rail.touch { (44., 19., 52.) } else { (30., 16., 44.) };
     let mac = KeyPlatform::current().mac();
     let button = |key: &'static str, svg: &'static Icon, label: &'static str, shortcut: &str, active: bool| {
         let hint = if shortcut.is_empty() || rail.touch { label.to_owned() } else { format!("{label}    {shortcut}") };
@@ -153,7 +153,9 @@ mod tests {
         use rune::{Env, Runtime};
         for height in [430., 710.] {
             for key in ["nav-workspace", "nav-trash", "sidebar-dock-today", "nav-commands"] {
-                let mut rt = Runtime::new(State::demo(), crate::view, (1050., height), Env::new(true, 1.));
+                let mut s = State::demo();
+                s.prefs.landscape = true;
+                let mut rt = Runtime::new(s, crate::view, (1050., height), Env::new(true, 1.));
                 rt.set_strict_keys(true);
                 rt.window_focus(true);
                 rt.frame(0.);

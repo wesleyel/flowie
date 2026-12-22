@@ -13,9 +13,15 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Rune preview**
+  - **Read the outline** — Fine guides trace each branch. A ring marks folded items, and adjacent selected rows form one continuous highlight. Window controls share the header with the page path.
+  - **Search in place** — Type `/query` on its own line to keep a live search in the outline. Check off a result to update the original task, or click it to open its page.
+  - **Edit formulas** — Click an equation or type `/math` to edit its LaTeX with a live preview. Use `/display_math` for a standalone equation.
+  - **Work across items** — Extend a selection with Shift and the arrow keys. Copy, cut, move or duplicate whole branches, including notes and folded children.
   - **Edit in place** — Press Enter to split an item, Tab to nest it, or drag its dot to move a whole branch. On phones the editing controls stay above your outline.
   - **Find your place** — Filter the current page as you type, or open search to jump across pages. Cancel a search to return to your caret.
-  - **Day and night** — The sidebar keeps its four shortcuts and animated landscape. A quieter header leaves room for the current page and its parents.
+  - **Reuse a branch** — Save an item as a template and insert it by name or abbreviation. Use `/mirror` to keep two views of the same item in sync.
+  - **Saved searches** — Star a search to reopen it from the sidebar. Recent searches stay on this device and can be cleared.
+  - **Day and night** — Choose a light or dark theme, or follow your system. Turn on the animated sidebar landscape in Settings.
 - **Outline**
   - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.

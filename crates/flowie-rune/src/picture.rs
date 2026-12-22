@@ -38,6 +38,13 @@ fn notice(label: &'static str, glyph: &'static str, p: Palette, max_w: f32) -> E
 pub(crate) type Cache = std::cell::RefCell<Option<(std::path::PathBuf, rune::ImageCache)>>;
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) fn bounds(w: u32, h: u32, available: f32) -> (f32, f32) {
+    let (w, h) = if w == 0 || h == 0 { (360., 202.) } else { (w as f32, h as f32) };
+    let scale = (available.min(720.) / w).min(440. / h).min(1.);
+    ((scale * w).max(1.).min(available), (scale * h).max(1.))
+}
+
+#[cfg(not(target_family = "wasm"))]
 mod native {
     use std::{
         fs::File,
@@ -76,12 +83,6 @@ mod native {
             }
         });
         (root.to_owned(), ImageCache::new(wake).with_default_limits(LIMITS))
-    }
-
-    fn bounds(w: u32, h: u32, available: f32) -> (f32, f32) {
-        let (w, h) = if w == 0 || h == 0 { (360., 202.) } else { (w as f32, h as f32) };
-        let scale = (available.min(720.) / w).min(440. / h).min(1.);
-        ((scale * w).max(1.).min(available), (scale * h).max(1.))
     }
 
     fn asset(dir: &ImageDir, source: &Path) -> Option<(ImageId, PathBuf)> {

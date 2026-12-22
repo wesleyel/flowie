@@ -10,13 +10,29 @@
     - [x] 打开我的第一份大纲
     - [ ] 写下今天最想做的一件事
     - [ ] 把它拆成两个小步骤
+  - ## 实验 1：实时内联搜索（/query）
+    - 在空行输入 /query，按 Enter 后写下搜索条件。再按 Enter，匹配的条目就会出现在下方。
+    - {{query is:todo is:open}}
+    - 勾选上面的待办，看看原清单有什么变化。点击搜索条件可修改，点放大镜可收起结果。
   - ## 继续探索  [id:tools]
+    - 编辑数学公式  [collapsed]
+      - 点击 $x^2+y^2=r^2$，在源码栏里试着把 r 改成 5。按 Enter 确认，Esc 取消。
+      - 输入 /math 添加行内公式，输入 /display_math 添加独立公式。
+    - 连续选中多个条目  [collapsed]
+      - 按住 Shift 配合方向键扩大选区，再按 Ctrl + D 复制整个分支。
+      - 用 Ctrl + C 和 Ctrl + V 复制粘贴。按 Ctrl + Shift + C 可复制为纯文本。
     - 点击圆点，进入这一页  [collapsed, id:page]
       - 现在这里只剩下这个分支了。
       - 点击顶部的上一级标题，回到完整大纲。
+    - 复用条目和搜索  [collapsed]
+      - 在条目菜单中将一个分支设为模板。输入 /templates 管理名称和缩写，再用 / 加缩写插入一份副本。
+      - 输入 /mirror 选择原条目。修改镜像中的文字，原条目也会更新。
+      - 按 Ctrl + K 打开搜索。输入条件后点星标，下次从侧栏就能打开这次搜索。
     - 常用快捷键  [collapsed]
       - 按 Enter 新建一行，Shift + Enter 在行内换行。
       - 按 Tab 缩进，Shift + Tab 退回上一级。
       - 按 Ctrl + Enter 切换完成状态。
+      - 按 Alt + Enter 进入备注，再按一次回到正文。
+      - 按 Ctrl + ↑ 折叠分支，Ctrl + ↓ 展开分支。
       - 按 Ctrl + K 搜索，Ctrl + Shift + K 查看全部命令。
     - 用 `/` 切换格式，用 `[[` 链接到 [今天的清单](flowie:@tasks)

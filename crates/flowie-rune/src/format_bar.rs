@@ -2,7 +2,7 @@
 //! the selection, scrolling and IME. No toolbar press takes focus from the field.
 use flowie_core::markup::toggle_wrap;
 use flowie_doc::api::TextFormat;
-use rune::{Color, Cursor, Cx, El, TextEdit, Tx, el, row};
+use rune::{Cursor, Cx, El, TextEdit, Tx, el, row};
 
 use crate::{
     State,
@@ -48,6 +48,7 @@ fn selection(s: &State) -> Option<&TextEdit> {
         || s.overlay.visible()
         || s.sidebar.calendar.is_some()
         || s.slash.is_some()
+        || s.math.is_some()
         || !s.selected.is_empty()
         || s.pressed_markup.is_some()
         || s.narrow.get()
@@ -85,22 +86,22 @@ enum Status {
 pub(crate) struct Tool {
     pub(crate) glyph: &'static str,
     pub(crate) title: &'static str,
-    pub(crate) shortcut: &'static str,
+    pub(crate) shortcut: String,
     kind: TextFormat,
     delimiter: &'static str,
 }
 
 pub(crate) fn tools(s: &State) -> [Tool; 5] {
-    let tool = |kind, glyph, delimiter, title, pc, mac| {
-        let shortcut = if cfg!(target_vendor = "apple") { mac } else { pc };
+    let tool = |kind, glyph, delimiter, title| {
+        let shortcut = crate::overlays::Action::Inline(kind).shortcut();
         Tool { kind, glyph, delimiter, title, shortcut }
     };
     [
-        tool(TextFormat::Bold, "bold", "**", s.tr("Bold", "加粗"), "Ctrl+B", "⌘B"),
-        tool(TextFormat::Italic, "italic", "*", s.tr("Italic", "斜体"), "Ctrl+I", "⌘I"),
-        tool(TextFormat::Code, "code", "\u{60}", s.tr("Inline code", "行内代码"), "Ctrl+E", "⌘E"),
-        tool(TextFormat::Highlight, "highlighter", "==", s.tr("Highlight", "高亮"), "Ctrl+Shift+Y", "⇧⌘Y"),
-        tool(TextFormat::Strikethrough, "strikethrough", "~~", s.tr("Strikethrough", "删除线"), "Ctrl+Shift+X", "⇧⌘X"),
+        tool(TextFormat::Bold, "bold", "**", s.tr("Bold", "加粗")),
+        tool(TextFormat::Italic, "italic", "*", s.tr("Italic", "斜体")),
+        tool(TextFormat::Code, "code", "\u{60}", s.tr("Inline code", "行内代码")),
+        tool(TextFormat::Highlight, "highlighter", "==", s.tr("Highlight", "高亮")),
+        tool(TextFormat::Strikethrough, "strikethrough", "~~", s.tr("Strikethrough", "删除线")),
     ]
 }
 
@@ -138,8 +139,9 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
     let [rect] = boxes.as_slice() else { return None };
     let edit = selection(s)?;
     let (x, y) = position(cx.window_layout("page-scroll")?, *rect)?;
-    let [top, _, _, left] = cx.safe_area();
-    let mut bar = row()
+    let [top, _, _, left] = crate::window::safe_area(cx);
+    let mut bar = p
+        .floating(row(), false)
         .key("format-bar")
         .role("toolbar")
         .label(s.tr("Text formatting", "文本格式"))
@@ -147,10 +149,6 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
         .size(WIDTH, HEIGHT)
         .center()
         .gap(2.)
-        .fill(p.paper)
-        .radius(12.)
-        .border(1., p.line)
-        .shadow(4., 16., Color::BLACK.alpha(if p.dark { 0.32 } else { 0.105 }))
         .preserve_focus_on_press(true)
         .keeps_text_selection();
     let mut available = false;
@@ -172,7 +170,7 @@ pub(crate) fn view(s: &State, cx: &Cx<State>, p: Palette) -> Option<El> {
             .shortcut_hint(shortcut)
             .size(32., 32.)
             .center()
-            .radius(8.)
+            .radius(crate::styles::CONTROL_RADIUS)
             .checked(active)
             .preserve_focus_on_press(true)
             .focusable(false)
@@ -236,7 +234,7 @@ mod tests {
         assert!(selection(&s).is_some());
         s.selected.insert(id.clone());
         assert!(selection(&s).is_none());
-        s.selected.clear();
+        s.clear_selection();
         s.narrow.set(true);
         assert!(selection(&s).is_none());
         s.narrow.set(false);

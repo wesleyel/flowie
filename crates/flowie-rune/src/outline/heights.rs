@@ -1,0 +1,242 @@
+//! Rune owns scrolling, mounting and text layout. The map converts measured
+//! window positions to (row, offset) for navigation, including rows whose
+//! heights first became known while scrolling. Only mounted rows are shaped.
+use super::{BranchInfo, Grid, Metrics, RowView, State, row_layout, scaled};
+use rune::{ScrollAnchor, TextStyle, Tx};
+use scrollmap::{HeightMap, wrap_lines};
+use std::cell::RefCell;
+
+#[derive(Default)]
+pub(crate) struct Heights(RefCell<Index>);
+
+#[derive(Default)]
+struct Index {
+    map: HeightMap,
+    // Rune's known extents must stay fixed within a version. Its own mounted
+    // measurements supersede these values until the corresponding seed changes.
+    seeds: Vec<f32>,
+    keys: u64,
+    version: u64,
+    style: Option<(Grid, f32, bool)>,
+    // Unchanged ends bracketing a structural edit, in the old and new lists.
+    keep: Option<(usize, usize)>,
+    dirty: Vec<usize>,
+    viewport: f32,
+    viewport_height: f32,
+    sample: Option<(usize, f32)>,
+}
+
+impl Heights {
+    /// Called before the old projection is dropped. Compare existing rows
+    /// directly rather than hashing or retaining a second copy of the text.
+    pub(crate) fn project(&mut self, before: &[RowView], old: &[BranchInfo], after: &[RowView], new: &[BranchInfo]) {
+        let index = self.0.get_mut();
+        if index.style.is_none() {
+            return;
+        }
+        let same = |i: usize, j: usize| before[i] == after[j] && old[i].tasks == new[j].tasks && old[i].checked == new[j].checked;
+        let n = before.len().min(after.len());
+        let mut first = (0..n).take_while(|&i| same(i, i)).count();
+        // A heading moving into or out of slot zero gains/loses its top gap.
+        let mut last = (1..=n.saturating_sub(first.max(1))).take_while(|&k| same(before.len() - k, after.len() - k)).count();
+        // Rune can extend its virtual list in place for a pure append. A
+        // content-only redraw (e.g. paging a query) needn't rescan keys.
+        let end = if before.len() == after.len() { n - last } else { n };
+        if after.len() < before.len() || (first..end).any(|i| before[i].id != after[i].id) {
+            index.keys = index.keys.wrapping_add(1);
+        }
+        for i in index.dirty.drain(..) {
+            first = first.min(i);
+            last = last.min(before.len().saturating_sub(i + 1));
+        }
+        if let Some((a, b)) = index.keep {
+            first = first.min(a);
+            last = last.min(b);
+        }
+        index.keep = Some((first, last));
+        if let Some((i, y)) = index.sample
+            && i >= first
+        {
+            index.sample = (i >= before.len() - last).then(|| (after.len() - (before.len() - i), y));
+        }
+    }
+
+    pub(crate) fn changed(&mut self, i: usize) {
+        let dirty = &mut self.0.get_mut().dirty;
+        if dirty.last() != Some(&i) {
+            dirty.push(i);
+        }
+    }
+
+    /// No scan on scroll, hover, selection or ordinary typing. Fold/insert/delete
+    /// splice the affected range. Width and typography changes reflow the page.
+    pub(super) fn prepare(&self, s: &State, m: Metrics, grid: Grid) -> (u64, u64) {
+        let mut index = self.0.borrow_mut();
+        let index = &mut *index;
+        let style = (grid, s.prefs.font_size, s.prefs.compact);
+        let keep = index.keep.take();
+        if index.style != Some(style) || keep == Some((0, 0)) && !index.seeds.is_empty() {
+            // Same-length full replacements would otherwise call Fenwick::set
+            // on every row. Bulk construction is linear.
+            index.style = Some(style);
+            index.seeds.clear();
+            index.seeds.extend(s.rows.iter().enumerate().map(|(i, r)| estimate(s, r, m, grid, i)));
+            index.map.reset_from_slice(&index.seeds);
+            index.version = index.version.wrapping_add(1);
+            index.dirty.clear();
+        } else if let Some((first, last)) = keep {
+            let old = first..index.seeds.len() - last;
+            let new = first..s.rows.len() - last;
+            if old.is_empty() && old.start == index.seeds.len() {
+                // With a stable prefix version Rune asks only for new heights.
+                let start = old.start;
+                index.seeds.extend(new.map(|i| estimate(s, &s.rows[i], m, grid, i)));
+                if index.seeds.len() > start {
+                    index.map.splice(old, index.seeds[start..].iter().map(|&h| f64::from(h)).collect());
+                }
+            } else if !old.is_empty() || !new.is_empty() {
+                let heights: Vec<_> = new.map(|i| estimate(s, &s.rows[i], m, grid, i)).collect();
+                index.map.splice(old.clone(), heights.iter().map(|&h| f64::from(h)).collect());
+                index.seeds.splice(old, heights);
+                index.version = index.version.wrapping_add(1);
+            }
+        }
+        for i in index.dirty.drain(..) {
+            let Some(r) = s.rows.get(i) else { continue };
+            // The live editor always has a real measurement. Only republish
+            // when an offscreen alias acquires a different estimated height.
+            if s.editing.as_ref() == Some(&r.id) {
+                continue;
+            }
+            let h = estimate(s, r, m, grid, i);
+            if index.seeds[i] != h {
+                index.seeds[i] = h;
+                index.map.set(i, f64::from(h));
+                index.version = index.version.wrapping_add(1);
+            }
+        }
+        (index.keys, index.version)
+    }
+
+    pub(super) fn seed(&self, i: usize) -> f32 {
+        self.0.borrow().seeds[i]
+    }
+
+    pub(super) fn measured(&mut self, i: usize, y: f32, height: f32) {
+        let index = self.0.get_mut();
+        if index.keep.is_none() && i < index.seeds.len() && y.is_finite() && height.is_finite() && height > 0. {
+            index.map.set(i, f64::from(height));
+            // A focused but off-screen editor can be kept alive far from the
+            // viewport. Prefer the leading visible row over that distant origin.
+            let leading = y <= index.viewport && y + height > index.viewport;
+            let outside = i == 0 && y > index.viewport || i + 1 == index.seeds.len() && y + height <= index.viewport;
+            if leading || outside || index.sample.is_none_or(|(row, _)| row == i) {
+                index.sample = Some((i, y));
+            }
+        }
+    }
+
+    pub(super) fn viewport(&mut self, y: f32, height: f32) {
+        let index = self.0.get_mut();
+        index.viewport = y;
+        index.viewport_height = height;
+    }
+
+    /// PageUp/Down move by viewport height, even through wrapped notes and
+    /// images. A single row taller than the viewport must not trap selection.
+    pub(crate) fn page_target(&self, current: usize, down: bool) -> Option<usize> {
+        let index = self.0.borrow();
+        let sums = &index.map.sums;
+        if index.keep.is_some() || current >= sums.len() || index.viewport_height <= 0. {
+            return None;
+        }
+        let step = f64::from(index.viewport_height);
+        let (target, _) = sums.find(sums.prefix(current) + if down { step } else { -step });
+        Some(if down { target.max(current + 1).min(sums.len() - 1) } else { target.min(current.saturating_sub(1)) })
+    }
+
+    pub(crate) fn anchor(&self, s: &State) -> Option<ScrollAnchor> {
+        if s.trash || s.page_scroll <= 0. {
+            return None;
+        }
+        let index = self.0.borrow();
+        if index.keep.is_some() {
+            return None;
+        }
+        let (sample, y) = index.sample?;
+        let sums = &index.map.sums;
+        // A nearby measured origin also works with page titles, notes, filter
+        // banners and rebased virtual coordinates beyond f32 pixel precision.
+        let top = sums.prefix(sample) + f64::from(index.viewport - y);
+        if top < 0. || top >= sums.total() {
+            return None;
+        }
+        let (i, offset) = sums.find(top);
+        Some(ScrollAnchor::new(s.rows.get(i)?.id.clone(), offset))
+    }
+}
+
+impl State {
+    pub(crate) fn restore_scroll(&mut self, scroll: f32, anchor: Option<ScrollAnchor>, tx: &mut Tx) {
+        self.page_scroll = scroll;
+        if let Some(mut anchor) = anchor.filter(|a| self.row_by_id.contains_key(&a.key)) {
+            if !self.virtualized() {
+                anchor.key.insert_str(0, "item-");
+            }
+            tx.scroll_to_anchor(anchor);
+        } else {
+            tx.scroll_to_instant("page-scroll", 0., scroll);
+        }
+    }
+}
+
+fn lines(raw: &str, width: f32, style: TextStyle, code: bool) -> f32 {
+    let limit = (width / style.size) as usize;
+    if (raw.len() <= limit || raw.len() <= limit * 3 && raw.chars().count() <= limit) && !raw.contains(['\n', '\t']) {
+        return 1.;
+    }
+    // A cheap cold-start estimate only. Rune's shaped line boxes replace
+    // it on mount, including fallback fonts, rich spans and inline math.
+    wrap_lines(raw, width, |ch| {
+        let em = match ch {
+            '\t' => 2.,
+            c if !c.is_ascii() => 1.,
+            _ if code => 0.6,
+            ' ' | 'i' | 'l' | '.' | ',' => 0.3,
+            'm' | 'w' | 'M' | 'W' => 0.85,
+            _ => 0.54,
+        };
+        style.size * em
+    }) as f32
+}
+
+fn estimate(s: &State, r: &RowView, m: Metrics, grid: Grid, i: usize) -> f32 {
+    let size = s.prefs.font_size;
+    let code = r.kind == "code";
+    let query = !code && flowie_core::markup::parse_inline_query(&r.text).is_some();
+    let layout = row_layout(s, r, m, grid, i, query);
+    let mut h = layout.section_gap + layout.h;
+    if !query {
+        let font = layout.font;
+        h += (lines(&r.text, layout.room, font, code) - 1.) * font.line_height;
+    }
+    if !r.note.is_empty() {
+        let font = scaled(size, 13., 20., 400.);
+        h += 2. + lines(&r.note, layout.room, font, false) * font.line_height;
+    }
+    if r.image.is_some() {
+        #[cfg(not(target_family = "wasm"))]
+        let picture = r
+            .image
+            .as_ref()
+            .filter(|info| info.path.is_some() && s.doc.ws.image_dir.is_some())
+            .map_or(44., |info| crate::picture::bounds(info.width, info.height, layout.room).1);
+        #[cfg(target_family = "wasm")]
+        let picture = 44.;
+        h += picture + 6.;
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests;

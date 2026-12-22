@@ -2,7 +2,7 @@
 //! or colour leaves the dialog, focus and scroll position intact.
 use rune::{Color, El, LiveRegion, col, el, row, text};
 
-use super::actions::{Action, shortcut};
+use super::actions::Action;
 use super::{Palette, Panel, State, clickable, heading, icon, icon_button, label, rule, scrollable, surface};
 use crate::{
     format_bar,
@@ -31,7 +31,7 @@ fn radio(base: El, title: &'static str, selected: bool, p: Palette) -> El {
 
 fn theme(s: &State, p: Palette, preview: Palette) -> El {
     let dark = preview.dark;
-    let selected = p.dark == dark;
+    let selected = !s.prefs.follow_system && p.dark == dark;
     let (key, name) = if dark { ("theme-dark", s.tr("Dark", "深色")) } else { ("theme-light", s.tr("Light", "浅色")) };
     let line = |width: f32, ink: Color| el().w_frac(width).h(4.).radius(2.).fill(ink);
     let mut outline = col().grow(1.).w(0.).gap(8.).child(line(0.55, preview.text)).child(line(0.94, preview.muted.alpha(0.52)));
@@ -40,14 +40,14 @@ fn theme(s: &State, p: Palette, preview: Palette) -> El {
             .w_full()
             .center_y()
             .gap(6.)
-            .child(el().size(4., 4.).radius(2.).fill(preview.accent))
+            .child(el().size(4., 4.).radius(2.).fill(preview.muted))
             .child(line(width, preview.muted.alpha(0.52)))
     };
     outline = outline.child(bullet(0.66)).child(bullet(0.46));
     let sample = row()
         .w_full()
-        .h(76.)
-        .radius(10.)
+        .h(60.)
+        .radius(crate::styles::CONTROL_RADIUS)
         .fill(preview.paper)
         .border(1., preview.line)
         .padding(6.)
@@ -77,8 +77,8 @@ fn theme(s: &State, p: Palette, preview: Palette) -> El {
             .w(0.)
             .min_w(0.)
             .padding(6.)
-            .gap(8.)
-            .radius(15.)
+            .gap(4.)
+            .radius(crate::styles::MENU_RADIUS)
             .fill(if selected { p.tint } else { p.paper })
             .border(if selected { 1.5 } else { 1. }, if selected { p.accent } else { p.line }),
         name,
@@ -88,9 +88,8 @@ fn theme(s: &State, p: Palette, preview: Palette) -> El {
     .child(sample)
     .child(caption)
     .on_press(move |s: &mut State| {
-        if s.prefs.dark != dark {
-            s.prefs.dark = dark;
-            s.save_preferences();
+        if s.prefs.follow_system || s.prefs.dark != dark {
+            s.set_theme(Some(dark));
         }
     })
 }
@@ -98,14 +97,15 @@ fn theme(s: &State, p: Palette, preview: Palette) -> El {
 /// Keep the frame fixed as type size and spacing change, so a second press on
 /// either stepper still lands on the same button. Match the desktop row rhythm.
 fn reading_sample(s: &State, p: Palette) -> El {
-    let body = font(s.prefs.font_size, 430.);
-    let height = body.line_height.max(if s.prefs.compact { 27. } else { 34. });
+    let body = font(s.prefs.font_size, 400.);
+    let height = crate::outline::body_height(&s.prefs);
+    let dot = s.prefs.font_size * 0.37;
     let sample = |key: &'static str, value: &'static str, nested: bool| {
         let mut line = row().w_full().h(height).center_y().gap(10.);
         if nested {
-            line = line.pl(24.).child(el().pin(Some(2.25), Some(0.), None, Some(0.)).w(1.).fill(p.selected));
+            line = line.pl(24.).child(el().pin(Some((dot - 1.) / 2.), Some(0.), None, Some(0.)).w(1.).fill(p.selected));
         }
-        line.child(el().size(5.5, 5.5).radius(2.75).fill(p.muted))
+        line.child(el().size(dot, dot).radius(dot / 2.).fill(p.muted))
             .child(text(value).key(key).font(body).color(p.text).min_w(0.).shrink().truncate().selectable(false))
     };
     col()
@@ -116,14 +116,14 @@ fn reading_sample(s: &State, p: Palette) -> El {
         .h(84.)
         .px(16.)
         .justify_center()
-        .radius(12.)
+        .radius(crate::styles::MENU_RADIUS)
         .fill(p.rail)
         .child(sample("sample-parent", s.tr("Weekend reading", "周末阅读计划"), false))
         .child(sample("sample-child", s.tr("Read chapter one", "读完第一章"), true))
 }
 
 fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
-    let mut preview = s.prefs.clone();
+    let mut preview = crate::Prefs { follow_system: false, ..s.prefs.clone() };
     let mut themes = radio_group("themes", s.tr("Theme", "主题")).w_full().gap(12.);
     for dark in [false, true] {
         preview.dark = dark;
@@ -156,10 +156,10 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     }
 
     let language = s.tr("Language", "语言");
-    let mut languages = radio_group("languages", language).radius(12.).padding(3.).fill(p.hover);
+    let mut languages = radio_group("languages", language).radius(crate::styles::MENU_RADIUS).padding(3.).fill(p.hover);
     for (key, name, zh) in [("language-en", "English", false), ("language-zh", "简体中文", true)] {
         let selected = s.prefs.zh == zh;
-        let segment = el().key(key).center().size(86., if narrow { 44. } else { 34. }).radius(9.);
+        let segment = el().key(key).center().size(86., if narrow { 44. } else { 34. }).radius(crate::styles::CONTROL_RADIUS);
         let mut item = radio(segment, name, selected, p);
         if selected {
             item = item.fill(p.paper).hover_fill(p.paper).shadow(1., 4., Color::BLACK.alpha(0.08));
@@ -168,6 +168,7 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             languages.child(item.child(label(name, 14., 500., if selected { p.text } else { p.muted })).on_press(move |s: &mut State| {
                 if s.prefs.zh != zh {
                     s.prefs.zh = zh;
+                    crate::window::labels(zh);
                     s.save_preferences();
                 }
             }));
@@ -182,19 +183,16 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             ("font-smaller", s.tr("Decrease text size", "减小字号"), "minus")
         };
         let disabled = if more { size >= 22. } else { size <= 14. };
-        icon_button(key, name, glyph, p, narrow).disabled(disabled).opacity(if disabled { 0.38 } else { 1. }).on_press(
-            move |s: &mut State| {
-                let step = if more { 1. } else { -1. };
-                s.prefs.font_size = (s.prefs.font_size + step).clamp(14., 22.);
-                s.save_preferences();
-            },
-        )
+        icon_button(key, name, glyph, p, narrow)
+            .disabled(disabled)
+            .opacity(if disabled { 0.38 } else { 1. })
+            .on_press(move |s: &mut State| s.adjust_font(if more { 1 } else { -1 }))
     };
     let size_picker = row()
         .role("group")
         .label(font_title)
         .center_y()
-        .radius(11.)
+        .radius(crate::styles::CONTROL_RADIUS)
         .border(1., p.line)
         .child(size_button(false))
         .child(el().w(48.).center().child(label(format!("{size:.0}"), 16., 520., p.text).role("status").live_region(LiveRegion::Polite)))
@@ -205,14 +203,18 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
         if stack {
             col().w_full().px(4.).py(8.).gap(4.).child(title).child(control)
         } else {
-            row().w_full().px(4.).min_h(if narrow { 60. } else { 54. }).gap(8.).center_y().child(title.grow(1.).truncate()).child(control)
+            row().w_full().px(4.).min_h(if narrow { 52. } else { 46. }).gap(8.).center_y().child(title.grow(1.).truncate()).child(control)
         }
     };
     col()
         .w_full()
         .px(18.)
         .pb(16.)
-        .child(themes.mb(8.))
+        .child(themes.mb(4.))
+        .child(toggle("theme-system", s.tr("Follow system theme", "跟随系统主题"), s.prefs.follow_system, p).on_press(|s: &mut State| {
+            let dark = s.prefs.is_dark();
+            s.set_theme(s.prefs.follow_system.then_some(dark));
+        }))
         .child(field(accent, swatches, w < if narrow { 388. } else { 360. }))
         .child(rule(p))
         .child(field(font_title, size_picker, w < 270.))
@@ -227,7 +229,11 @@ fn settings(s: &State, p: Palette, w: f32, narrow: bool) -> El {
                 s.save_preferences();
             },
         ))
-        .child(rule(p).my(6.))
+        .child(toggle("sidebar-art", s.tr("Sidebar landscape", "侧栏风景插画"), s.prefs.landscape, p).on_press(|s: &mut State| {
+            s.prefs.landscape = !s.prefs.landscape;
+            s.save_preferences();
+        }))
+        .child(rule(p).my(4.))
         .child(field(language, languages, w < 320.))
 }
 
@@ -236,16 +242,28 @@ fn toggle(key: &'static str, name: &'static str, on: bool, p: Palette) -> El {
     if on {
         track = track.justify_end();
     }
-    clickable(row().key(key).role("switch").label(name).checked(on).w_full().h(48.).gap(8.).px(4.).center_y().radius(9.), p)
-        .child(label(name, 15., 460., p.text).grow(1.).truncate())
-        .child(track.child(el().size(16., 16.).radius(8.).fill(if p.dark { p.paper } else { Color::WHITE })))
+    clickable(
+        row()
+            .key(key)
+            .role("switch")
+            .label(name)
+            .checked(on)
+            .w_full()
+            .h(44.)
+            .gap(8.)
+            .px(4.)
+            .center_y()
+            .radius(crate::styles::CONTROL_RADIUS),
+        p,
+    )
+    .child(label(name, 15., 460., p.text).grow(1.).truncate())
+    .child(track.child(el().size(16., 16.).radius(8.).fill(if p.dark { p.paper } else { Color::WHITE })))
 }
 
 fn shortcuts(s: &State, p: Palette, w: f32) -> El {
     use Action::*;
     let section = |name: &'static str| label(name, 14., 560., p.muted).role("heading").level(3).mb(5.);
-    let binding = |name: &'static str, stroke: &'static str, glyph: Option<&'static str>| {
-        let stroke = shortcut(stroke);
+    let binding = |name: &'static str, stroke: String, glyph: Option<&'static str>| {
         let stack = w < 355. && (stroke.chars().count() > 13 || (!s.prefs.zh && name.len() + stroke.len() > 24));
         let keys = label(stroke, 13., 490., p.text).px(8.).py(3.).radius(6.).fill(p.rail).border(1., p.line);
         let mut caption = row().center_y().min_w(0.).gap(9.);
@@ -261,7 +279,7 @@ fn shortcuts(s: &State, p: Palette, w: f32) -> El {
     };
     let action = |a: Action| {
         let item = a.item(s);
-        binding(item.label(s), item.shortcut, None)
+        binding(item.label(s), a.shortcut(), None)
     };
     let mut contents = col()
         .w_full()
@@ -269,15 +287,21 @@ fn shortcuts(s: &State, p: Palette, w: f32) -> El {
         .pb(20.)
         .child(section(s.tr("Navigation", "导航")))
         .child(action(Search))
+        .child(action(FindHere))
+        .child(action(FindNext))
+        .child(action(FindPrevious))
         .child(action(Commands))
         .child(action(ToggleSidebar))
         .child(action(ToggleDark))
-        .child(binding(s.tr("Back", "后退"), "Alt+←", None))
-        .child(binding(s.tr("Forward", "前进"), "Alt+→", None))
+        .child(action(Back))
+        .child(action(Forward))
         .child(action(OpenRow))
-        .child(binding(s.tr("Go to parent", "回到上一级"), "Ctrl+[", None))
+        .child(action(ZoomOut))
         .child(action(Home))
         .child(action(Today))
+        .child(action(TextSize(1)))
+        .child(action(TextSize(-1)))
+        .child(action(TextSize(0)))
         .child(action(Appearance))
         .child(action(Help))
         .child(rule(p).my(12.))
@@ -285,19 +309,41 @@ fn shortcuts(s: &State, p: Palette, w: f32) -> El {
     for tool in format_bar::tools(s) {
         contents = contents.child(binding(tool.title, tool.shortcut, Some(tool.glyph)));
     }
+    use flowie_doc::api::TextFormat;
+    use rune::{Chord, ChordKey, ChordMod};
+    let shift = |key| Chord::new(key).with(ChordMod::Shift);
+    let select = SelectAll.shortcut();
     contents
+        .child(action(Inline(TextFormat::Link)))
+        .child(action(Inline(TextFormat::Math)))
+        .child(binding(s.tr("Edit formula at caret", "编辑光标处的公式"), "F2".into(), None))
         .child(rule(p).my(12.))
         .child(section(s.tr("Editing", "编辑")))
         .child(action(Create))
         .child(action(NewPage))
-        .child(binding(s.tr("Indent / outdent", "缩进与减少缩进"), "Tab / Shift+Tab", None))
-        .child(binding(s.tr("Move branch", "移动分支"), "Alt+↑ / ↓", None))
-        .child(binding(s.tr("Fold / unfold", "折叠与展开"), "Ctrl+↑ / ↓", None))
-        .child(binding(s.tr("Edit note", "编辑备注"), "Ctrl+Shift+Enter", None))
-        .child(binding(s.tr("New line in item", "条目内换行"), "Shift+Enter", None))
-        .child(binding(s.tr("Toggle completion", "切换完成状态"), "Ctrl+Enter", None))
+        .child(action(Indent))
+        .child(action(Outdent))
+        .child(action(MoveUp))
+        .child(action(MoveDown))
+        .child(action(MoveTo))
+        .child(action(Collapse))
+        .child(action(Expand))
+        .child(binding(s.tr("Move between item and note", "在条目与备注间切换"), Note.shortcut(), None))
+        .child(binding(s.tr("Edit note", "编辑备注"), shift(ChordKey::Enter).with(ChordMod::Primary).label(), None))
+        .child(binding(s.tr("Extend selection", "扩展选区"), format!("{} / ↓", shift(ChordKey::Up).label()), None))
+        .child(binding(s.tr("Extend by page", "按页扩展选区"), format!("{} / PgDn", shift(ChordKey::PageUp).label()), None))
+        .child(binding(s.tr("Select all items", "全选条目"), format!("{select}, {select}"), None))
+        .child(binding(s.tr("Show one to three levels", "按层级展开"), format!("{}–3", Levels(1).shortcut()), None))
+        .child(action(Levels(u32::MAX)))
+        .child(binding(s.tr("New line in item", "条目内换行"), shift(ChordKey::Enter).label(), None))
+        .child(binding(s.tr("Toggle completion", "切换完成状态"), Complete.shortcut(), None))
+        .child(action(Copy))
+        .child(action(CopyPlain))
+        .child(action(Cut))
+        .child(action(PasteRows))
         .child(action(Duplicate))
         .child(action(Delete))
+        .child(action(Flush))
         .child(action(Undo))
         .child(action(Redo))
 }
@@ -310,6 +356,33 @@ mod tests {
     fn scene(s: &State, cx: &mut Cx<State>) -> El {
         let (w, h) = cx.window_size();
         col().w_full().h_full().child(crate::overlays::view(s, cx, Palette::new(&s.prefs), w, h, w < 760.))
+    }
+
+    #[test]
+    fn explicit_theme_wins_until_the_system_option_is_selected() {
+        use crate::tests::{click, empty, frame, window};
+        let mut s = empty();
+        // Old preferences carry only a dark flag. They must retain that choice.
+        s.prefs = serde_json::from_str(r#"{"dark":false}"#).unwrap();
+        let mut rt = window(s, (1024., 850.));
+        assert!(rt.find("sidebar-landscape").is_none());
+        assert!(!Palette::new(&rt.state.prefs).dark);
+        rt.update(|s, tx| s.open(Panel::Appearance, tx));
+        frame(&mut rt);
+        click(&mut rt, "theme-system");
+        assert!(Palette::new(&rt.state.prefs).dark);
+        assert_eq!(rt.state.prefs.scheme(), rune::ColorScheme::System);
+        rt.set_system_dark(false);
+        frame(&mut rt);
+        assert!(!Palette::new(&rt.state.prefs).dark);
+        click(&mut rt, "theme-dark");
+        assert_eq!(rt.state.prefs.scheme(), rune::ColorScheme::Dark);
+        assert!(Palette::new(&rt.state.prefs).dark);
+        click(&mut rt, "sidebar-art");
+        assert!(rt.find("sidebar-landscape").is_some());
+        let saved = serde_json::to_value(&rt.state.prefs).unwrap();
+        assert_eq!(saved["landscape"], true);
+        assert!(saved.get("system_dark").is_none());
     }
 
     #[test]

@@ -118,8 +118,7 @@ fn perform(s: &mut State, tool: Tool, tx: &mut Tx) {
         return;
     }
     if tool == Done {
-        s.selected.clear();
-        s.selection_anchor = None;
+        s.clear_selection();
         s.settle();
         tx.blur();
         return;

@@ -104,6 +104,115 @@ impl Backend for Peer {
 }
 
 #[test]
+fn remote_batch_waits_for_ime_cancel_then_holds_only_the_edited_record() {
+    let mut s = state(false);
+    let mut tx = Tx::default();
+    let mut server = MemoryServer::new();
+    let mut peer = Outline::in_memory();
+    let current = peer.create(None, 0, "文字").unwrap().focus.unwrap().id;
+    let other = peer.create(None, 1, "第二条").unwrap().focus.unwrap().id;
+    let mut engine = Engine::new();
+    sync_once(&mut engine, &mut peer.ws, &mut server, 200).unwrap();
+    s.doc.ws.use_remote("memory#outline");
+    sync_once(&mut Engine::new(), &mut s.doc.ws, &mut server, 200).unwrap();
+    s.refresh(true);
+    s.activate(&current, false);
+    peer.set_note(&current, "另一台设备的备注").unwrap();
+    peer.set_text(&other, "已修改").unwrap();
+    sync_once(&mut engine, &mut peer.ws, &mut server, 200).unwrap();
+    let server = Arc::new(Mutex::new(server));
+    let (wake, wakes) = mpsc::channel();
+    let driver = SyncDriver::start(
+        &s.doc.ws,
+        || Box::new(Peer(server.clone())),
+        move || {
+            let _ = wake.send(());
+        },
+    );
+    let live = Arc::new(AtomicBool::new(true));
+    attach(&mut s, driver, live);
+    let k = s.field_key.clone().unwrap();
+    let edit = s.fields.get_mut(&k).unwrap();
+    edit.set_caret("文".len());
+    edit.ime(&rune::Ime::Preedit("zi".into(), None, vec![]));
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    pump(&mut s);
+    assert!(!resume(&mut s, 0., &mut tx));
+    assert!(s.fields[&k].is_composing());
+    assert_eq!(s.raw(&other, false), Some("第二条"));
+    s.fields.get_mut(&k).unwrap().cancel_composition();
+    assert!(resume(&mut s, 0., &mut tx));
+    assert!(!resume(&mut s, 0., &mut tx));
+    assert_eq!(s.fields[&k].focus, "文".len());
+    assert_eq!(s.raw(&other, false), Some("已修改"));
+    assert_eq!(s.raw(&current, true), Some(""));
+    s.settle();
+    assert_eq!(s.raw(&current, true), Some("另一台设备的备注"));
+    stop(&mut s, &mut tx);
+}
+
+#[test]
+fn stopped_fetch_cannot_deliver_blob_bytes_to_a_closed_document() {
+    struct Late(Arc<AtomicBool>);
+    impl Backend for Late {
+        fn changes(&mut self, _: Option<&str>, _: usize) -> Result<ChangeBatch, String> {
+            unreachable!()
+        }
+        fn modify(&mut self, _: Vec<Envelope>) -> Result<Vec<SaveResult>, String> {
+            unreachable!()
+        }
+        fn get_blob(&mut self, _: &str) -> Result<Option<Vec<u8>>, String> {
+            self.0.store(false, Ordering::Release);
+            Ok(Some(vec![1, 2, 3]))
+        }
+    }
+    let live = Arc::new(AtomicBool::new(true));
+    let mut transport = backend::Guarded::new(Late(live.clone()), live);
+    assert!(transport.get_blob("late").is_err());
+}
+
+#[test]
+fn offline_first_pull_keeps_writes_local_and_redacts_transport_details() {
+    struct Offline(Arc<AtomicBool>);
+    impl Backend for Offline {
+        fn changes(&mut self, _: Option<&str>, _: usize) -> Result<ChangeBatch, String> {
+            Err("private transport details".to_owned())
+        }
+        fn modify(&mut self, _: Vec<Envelope>) -> Result<Vec<SaveResult>, String> {
+            self.0.store(true, Ordering::Release);
+            Err("unexpected write".to_owned())
+        }
+    }
+    let mut s = state(false);
+    let current = s.doc.create(None, 0, "local").unwrap().focus.unwrap().id;
+    s.doc.ws.use_remote("memory#outline");
+    let live = Arc::new(AtomicBool::new(true));
+    let sent = Arc::new(AtomicBool::new(false));
+    let (wake, wakes) = mpsc::channel();
+    let driver = SyncDriver::start(
+        &s.doc.ws,
+        || Box::new(backend::Guarded::new(Offline(sent.clone()), live.clone())),
+        move || {
+            let _ = wake.send(());
+        },
+    );
+    attach(&mut s, driver, live);
+    wakes.recv_timeout(Duration::from_secs(5)).unwrap();
+    pump(&mut s);
+    let session = s.sync.session.as_ref().unwrap();
+    assert_eq!(session.driver.phase(&s.doc.ws), flowie_doc::SyncPhase::Offline("Sync request failed".into()));
+    assert!(session.initial_pull && s.doc.ws.sync.has_unsent());
+    let mut tx = Tx::default();
+    stop(&mut s, &mut tx);
+    s.persist();
+    assert!(!sent.load(Ordering::Acquire) && s.sync.session.is_none());
+    assert!(!resume(&mut s, 0., &mut tx));
+    let mut server = MemoryServer::new();
+    sync_once(&mut Engine::new(), &mut s.doc.ws, &mut server, 200).unwrap();
+    assert!(server.changes(None, 200).records.iter().any(|r| r.id == current));
+}
+
+#[test]
 fn immediate_tutorial_edit_is_never_discarded_during_the_seeding_window() {
     let mut s = state(true);
     let id = s.doc.untouched_tutorial().unwrap();

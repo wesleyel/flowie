@@ -1,4 +1,4 @@
-use super::actions::{Action, Item, shortcut};
+use super::actions::{Action, Item};
 use super::{
     Palette, Panel, State, Tx, clickable, close_button, escape, heading, icon, icon_button, label, row, rule, scrollable, surface,
 };
@@ -7,16 +7,17 @@ use rune::{El, FocusGroupAxis, Key, col};
 
 const PAGE: &[&[Action]] = &[
     &[Action::Search, Action::FindHere, Action::Commands],
-    &[Action::Create, Action::NewPage, Action::AddTask],
+    &[Action::Create, Action::NewPage, Action::AddTask, Action::Templates],
     &[Action::Undo, Action::Redo, Action::SelectAll],
     &[Action::Exchange, Action::Sync],
-    &[Action::HideCompleted, Action::ClearFilter],
+    &[Action::HideCompleted, Action::SaveSearch, Action::ClearFilter],
     &[Action::Appearance, Action::Help],
 ];
 
 const ROW: &[&[Action]] = &[
     &[Action::OpenRow, Action::Star, Action::Complete, Action::Note, Action::Format],
     &[Action::CopyLink, Action::Duplicate, Action::MoveTo, Action::MirrorTo],
+    &[Action::InsertMirror, Action::InsertTemplate, Action::ToggleTemplate],
     &[Action::Indent, Action::Outdent, Action::MoveUp, Action::MoveDown],
     &[Action::Delete],
 ];
@@ -49,7 +50,7 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
             .center_y()
             .px(11.)
             .gap(10.)
-            .radius(9.),
+            .radius(crate::styles::CONTROL_RADIUS),
         p,
     )
     .on_press(move |s: &mut State, tx: &mut Tx| action.run(s, tx))
@@ -69,8 +70,11 @@ fn entry(s: &State, item: Item, p: Palette, checked: bool, narrow: bool, prefix:
                 false
             }
         });
-    } else if !item.shortcut.is_empty() && !narrow {
-        line = line.child(label(shortcut(item.shortcut), 12., 420., p.muted));
+    } else if !narrow {
+        let keys = action.shortcut();
+        if !keys.is_empty() {
+            line = line.child(label(keys, 12., 420., p.muted));
+        }
     }
     line
 }
@@ -171,7 +175,7 @@ pub(super) fn exchange(s: &State, p: Palette, narrow: bool) -> El {
                     } else {
                         40.
                     })
-                    .radius(10.)
+                    .radius(crate::styles::CONTROL_RADIUS)
                     .center_y()
                     .gap(10.)
                     .px(10.),

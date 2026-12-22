@@ -10,13 +10,29 @@
     - [x] Open my first outline
     - [ ] Write down one thing I want to do today
     - [ ] Break it down into two small steps
+  - ## Try an inline search (/query)
+    - Type /query on an empty line, press Enter and add a search term. Press Enter again to see the results below.
+    - {{query is:todo is:open}}
+    - Check a task here and see what changes in the original list. Click the search terms to edit them or the magnifier to fold the results.
   - ## Explore further  [id:tools]
+    - Edit an equation  [collapsed]
+      - Click $x^2+y^2=r^2$ and change r to 5 in the source bar. Press Enter to apply or Esc to cancel.
+      - Type /math for inline math or /display_math for a standalone equation.
+    - Select several items  [collapsed]
+      - Hold Shift and use the arrow keys to extend a selection. Press Ctrl + D to duplicate the branch.
+      - Use Ctrl + C and Ctrl + V to copy and paste. Ctrl + Shift + C copies plain text.
     - Click this dot to open a page  [collapsed, id:page]
       - Now there's just one branch in view.
       - Use the path at the top to go back to your outline.
+    - Reuse items and searches  [collapsed]
+      - Save a branch as a template from its menu. Type /templates to set an abbreviation, then type / and the abbreviation to insert a copy.
+      - Type /mirror and pick an item. Editing the mirror also updates the original.
+      - Press Ctrl + K to search. Star your query to reopen it from the sidebar.
     - Keyboard shortcuts  [collapsed]
       - Enter adds a bullet. Shift + Enter starts a new line.
       - Tab indents. Shift + Tab brings a bullet back one level.
       - Ctrl + Enter toggles completion.
+      - Alt + Enter opens the note. Press it again to return to the item.
+      - Ctrl + ↑ folds a branch. Ctrl + ↓ opens it again.
       - Ctrl + K opens search. Ctrl + Shift + K shows all commands.
     - Type `/` for formats or `[[` to link to [today's list](flowie:@tasks)

@@ -61,6 +61,7 @@ struct Session {
     driver: SyncDriver,
     live: Arc<AtomicBool>,
     initial_pull: bool,
+    pending: bool,
     tutorial: Option<String>,
 }
 
@@ -200,19 +201,46 @@ fn attach(s: &mut State, mut driver: SyncDriver, live: Arc<AtomicBool>) {
     let tutorial = if s.doc.ws.cursor().is_none() { s.doc.untouched_tutorial() } else { None };
     // Require a successful first read before posting any local notes or image data.
     driver.hold_saves();
-    s.sync.session = Some(Session { driver, live, initial_pull: true, tutorial });
+    s.sync.session = Some(Session { driver, live, initial_pull: true, pending: false, tutorial });
     pump(s);
+}
+
+fn composing(s: &State) -> bool {
+    s.fields.values().any(TextEdit::is_composing) || s.math.as_ref().is_some_and(crate::formula::Draft::is_composing)
+}
+
+/// Cancelling an IME need not write to the document. Rune polls after input,
+/// so a completed fetch can resume without waiting for a subsequent edit.
+pub(crate) fn resume(s: &mut State, _: f64, _: &mut Tx) -> bool {
+    let Some(session) = &s.sync.session else { return false };
+    if !session.pending || composing(s) || (s.math.is_some() && session.tutorial.is_some()) {
+        return false;
+    }
+    pump(s);
+    true
 }
 
 /// Called on the application thread after local writes and by the two driver's wake callbacks.
 pub(crate) fn pump(s: &mut State) {
+    if s.sync.session.is_none() {
+        return;
+    }
+    // Workspace holds changes to the edited record itself. An ancestor being
+    // moved or a mirror being retargeted can still unmount a live composition.
+    let paused = composing(s);
     let Some(session) = s.sync.session.as_mut() else { return };
+    session.pending = paused;
+    if paused {
+        return;
+    }
     let before = s.doc.ws.sync.prefs_revision();
     let mut changed = session.driver.pump(&mut s.doc.ws);
     if session.initial_pull && session.driver.caught_up() {
-        // The document engine checks again that the tutorial is still untouched. Avoid
-        // removing a row under a live composition that has not reached the document yet.
-        if session.tutorial.is_none() || !s.fields.values().any(TextEdit::is_composing) {
+        // Never discard a freshly seeded tutorial under a formula draft that
+        // has not reached the document yet.
+        if session.tutorial.is_some() && s.math.is_some() && session.driver.received() != 0 {
+            session.pending = true;
+        } else {
             if let Some(id) = session.tutorial.take()
                 && session.driver.received() != 0
                 && tutorial::matches_seed(&s.doc, s.prefs.zh, &id)

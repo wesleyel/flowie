@@ -208,6 +208,7 @@ mod tests {
     fn rune_clock_moves_the_sun_birds_and_lake_then_stops() {
         use rune::{Env, Runtime, time::UNIX_EPOCH};
         let mut state = State::demo();
+        state.prefs.landscape = true;
         state.prefs.dark = false;
         let mut rt = Runtime::new(state, crate::view, (1100., 710.), Env::new(true, 1.));
         rt.set_strict_keys(true);

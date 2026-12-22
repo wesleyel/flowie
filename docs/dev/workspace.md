@@ -88,3 +88,4 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 - External companion repositories (referenced via environment variables in `.env` — see `.env.example`):
   - `$FLOWIE_SITE_DIR`: Astro + Starlight website and bilingual documentation at <https://flowie.org>.
   - `$FLOWIE_PRIVATE_DIR`: private App Store metadata, store screenshot framing, and `fastlane` release tooling.
+| `flowie-rune` | Cross-platform Rune preview for desktop, browser and mobile. Uses `flowie-doc` for the active document, `flowie-editor` for editing, `mathglyph` for formula layout and `scrollmap` for variable-height rows. Rune shapes, paints and hit-tests text. The production GPUI targets remain available for comparison. |

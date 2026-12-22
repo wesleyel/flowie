@@ -5,18 +5,18 @@ use flowie_doc::api::Outline;
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, runtime::api::RuntimeConfig};
 use storage::Storage;
 
-type Window = Runtime<State>;
+pub(crate) type Window = Runtime<State>;
 
-fn empty() -> State {
+pub(crate) fn empty() -> State {
     let mut s = State::new(Storage::default(), Outline::in_memory(), false);
     s.prefs.zh = true;
     s
 }
-fn frame(rt: &mut Window) {
+pub(crate) fn frame(rt: &mut Window) {
     rt.frame(1. / 60.);
     rt.frame(1. / 60.);
 }
-fn window(state: State, size: (f32, f32)) -> Window {
+pub(crate) fn window(state: State, size: (f32, f32)) -> Window {
     let mut rt = Runtime::new(state, view, size, Env::new(true, 1.));
     rt.configure(RuntimeConfig { on_key_capture: Some(State::keys), ..Default::default() });
     rt.set_strict_keys(true);
@@ -24,7 +24,7 @@ fn window(state: State, size: (f32, f32)) -> Window {
     frame(&mut rt);
     rt
 }
-fn click(rt: &mut Window, key: &str) {
+pub(crate) fn click(rt: &mut Window, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing control {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -32,17 +32,17 @@ fn click(rt: &mut Window, key: &str) {
     rt.pointer_up(x, y);
     frame(rt);
 }
-fn stroke(rt: &mut Window, key: Key, mods: Mods) {
+pub(crate) fn stroke(rt: &mut Window, key: Key, mods: Mods) {
     rt.key(KeyEvent { key, mods });
     frame(rt);
 }
-fn key(rt: &mut Window, k: Key) {
+pub(crate) fn key(rt: &mut Window, k: Key) {
     stroke(rt, k, Mods::default());
 }
-fn command(rt: &mut Window, c: char) {
+pub(crate) fn command(rt: &mut Window, c: char) {
     stroke(rt, Key::Command(c), Mods { cmd: true, ctrl: true, ..Mods::default() });
 }
-fn commit(rt: &mut Window, t: &str) {
+pub(crate) fn commit(rt: &mut Window, t: &str) {
     rt.ime(Ime::Commit(t.into()));
     frame(rt);
 }

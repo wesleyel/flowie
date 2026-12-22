@@ -3,6 +3,7 @@ use crate::{
     State,
     overlays::Panel,
     styles::{Palette, font, icon},
+    window::{Frame, HEADER_HEIGHT},
 };
 use rune::{Color, Cursor, El, Tx, col, el, row, spacer, text};
 
@@ -49,7 +50,7 @@ pub(crate) fn action(base: El, label: &str, p: Palette) -> El {
 }
 pub(crate) fn control(key: &str, label: &str, name: &str, p: Palette, touch: bool) -> El {
     let size = if touch { 44. } else { 33. };
-    action(el().key(key.to_owned()).size(size, size).radius(9.).center(), label, p).child(icon(
+    action(el().key(key.to_owned()).size(size, size).radius(crate::styles::CONTROL_RADIUS).center(), label, p).child(icon(
         name,
         if touch { 18. } else { 16.5 },
         p.muted,
@@ -58,9 +59,10 @@ pub(crate) fn control(key: &str, label: &str, name: &str, p: Palette, touch: boo
 fn path(s: &State, p: Palette, m: Metrics) -> El {
     let mut path = row().key("path").center_y().min_w(0.).shrink().gap(3.);
     let mut crumb = |key: String, id: Option<String>, label: &str| {
-        let cell = action(row().key(key).max_w(152.).min_w(36.).shrink().center_y().h(30.).px(5.).radius(8.), label, p)
-            .child(text(label.to_owned()).font(font(14., 450.)).color(p.muted).shrink().truncate())
-            .on_press(move |s: &mut State, tx: &mut Tx| s.go(id.clone(), tx));
+        let cell =
+            action(row().key(key).max_w(152.).min_w(36.).shrink().center_y().h(30.).px(5.).radius(crate::styles::CONTROL_RADIUS), label, p)
+                .child(text(label.to_owned()).font(font(14., 450.)).color(p.muted).shrink().truncate())
+                .on_press(move |s: &mut State, tx: &mut Tx| s.go(id.clone(), tx));
         path = std::mem::replace(&mut path, row()).child(cell).child(icon("chevron-right", 12., p.faint));
     };
     if !m.narrow && (s.root.is_some() || s.trash) {
@@ -81,7 +83,15 @@ fn path(s: &State, p: Palette, m: Metrics) -> El {
     }
     path.child(
         action(
-            row().key("path-actions").shrink().min_w(0.).px(6.).h(if m.touch { 44. } else { 32. }).radius(8.).center_y().gap(6.),
+            row()
+                .key("path-actions")
+                .shrink()
+                .min_w(0.)
+                .px(6.)
+                .h(if m.touch { 44. } else { 32. })
+                .radius(crate::styles::CONTROL_RADIUS)
+                .center_y()
+                .gap(6.),
             s.tr("Open commands", "打开命令菜单"),
             p,
         )
@@ -91,28 +101,50 @@ fn path(s: &State, p: Palette, m: Metrics) -> El {
     )
 }
 
-pub(crate) fn header(s: &State, p: Palette, m: Metrics) -> El {
-    if let Some(f) = s.find.as_ref() {
-        return crate::find::bar(s, f, p, m);
-    }
-    if m.narrow && (!s.selected.is_empty() || (s.editing.is_some() && s.editing != s.root)) {
-        return crate::touch::toolbar(s, p, m);
-    }
-    if !s.selected.is_empty() {
-        return row().w_full().h(if m.touch { 52. } else { 56. }).center().px(3.).child(toolbar(s, p, m).max_w(740.));
-    }
+pub(crate) fn header(s: &State, p: Palette, page: Metrics, frame: Frame) -> (El, Option<El>) {
+    // Reserve a strip to drag even if every action is visible. Only the
+    // header sees the reduced width; reading and drag guides stay put.
+    let drag = if frame.desktop() { 24. } else { 0. };
+    let width = (frame.available(page.width) - drag).max(0.);
+    let tight = frame.desktop() && width < 320.;
+    let narrow = page.narrow || page.touch && width < 510.;
+    let m = Metrics::new(width, page.height, narrow, page.touch && !tight, page.rail);
+    let batch = !s.selected.is_empty();
+    let mut bottom = None;
+    let bar = if let Some(f) = s.find.as_ref() {
+        crate::find::bar(s, f, p, m)
+    } else if (narrow && batch) || (page.narrow && s.math.is_none() && s.editing.is_some() && s.editing != s.root) {
+        if tight {
+            // A snapped desktop window can have just 180 pt beside its caption
+            // buttons. Keep all 44 pt targets and the first row's position.
+            bottom = Some(crate::touch::toolbar(s, p, page));
+            navigation(s, p, m)
+        } else {
+            crate::touch::toolbar(s, p, m)
+        }
+    } else if batch {
+        row().w_full().h(HEADER_HEIGHT).center().px(3.).child(toolbar(s, p, m).max_w(740.))
+    } else {
+        navigation(s, p, m)
+    };
+    let content = if frame.desktop() { col().w_full().pr(drag).child(bar) } else { bar };
+    (frame.header("window-bar", content), bottom)
+}
+
+fn navigation(s: &State, p: Palette, m: Metrics) -> El {
     let mut bar = row()
         .key("page-header")
         .role("toolbar")
         .label(s.tr("Page actions", "页面操作"))
         .w_full()
-        .h(if m.touch { 52. } else { 56. })
-        .px(if m.touch { 5. } else { 16. })
-        .gap(if m.touch { 0. } else { 3. })
+        .h(HEADER_HEIGHT)
+        .px(if m.touch || m.narrow { 5. } else { 12. })
+        .gap(if m.touch || m.narrow { 0. } else { 3. })
         .center_y();
     let button = |key, help, glyph| control(key, help, glyph, p, m.touch);
     {
-        bar = bar.child(button("show-navigation", s.tr("Open sidebar", "展开侧栏"), "panel-left").on_press(State::toggle_sidebar));
+        let label = if m.rail { s.tr("Hide sidebar", "收起侧栏") } else { s.tr("Open sidebar", "展开侧栏") };
+        bar = bar.child(button("show-navigation", label, "panel-left").on_press(State::toggle_sidebar));
     }
     let back = !s.back.is_empty() || s.root.is_some() || s.trash;
     if !m.narrow || back {
@@ -133,7 +165,10 @@ pub(crate) fn header(s: &State, p: Palette, m: Metrics) -> El {
                 .on_press(|s: &mut State, tx: &mut Tx| s.move_history(false, tx)),
         );
     }
-    bar = bar.child(path(s, p, m)).child(spacer());
+    if m.width >= 204. {
+        bar = bar.child(path(s, p, m));
+    }
+    bar = bar.child(spacer());
     if !m.rail {
         bar = bar.child(button("find", s.tr("Search", "搜索"), "search").on_press(|s: &mut State, tx: &mut Tx| s.open(Panel::Search, tx)));
     }
@@ -149,8 +184,9 @@ pub(crate) fn header(s: &State, p: Palette, m: Metrics) -> El {
         }
     }
     if !m.narrow && m.width > 625. {
-        if s.filter.is_empty() && s.rows.iter().any(|r| r.has_children) {
-            let folded = !s.rows.iter().any(|r| r.depth > 0);
+        if s.filter.is_empty()
+            && let Some(folded) = s.folded
+        {
             let tooltip = if folded { s.tr("Expand all", "展开全部") } else { s.tr("Show top level", "仅看第一级") };
             bar = bar.child(
                 button("show-levels", tooltip, if folded { "list-chevrons-up-down" } else { "list-chevrons-down-up" })
@@ -178,7 +214,7 @@ pub(crate) fn header(s: &State, p: Palette, m: Metrics) -> El {
             icon("star", 17., p.muted)
         };
         bar = bar.child(
-            action(el().key("star-page").size(size, size).radius(9.).center(), label, p)
+            action(el().key("star-page").size(size, size).radius(crate::styles::CONTROL_RADIUS).center(), label, p)
                 .child(star)
                 .on_press(move |s: &mut State| s.toggle_star(&id)),
         );
@@ -246,7 +282,7 @@ pub(crate) fn notice(s: &State, cx: &rune::Cx<State>, p: Palette, m: Metrics) ->
         .py(2.)
         .gap(7.)
         .border(1., p.line)
-        .radius(12.)
+        .radius(crate::styles::MENU_RADIUS)
         .fill(p.paper)
         .shadow(3., 13., Color::BLACK.alpha(if p.dark { 0.25 } else { 0.095 }))
         .child(icon(glyph, 16., ink))
@@ -254,13 +290,17 @@ pub(crate) fn notice(s: &State, cx: &rune::Cx<State>, p: Palette, m: Metrics) ->
     if let Some(rev) = undo {
         let label = s.tr("Undo", "撤销");
         card = card.child(
-            action(row().key("undo-notice").h(if m.touch { 44. } else { 31. }).min_w(44.).center().radius(8.), label, p)
-                .child(text(label).font(font(14., 580.)).color(p.accent))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if rev == s.doc.ws.tree.revision() {
-                        s.undo(tx)
-                    }
-                }),
+            action(
+                row().key("undo-notice").h(if m.touch { 44. } else { 31. }).min_w(44.).center().radius(crate::styles::CONTROL_RADIUS),
+                label,
+                p,
+            )
+            .child(text(label).font(font(14., 580.)).color(p.accent))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if rev == s.doc.ws.tree.revision() {
+                    s.undo(tx)
+                }
+            }),
         );
     }
     Some(card.child(control("close-notice", s.tr("Dismiss", "关闭"), "x", p, m.touch).on_press(|s: &mut State| {
@@ -283,9 +323,6 @@ fn toolbar(s: &State, p: Palette, m: Metrics) -> El {
         .px(4.)
         .center_y()
         .gap(if m.width < 600. { 0. } else { 4. })
-        .radius(13.)
-        .border(1., p.line)
-        .fill(p.paper)
         .child(text(count).font(font(14., 550.)).color(p.accent).px(8.).shrink().truncate())
         .child(spacer());
     for (key, icon, label) in [
@@ -304,7 +341,7 @@ fn toolbar(s: &State, p: Palette, m: Metrics) -> El {
         );
     }
     tools.child(spacer()).child(control("toolbar-done", s.tr("Done", "完成"), "x", p, m.touch).on_press(|s: &mut State, tx: &mut Tx| {
-        s.selected.clear();
+        s.clear_selection();
         s.settle();
         tx.blur();
     }))

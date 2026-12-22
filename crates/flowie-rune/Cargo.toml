@@ -30,8 +30,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "221df8e8f2e0a0200bbbc
     "virtual-list", "svg", "web-browser", "png", "jpeg"
 ] }
 flowie-doc = { path = "../flowie-doc", default-features = false }
+flowie-editor.workspace = true
 flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
 mathglyph.workspace = true
+scrollmap.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

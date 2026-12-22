@@ -1,14 +1,23 @@
-//! Read-only equations in the outline. Activating the row swaps it for the
-//! same text editor as a normal item. No replacement characters enter the model.
+//! Rune's inline boxes own geometry, wrapping, focus and hit testing. Their
+//! authored LaTeX remains inspectable in the normal row editor at all times.
+mod active;
+mod bar;
+#[cfg(test)]
+mod interaction;
+mod raster;
+mod session;
 mod vector;
 
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use flowie_core::markup::Kind;
 use flowie_doc::utf16::to_utf16;
 use rune::{Cursor, El, InlineBox, TextStyle, Tx, row, text};
 
 use crate::{State, edit::field, markup, styles::Palette};
+pub(crate) use active::{decorate_input, mark_field};
+pub(crate) use bar::bar;
+pub(crate) use session::{Draft, can_close, dollar, keys, previewing, shortcut, slash};
 pub(crate) use vector::Cache;
 use vector::Drawing;
 
@@ -38,9 +47,9 @@ fn equations(cache: &Cache, raw: &str, note: bool, size: f32, p: Palette, comple
     items
 }
 
-fn from_display(mut index: usize, hidden: &[Range<usize>]) -> usize {
+fn from_display(mut index: usize, hidden: &[Range<usize>], before: Option<usize>) -> usize {
     for range in hidden {
-        if index < range.start {
+        if index < range.start || before == Some(range.start) && index == range.start {
             break;
         }
         index += range.len();
@@ -71,8 +80,10 @@ fn surface(drawing: Drawing, width: f32) -> El {
     }
 }
 
-fn edit_button(base: El, s: &State, p: Palette, source: &str, id: &str, note: bool, end: usize) -> El {
+fn edit_button(base: El, s: &State, p: Palette, source: &str, id: &str, note: bool, span: Range<usize>, display: bool) -> El {
     let id = id.to_owned();
+    let menu_id = id.clone();
+    let menu_span = span.clone();
     let edit = s.tr("Edit formula", "编辑公式");
     base.role("button")
         .label(format!("{edit} · {source}"))
@@ -85,16 +96,37 @@ fn edit_button(base: El, s: &State, p: Palette, source: &str, id: &str, note: bo
         .press_on_return()
         .tab_always(true)
         .focus_ring(1.5, -1., p.accent)
-        .on_press(move |s: &mut State, tx: &mut Tx| edit_at(s, tx, &id, note, Some(end)))
+        .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| {
+            session::press(s, &menu_id, note, menu_span.clone(), display, true, tx);
+        })
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            session::press(s, &id, note, span.clone(), display, false, tx);
+        })
 }
 
-/// Called only for inactive, non-code fields. None keeps Flowie's normal
-/// text input, including when all equations have unsupported syntax or glyphs.
+/// Substitute only in the presentation string. The same parser, inline slots
+/// and glyph cache shape the committed row and each live preview.
 pub(crate) fn preview(s: &State, id: &str, raw: &str, note: bool, style: TextStyle, p: Palette, completed: bool, max_w: f32) -> Option<El> {
+    let draft = s.math.as_ref().filter(|d| d.id == id && d.note == note && d.matches(s));
+    let projected;
+    let raw = if let Some(d) = draft {
+        let mut updated = raw.to_owned();
+        updated.replace_range(d.range.clone(), d.projected());
+        projected = updated;
+        &projected
+    } else {
+        raw
+    };
     if !raw.contains('$') || raw.len() > 65_536 {
         return None;
     }
     let mut items = equations(&s.formulas, raw, note, style.size, p, completed, max_w);
+    if let Some(d) = draft
+        && let Some(eq) = items.iter_mut().find(|eq| eq.full.start == d.range.start)
+    {
+        let color = if d.issue.is_some() { p.danger } else { p.accent };
+        eq.drawing.element = eq.drawing.element.clone().radius(4.).fill(color.alpha(0.065)).border(1., color.alpha(0.48));
+    }
     let only = items.first()?;
     let key = field(id, note);
     if items.len() == 1 && raw.trim() == &raw[only.full.clone()] {
@@ -105,7 +137,7 @@ pub(crate) fn preview(s: &State, id: &str, raw: &str, note: bool, style: TextSty
             base = base.center();
         }
         let base = base.child(surface(eq.drawing, max_w));
-        return Some(edit_button(base, s, p, &raw[eq.source.clone()], id, note, eq.source.end));
+        return Some(edit_button(base, s, p, &raw[eq.source], id, note, eq.full, eq.display));
     }
 
     let ink = if note || completed { p.muted } else { p.text };
@@ -115,20 +147,42 @@ pub(crate) fn preview(s: &State, id: &str, raw: &str, note: bool, style: TextSty
     for eq in items {
         let slot = InlineBox::new(eq.drawing.width.min(max_w), eq.drawing.height).baseline(eq.drawing.baseline);
         let base = surface(eq.drawing, max_w).key(format!("{key}-formula-{}", eq.full.start));
-        let child = edit_button(base, s, p, &raw[eq.source.clone()], id, note, eq.source.end);
+        let child = edit_button(base, s, p, &raw[eq.source], id, note, eq.full.clone(), eq.display);
         line = line.inline(eq.full.start, slot, child);
     }
 
     let id = id.to_owned();
     Some(line.cursor(Cursor::Text).on_press(move |s: &mut State, tx: &mut Tx| {
         let Some(point) = tx.press_point() else {
-            edit_at(s, tx, &id, note, None);
+            if session::leave(s, &id, note, tx).is_some() {
+                edit_at(s, tx, &id, note, None);
+            }
             return;
         };
         let id = id.clone();
         let hidden = hidden.clone();
+        // Both visual edges of an inline box share one display byte offset.
+        // Resolve that ambiguity using the actual drawn box, after wrapping,
+        // transforms and scrolling. Rune supplies the text hit in the same Tx.
+        let before = Rc::new(Cell::new(None));
+        let (x, y) = (point.window_x, point.window_y);
+        for span in &ranges {
+            let start = span.start;
+            let before = Rc::clone(&before);
+            tx.read_presented(format!("{key}-formula-{start}"), move |_: &mut State, rect, _| {
+                if let Some(([left, top, width, height], _)) = rect
+                    && (y < top || y < top + height && x < left + width * 0.5)
+                    && before.get().is_none()
+                {
+                    before.set(Some(start));
+                }
+            });
+        }
         tx.text_offset_at(key.clone(), point.window_x, point.window_y, move |s: &mut State, index, tx| {
-            edit_at(s, tx, &id, note, index.map(|i| from_display(i, &hidden)));
+            let Some(index) = index else { return };
+            let byte = from_display(index, &hidden, before.get());
+            let Some(map) = session::leave(s, &id, note, tx) else { return };
+            edit_at(s, tx, &id, note, Some(map.byte(byte)));
         });
     }))
 }
@@ -157,6 +211,11 @@ mod tests {
         assert!(vector::draw(cache, r"\text{速度}=\frac{\text{距离}}{t}", false, 17., 320., p.text, false).is_some());
         assert!(vector::draw(cache, source, false, 17., f32::NAN, p.text, false).is_none());
         assert!(vector::draw(cache, &"x".repeat(4097), false, 17., 520., p.text, false).is_none());
+        // Active fields use an image of the same vector drawing, including
+        // fraction rules, roots, baselines and the completion strike.
+        for raw in [source, r"\frac{\sqrt{x^2+y^2}}{2}", "x+1"] {
+            assert!(vector::input(cache, raw, false, 17., 520., p.text, true).is_some(), "{raw}");
+        }
     }
 
     #[test]
@@ -181,12 +240,13 @@ mod tests {
         let (x3, _) = rt.find("edit-sample-link-0").unwrap();
         assert!(x1 < x2 && x2 < x3);
         let hidden = [0..2, 8..10, 11..16];
-        assert_eq!(from_display(3, &hidden), 5);
-        assert_eq!(from_display(7, &hidden), 16);
+        assert_eq!(from_display(3, &hidden, None), 5);
+        assert_eq!(from_display(7, &hidden, Some(11)), 11);
+        assert_eq!(from_display(7, &hidden, None), 16);
     }
 
     #[test]
-    fn pressing_display_math_opens_exact_source_before_closing_dollars() {
+    fn pressing_display_math_selects_the_source_and_keeps_the_body_caret_outside_the_formula() {
         const RAW: &str = r"$$\frac{1}{2} + \sqrt{x}$$";
         fn view(s: &State, _: &mut Cx<State>) -> El {
             let id = s.rows[0].id.clone();
@@ -212,6 +272,8 @@ mod tests {
         rt.frame(1. / 60.);
         let edit = &rt.state.fields[&key];
         assert_eq!(edit.text, RAW);
-        assert_eq!(edit.range(), (RAW.len() - 2, RAW.len() - 2));
+        assert_eq!(edit.range(), (RAW.len(), RAW.len()));
+        let draft = rt.state.math.as_ref().unwrap();
+        assert_eq!(draft.edit.selected(), &RAW[2..RAW.len() - 2]);
     }
 }

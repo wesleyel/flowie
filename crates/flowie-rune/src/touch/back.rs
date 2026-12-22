@@ -39,8 +39,7 @@ fn commit(s: &mut State, tx: &mut Tx) -> bool {
         if s.touch_more {
             s.touch_more = false;
         } else {
-            s.selected.clear();
-            s.selection_anchor = None;
+            s.clear_selection();
         }
     } else if s.editing.is_some() {
         // iOS has no Android-style fallback Escape after a leading-edge pan.

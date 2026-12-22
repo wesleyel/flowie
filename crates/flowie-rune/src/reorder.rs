@@ -99,18 +99,6 @@ impl Branch {
     }
 }
 
-impl Metrics {
-    pub(crate) fn step(self) -> f32 {
-        if self.narrow { 21. } else { 27. }
-    }
-    pub(crate) fn offset(self, depth: u16) -> f32 {
-        self.step() * f32::from(depth).min(((self.reading - 222.) / self.step()).clamp(1., 24.))
-    }
-    pub(crate) fn axis(self) -> f32 {
-        if self.narrow { 16. } else { 36. }
-    }
-}
-
 fn locate(s: &State, src: &Branch, key: &str, point: PointerEvent, m: Metrics) -> Option<(Guide, DropPlace)> {
     if src.origin != Origin::Outline || !src.live(s) {
         return None;
@@ -120,17 +108,11 @@ fn locate(s: &State, src: &Branch, key: &str, point: PointerEvent, m: Metrics) -
     let gap = if before { i } else { i + 1 };
     let previous = gap.checked_sub(1).and_then(|k| s.rows.get(k));
     let next = s.rows.get(gap);
-    let requested = ((point.x - m.axis()) / m.step()).round().max(0.) as u16;
+    let above = previous.map_or(0, |r| r.depth);
+    let requested = m.outline_grid(s.prefs.font_size).drop_depth(above, point.x);
     let place = s
         .doc
-        .drop_place(
-            s.root.as_deref(),
-            Some(&src.id),
-            previous.map(|r| r.id.as_str()),
-            previous.map_or(0, |r| r.depth),
-            next.map(|r| r.depth),
-            requested,
-        )
+        .drop_place(s.root.as_deref(), Some(&src.id), previous.map(|r| r.id.as_str()), above, next.map(|r| r.depth), requested)
         .ok()??;
     Some((Guide::Gap { target: key.into(), above: before, depth: place.depth }, place))
 }
@@ -306,7 +288,9 @@ pub(crate) fn destination(mut line: El, s: &State, r: &RowView, p: Palette, m: M
     if let Some(Guide::Gap { target, above, depth }) = &s.guide
         && target == &r.id
     {
-        let left = m.axis() + m.offset(*depth);
+        let previous_depth =
+            if *above { s.row_by_id.get(target).and_then(|i| i.checked_sub(1)).map_or(0, |i| s.rows[i].depth) } else { r.depth };
+        let left = m.outline_grid(s.prefs.font_size).drop_axis(previous_depth, *depth);
         let top = above.then_some(0.);
         let bottom = (!above).then_some(0.);
         line = line.child(

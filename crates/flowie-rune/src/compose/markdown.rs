@@ -6,7 +6,7 @@ use flowie_core::{
     io::{self, Item},
 };
 
-pub(super) fn recognize(before: &str, after: &str) -> Option<Vec<Item>> {
+pub(crate) fn recognize(before: &str, after: &str) -> Option<Vec<Item>> {
     // Match the whole line when the final space arrives. Do not consume a
     // leading "- " because it may be the beginning of "- [ ] ".
     if after.len() <= 6

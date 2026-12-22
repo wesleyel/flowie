@@ -15,6 +15,8 @@ use rune::{TextEdit, Tx};
 use crate::{State, overlays::Panel};
 
 mod editor;
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) mod global;
 mod images;
 mod sheet;
 #[cfg(test)]
@@ -137,7 +139,40 @@ pub(crate) fn available(s: &State) -> bool {
     s.overlay.allows_capture() && clean(s)
 }
 
+pub(crate) fn can_close(s: &State) -> bool {
+    // A recorded draft is already part of the journal. Its final write is
+    // guarded by the normal document flush, including retries on failure.
+    s.capture.document != s.doc.ws.tree.instance_id() || s.capture.recorded.is_some() || !s.capture.busy() && !s.capture.has_items()
+}
+
+pub(crate) fn review_on_close(s: &mut State, tx: &mut Tx) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    s.capture_global.cancel_request();
+    if can_close(s) {
+        return;
+    }
+    // Never evict a formula, another modal, or a live composition. A hidden
+    // draft can be reviewed once the editor becomes available again.
+    if !s.overlay.visible() && available(s) {
+        present(s, tx);
+    }
+    let warning = s.tr("Save or clear the Quick Capture draft before closing.", "请先保存或清空快捷录入草稿，再关闭窗口。");
+    if s.overlay.capture_open() {
+        s.capture.notice.get_or_insert_with(|| warning.to_owned());
+    } else {
+        s.hint(warning);
+    }
+}
+
 pub(crate) fn open(s: &mut State, tx: &mut Tx) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    if !global::local(s) {
+        return;
+    }
+    present(s, tx);
+}
+
+fn present(s: &mut State, tx: &mut Tx) {
     if s.overlay.capture_open() {
         dismiss(s, tx);
         return;

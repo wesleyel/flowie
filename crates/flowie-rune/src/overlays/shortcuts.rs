@@ -5,6 +5,8 @@ use rune::{Align, Chord, ChordKey, ChordMod, El, InputMode, Key, KeyEvent, KeyPl
 use super::{Action, Palette, Panel, State, clickable, font, heading_with_action, icon, icon_button, label, rule, scrollable, surface};
 use crate::edit::keys::custom::{self, Rejection};
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+mod global;
 #[cfg(test)]
 mod tests;
 
@@ -221,7 +223,13 @@ fn list(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             let mut display = keys.iter().map(|k| k.label_on(platform)).collect::<Vec<_>>().join(" / ");
             if !query.is_empty() {
                 let strokes = keys.iter().map(|&k| custom::stroke(k, platform)).collect::<Vec<_>>().join(" ");
-                if !matches(&query, &format!("{} {} {id} {display} {strokes} {}", item.en, item.zh, strokes.replace('-', "+"))) {
+                let extra = if cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux")) && action == Action::QuickCapture
+                {
+                    "global hotkey 全局快捷键"
+                } else {
+                    ""
+                };
+                if !matches(&query, &format!("{} {} {id} {display} {strokes} {} {extra}", item.en, item.zh, strokes.replace('-', "+"))) {
                     continue;
                 }
             }
@@ -244,6 +252,10 @@ fn list(s: &State, p: Palette, w: f32, narrow: bool) -> El {
             )
             .on_press(move |s: &mut State, tx: &mut Tx| begin(s, record, tx));
             contents = contents.child(row);
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            if action == Action::QuickCapture {
+                contents = contents.child(global::controls(s, p, narrow));
+            }
             total += 1;
         }
     }
@@ -291,10 +303,17 @@ pub(super) fn sheet(s: &State, p: Palette, w: f32, narrow: bool) -> El {
     let title = Action::Help.item(s).label(s);
     // Reset applies to all commands, including those outside the current
     // search. Keep it in the header, separate from clearing the search field.
-    let reset = (s.overlay.recording.is_none() && s.prefs.shortcuts.customized(KeyPlatform::current())).then(|| {
+    let customized = s.prefs.shortcuts.customized(KeyPlatform::current());
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let customized = customized || s.prefs.quick_capture_global;
+    let reset = (s.overlay.recording.is_none() && customized).then(|| {
         button("shortcut-reset-all", s.tr("Reset all", "全部恢复"), p).w(82.).h(if narrow { 44. } else { 34. }).on_press(
             |s: &mut State, tx: &mut Tx| {
                 s.prefs.shortcuts.reset(tx.key_platform());
+                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                {
+                    s.prefs.quick_capture_global = false;
+                }
                 s.save_preferences();
                 tx.focus(FILTER, false);
             },

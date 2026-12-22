@@ -88,7 +88,7 @@ fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let primary = |key| Chord::new(key).with(Primary);
     if Action::from_event(s, event, tx) == Some(Action::QuickCapture) {
         if !tx.key_repeat() {
-            dismiss(s, tx);
+            super::open(s, tx);
         }
         return true;
     }

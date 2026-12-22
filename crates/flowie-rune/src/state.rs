@@ -37,6 +37,8 @@ pub(crate) struct Prefs {
     pub recent_searches: Vec<String>,
     #[serde(skip_serializing_if = "ShortcutPrefs::is_empty")]
     pub(crate) shortcuts: ShortcutPrefs,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) quick_capture_global: bool,
     pub last: Option<String>,
 }
 impl Default for Prefs {
@@ -60,6 +62,8 @@ impl Default for Prefs {
             recent: Vec::new(),
             recent_searches: Vec::new(),
             shortcuts: ShortcutPrefs::default(),
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            quick_capture_global: false,
             last: None,
         }
     }
@@ -116,6 +120,8 @@ pub struct State {
     pub(crate) doc: Outline,
     pub(crate) store: Storage,
     pub(crate) capture: crate::capture::Capture,
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) capture_global: crate::capture::global::Global,
     pub(crate) sync: crate::sync::Sync,
     pub(crate) prefs: Prefs,
     pub(crate) root: Option<String>,
@@ -228,6 +234,8 @@ impl State {
         let recent = prefs.recent.iter().filter(|id| doc.bullet(id).is_ok()).cloned().collect();
         let mut state = Self {
             capture: Default::default(),
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            capture_global: Default::default(),
             sync: Default::default(),
             app_handle: None,
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -335,6 +343,8 @@ impl State {
 
     pub(crate) fn shutdown(&mut self) {
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        crate::capture::global::shutdown(self);
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         crate::agent::stop(self);
         self.transfers = Default::default();
         self.capture = Default::default();
@@ -359,11 +369,19 @@ impl State {
     // An interactive close can still be cancelled here. on_close / on_quit
     // also flush for forced shutdowns but cannot keep a failed writer alive.
     pub(crate) fn close_request(&mut self) -> rune::CloseResponse {
-        if self.flush_document() && crate::formula::can_close(self) { rune::CloseResponse::Close } else { rune::CloseResponse::Defer }
+        if self.flush_document() && crate::formula::can_close(self) && crate::capture::can_close(self) {
+            rune::CloseResponse::Close
+        } else {
+            rune::CloseResponse::Defer
+        }
     }
 
     pub(crate) fn quit_request(&mut self) -> rune::QuitResponse {
-        if self.flush_document() && crate::formula::can_close(self) { rune::QuitResponse::Quit } else { rune::QuitResponse::Defer }
+        if self.flush_document() && crate::formula::can_close(self) && crate::capture::can_close(self) {
+            rune::QuitResponse::Quit
+        } else {
+            rune::QuitResponse::Defer
+        }
     }
 
     fn flush_document(&mut self) -> bool {
@@ -401,6 +419,8 @@ impl State {
             self.persist();
         }
         self.save_local();
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        crate::capture::global::changed(self);
     }
 
     fn nav_tree(&mut self) {

@@ -49,6 +49,9 @@ use styles::{Palette, font, icon};
 pub fn app() -> App<State> {
     let app = App::new(AppSpec {
         min_size: Some((320., 360.)),
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        poll: Some(capture::global::poll),
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         poll: Some(sync::resume),
         scenes: &[
             ("light", |s: &mut State| s.prefs.dark = false),
@@ -86,17 +89,27 @@ pub fn app() -> App<State> {
     .on_open_url(links::incoming)
     .on_key_capture(State::keys)
     .on_focus(|s, focused, _| {
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+        s.capture_global.focus(focused);
         if !focused {
             s.flush()
         }
     })
     .on_visibility(|s, visible, _| {
         if !visible {
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            s.capture_global.focus(false);
             s.flush()
         }
     })
-    .on_close_request(|s, _| s.close_request())
-    .on_quit_request(|s, _| s.quit_request())
+    .on_close_request(|s, tx| {
+        capture::review_on_close(s, tx);
+        s.close_request()
+    })
+    .on_quit_request(|s, tx| {
+        capture::review_on_close(s, tx);
+        s.quit_request()
+    })
     .on_close(|s, _| s.shutdown())
     .on_quit(|s, _| s.shutdown())
 }

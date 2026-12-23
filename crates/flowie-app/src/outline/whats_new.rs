@@ -251,7 +251,7 @@ impl Page for WhatsNewPage {
                 // Keep What's New read-only without exposing the outline's toggleable reading-mode pill.
                 np.reading_mode = false;
                 np.root_title = Some(t!("whats_new.title").into());
-                let bar = np.render_outline_top_bar(window, cx);
+                let bar = np.render_outline_top_bar(false, false, window, cx);
                 np.root_title = None;
                 np.reading_mode = true;
                 bar

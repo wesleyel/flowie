@@ -154,7 +154,7 @@ impl NodePage {
             distribute_crumb_max_widths(&widths, tail, width, SEP, ELLIPSIS, home_icon, icon_w, MAX)
         };
         let mut slots: Vec<(Option<NodeId>, String, f32, Option<Vec<NodeId>>)> =
-            vec![(Some(ROOT), labels[0].clone(), home_max, (!home_icon && widths[0] > home_max + 0.5).then(|| vec![levels[0]]))];
+            vec![(Some(levels[0]), labels[0].clone(), home_max, (!home_icon && widths[0] > home_max + 0.5).then(|| vec![levels[0]]))];
         if tail > 1 {
             slots.push((None, "…".into(), ELLIPSIS, Some(levels[1..tail].to_vec())));
         }
@@ -227,7 +227,7 @@ impl NodePage {
             .into_any_element()
     }
 
-    pub fn render_outline_top_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_outline_top_bar(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let collapse = self.title_collapse(cx);
         self.title_collapsed = collapse;
@@ -324,6 +324,22 @@ impl NodePage {
                 });
             }))
         });
+        let history_nav = (!ephemeral).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .child(Self::nav_button("page-home", "house", true, cx, |this, window, cx| {
+                    this.zoom_to_crumb(ROOT, window, cx);
+                }))
+                .child(Self::nav_button("page-back", "arrow-left", can_back, cx, |_, _, cx| {
+                    cx.emit(PageEvent::GoBack);
+                }))
+                .child(Self::nav_button("page-forward", "arrow-right", can_forward, cx, |_, _, cx| {
+                    cx.emit(PageEvent::GoForward);
+                }))
+        });
 
         let max_width = self.config.read(cx).config().content_width.max_px();
         let path_width = {
@@ -355,7 +371,8 @@ impl NodePage {
             let closed_w = SEARCH_CLOSED_W * k;
             widths.push(closed_w + (SEARCH_OPEN_W - closed_w) * search_open);
             let tools_w: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-            let left_tool_w = if !ephemeral { tool_w + gap } else { 0. };
+            let nav_w = 3. * 18. * k + 2. * gap;
+            let left_tool_w = if !ephemeral { tool_w + gap + nav_w + gap } else { 0. };
             self.content_width(window, cx) - 2. * PAD_X - 12. * k - tools_w - left_tool_w
         };
 
@@ -375,11 +392,45 @@ impl NodePage {
                     .items_center()
                     .gap_1()
                     .children(sidebar_toggle)
+                    .children(history_nav)
                     .child(div().flex_1().min_w_0().child(self.render_header_path(collapse, path_width, window, cx))),
             )
             .child(tools.flex_none())
             .into_any_element();
         in_content_column(max_width, bar)
+    }
+
+    fn nav_button(
+        id: &'static str,
+        icon_name: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let scale = theme.ui_scale;
+        let color = if enabled { theme.colors.muted } else { theme.colors.faint };
+        let hover_bg = theme.colors.hover;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .w(px((18. * scale).round()))
+            .h(px((20. * scale).round()))
+            .rounded_sm()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(color)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |d| {
+                d.cursor_pointer().hover(|s| s.bg(hover_bg)).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    on_click(this, window, cx);
+                }))
+            })
+            .child(Icon::new(icon_name).size(SM).color(color))
+            .into_any_element()
     }
 
     pub(super) fn render_page_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -475,10 +526,12 @@ impl NodePage {
 
     pub(super) fn render_header_path(&self, collapse: f32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let color = cx.theme().colors.text;
-        let home_icon = self.root_title.is_none();
-        let mut levels = vec![ROOT];
+        let home_in_toolbar = !self.ephemeral;
+        let home_icon = !home_in_toolbar && self.root_title.is_none();
+        let mut levels = if home_in_toolbar { Vec::new() } else { vec![ROOT] };
         levels.extend(self.session.read(cx).ws.tree.ancestors(self.model.zoom));
-        let full = (collapse < 1.).then(|| self.render_crumbs(&levels, "path-part", color, width, true, home_icon, window, cx));
+        let full = (collapse < 1. && !levels.is_empty())
+            .then(|| self.render_crumbs(&levels, "path-part", color, width, true, home_icon, window, cx));
         let collapsed = (collapse > 0.).then(|| {
             levels.push(self.model.zoom);
             levels.extend(self.top_row_path(cx));

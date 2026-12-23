@@ -12,6 +12,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **UI**
+  - **Back and forward from the note toolbar**: The note toolbar now places Back and Forward buttons right beside Home, so you can revisit an earlier page or move forward again with a click. Arrows fade when there is nowhere to go.
 - **Agent**
   - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
   - **Mirrors, stars and folds on creation**: a new bullet can be a live mirror of another, join the starred list, start folded, or be created as a heading, todo or quote.

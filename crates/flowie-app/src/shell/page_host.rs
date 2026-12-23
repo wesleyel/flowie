@@ -749,4 +749,94 @@ mod tests {
             assert!(h.sidebar.is_expanded(sub));
         });
     }
+
+    #[gpui::test]
+    fn notes_toolbar_history_buttons_follow_and_drive_page_history(cx: &mut gpui::TestAppContext) {
+        use flowie_doc::Workspace;
+        use flowie_ui::config::AppConfig;
+        use flowie_ui::platform;
+        use gpui::{size, Modifiers, VisualTestContext};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+
+        let mut tree = Tree::new();
+        let first = tree.create_at(ROOT, 0, "First");
+        let second = tree.create_at(ROOT, 1, "Second");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = false;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let file_service = cx.new(|cx| FileService::new(std::path::PathBuf::from("/tmp/settings.json"), None, config.clone(), rx, cx));
+        let (host, vcx) = cx.add_window_view(|_, cx| PageHost::new(session, config, file_service, ROOT, HashMap::new(), false, None, cx));
+        vcx.simulate_resize(size(gpui::px(900.), gpui::px(650.)));
+        vcx.run_until_parked();
+
+        let flags = |vcx: &mut VisualTestContext| host.read_with(vcx, |h, _| (h.can_back(), h.can_forward()));
+        let route = |vcx: &mut VisualTestContext| host.read_with(vcx, |h, cx| h.active_route(cx));
+        let click = |vcx: &mut VisualTestContext, selector: &'static str| {
+            let bounds = vcx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} button is rendered"));
+            vcx.simulate_click(bounds.center(), Modifiers::none());
+            vcx.run_until_parked();
+        };
+
+        let home_bounds = vcx.debug_bounds("page-home").expect("Home button is rendered");
+        let back_bounds = vcx.debug_bounds("page-back").expect("Back button is rendered");
+        let forward_bounds = vcx.debug_bounds("page-forward").expect("Forward button is rendered");
+        assert_eq!(home_bounds.size, back_bounds.size);
+        assert_eq!(back_bounds.size, forward_bounds.size);
+        assert_eq!(home_bounds.origin.y, back_bounds.origin.y);
+        assert_eq!(back_bounds.origin.y, forward_bounds.origin.y);
+        let step = back_bounds.origin.x - home_bounds.origin.x;
+        assert!(step > gpui::px(0.));
+        assert_eq!(forward_bounds.origin.x - back_bounds.origin.x, step, "Back and Forward keep the toolbar's even spacing");
+
+        assert_eq!(route(vcx), PageRoute::Node(ROOT));
+        assert_eq!(flags(vcx), (false, false));
+
+        host.update(vcx, |h, cx| h.navigate(PageRoute::Node(first), None, cx));
+        vcx.run_until_parked();
+        assert_eq!(route(vcx), PageRoute::Node(first));
+        assert_eq!(flags(vcx), (true, false));
+
+        host.update(vcx, |h, cx| h.navigate(PageRoute::Node(second), None, cx));
+        vcx.run_until_parked();
+        assert_eq!(route(vcx), PageRoute::Node(second));
+        assert_eq!(flags(vcx), (true, false));
+
+        // Forward has no history yet, so clicking it does nothing.
+        click(vcx, "page-forward");
+        assert_eq!(route(vcx), PageRoute::Node(second));
+        assert_eq!(flags(vcx), (true, false));
+
+        click(vcx, "page-back");
+        assert_eq!(route(vcx), PageRoute::Node(first));
+        assert_eq!(flags(vcx), (true, true));
+
+        click(vcx, "page-forward");
+        assert_eq!(route(vcx), PageRoute::Node(second));
+        assert_eq!(flags(vcx), (true, false));
+
+        click(vcx, "page-back");
+        click(vcx, "page-back");
+        assert_eq!(route(vcx), PageRoute::Node(ROOT));
+        assert_eq!(flags(vcx), (false, true));
+
+        // Back has reached the beginning, so clicking it does nothing.
+        click(vcx, "page-back");
+        assert_eq!(route(vcx), PageRoute::Node(ROOT));
+        assert_eq!(flags(vcx), (false, true));
+
+        click(vcx, "page-forward");
+        assert_eq!(route(vcx), PageRoute::Node(first));
+        assert_eq!(flags(vcx), (true, true));
+
+        // Home stays a working navigation button in the same group.
+        click(vcx, "page-home");
+        assert_eq!(route(vcx), PageRoute::Node(ROOT));
+        assert_eq!(flags(vcx), (true, false));
+    }
 }

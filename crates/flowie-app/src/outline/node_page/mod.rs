@@ -1092,8 +1092,8 @@ impl Page for NodePage {
         PageKeyContext::new(names).with_var("Page", "Node")
     }
 
-    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_outline_top_bar(window, cx)
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_outline_top_bar(can_back, can_forward, window, cx)
     }
 
     fn capture_view_state(&self, cx: &App) -> PageViewState {

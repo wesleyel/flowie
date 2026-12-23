@@ -72,7 +72,7 @@
           可以用 /mirror 把行动项同步放进 [网站改版上线](flowie:@project)，两边修改实时一致。
   - # 参考与完整文档
     - ## 常用速查  [collapsed]
-      - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进，{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
+      - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进（也可以点笔记工具栏 Home 右侧的 Back、Forward 箭头），{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
       - 编辑与整理：{{key:move-up}} / {{key:move-down}} 上下移动条目，Esc 后 Shift-↑/↓ 多选，{{key:move-to}} 移动到页面，{{key:duplicate}} 复制子树，{{key:copy-plain}} 复制纯文本，{{key:redo}} 重做，{{key:delete-bullet}} 移入废纸篓（保留 30 天）
       - 快捷录入与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:settings}} 打开设置（主题、字体、栏宽、快捷键、同步与 MCP）
       - 搜索过滤条件："精确短语"、-排除、#标签、@人名、is:todo、is:open、is:done、is:heading、is:quote、is:code、is:template、has:note、has:image、is:new、changed:7d、date:today、before:2026-12-31、after:today

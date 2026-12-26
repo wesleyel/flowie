@@ -150,6 +150,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.
   - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
+- **iOS**
+  - **Undo after deleting**: The undo message no longer vanishes at once when you delete the bullet you are typing in.
 
 ## [1.2.3] - 2026-12-10
 

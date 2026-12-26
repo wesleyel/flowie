@@ -907,8 +907,6 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     /// The page changed its rows, inside the edit that changed them.
     private func pageChanged(_ change: PageChange) {
-        // Undo would now undo something else than the delete.
-        undoToast.hide()
         let focus = page.focus
         page.focus = nil
         // The row taking the caret takes it first, while the one losing it is still there:
@@ -924,6 +922,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             let shown = order
             read()
             let changed = order.filter { id in before[id].map { $0 != rowsByID[id] } ?? false }
+            // Undo would now undo something else than the delete. A page only read again (the
+            // deleted row stops being edited) leaves it.
+            if order != shown || !changed.isEmpty { undoToast.hide() }
             if focus == nil, order == shown, !changed.isEmpty, changed.allSatisfy({ before[$0]?.image != rowsByID[$0]?.image }) {
                 // Only pictures changed (a file came through sync, with its size): the rows on
                 // screen stay where they are.
@@ -941,6 +942,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 }
             }
             if !shown.isEmpty {
+                undoToast.hide()
                 var snapshot = dataSource.snapshot()
                 snapshot.reconfigureItems(shown)
                 placing = true

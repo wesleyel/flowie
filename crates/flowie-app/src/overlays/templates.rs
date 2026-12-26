@@ -575,6 +575,86 @@ mod tests {
         });
     }
 
+    #[derive(Clone, Copy)]
+    enum TemplateClick {
+        Row,
+        Edit,
+        Remove,
+    }
+
+    fn check_template_release(cx: &mut TestAppContext, button: TemplateClick, redraw: bool) {
+        use gpui::{point, MouseButton};
+
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.update(|window, app| window.draw(app).clear(app));
+        let (session, first, next, other, at) = modal.read_with(cx, |m, app| {
+            let theme = app.theme();
+            let k = theme.ui_scale;
+            let btn = theme.control.large;
+            let row = m.scroll.bounds_for_item(0).expect("first template measured");
+            assert_eq!(m.scroll.offset().y, px(0.));
+            assert!(!m.last_layout.unwrap().stacked);
+            let right = row.right() - px(9. * k);
+            let x = match button {
+                TemplateClick::Row => row.left() + px(48. * k),
+                TemplateClick::Edit => right - btn * 2.5 - px(4. * k),
+                TemplateClick::Remove => right - btn * 0.5,
+            };
+            (m.session.clone(), m.items[0].id, m.items[1].id, m.items[2].id, point(x, row.center().y))
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+
+        // The session can update between a press and the next display frame.
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        session.update(cx, |s, cx| assert!(!s.toggle_template(first, cx)));
+        modal.read_with(cx, |m, _| assert_eq!(m.items[0].id, next));
+        if redraw {
+            cx.update(|window, app| window.draw(app).clear(app));
+        }
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        assert!(events.borrow().is_empty(), "stale jump: {:?}", events.borrow());
+        modal.read_with(cx, |m, _| assert_eq!(m.editing_id, None, "edited the replacement"));
+        session.read_with(cx, |s, _| assert!(s.is_template(next), "removed the replacement"));
+
+        // A fresh click on the same spot still works across an unrelated refresh.
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        session.update(cx, |s, cx| assert!(s.set_template_meta(other, "Updated", "", cx)));
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.items[0].id, next);
+            assert_eq!(m.items[1].custom_name, "Updated");
+        });
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        match button {
+            TemplateClick::Row => assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(next)]),
+            TemplateClick::Edit => modal.read_with(cx, |m, _| assert_eq!(m.editing_id, Some(next))),
+            TemplateClick::Remove => session.read_with(cx, |s, _| assert!(!s.is_template(next))),
+        }
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_remove_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Remove, false);
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_edit_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Edit, false);
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_jump_to_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Row, false);
+    }
+
+    #[gpui::test]
+    fn template_release_after_redraw_requires_a_new_press_to_remove(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Remove, true);
+    }
+
     #[gpui::test]
     fn template_page_keys_follow_the_visible_rows_after_resize(cx: &mut TestAppContext) {
         let (modal, cx) = open_many_templates(cx);

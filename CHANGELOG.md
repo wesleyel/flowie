@@ -82,6 +82,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
   - **Inline query sources**: A fine line below a source name connects consecutive results from the same parent. Hover over the line to see the name.
 - **iOS**
+  - **Liquid Glass bars**: The floating bars, the row of keys above the keyboard and the undo message now use the system's glass, and follow Reduce Transparency and Increase Contrast.
   - **Serif headings**: Page titles and headings use the same serif as the desktop app, with a Song face for Chinese. The Chinese font comes from Apple over Wi-Fi the first time; until then headings keep the system font.
   - **Reduce Motion everywhere**: With Reduce Motion on, the sidebar, page slides, bars, calendar and undo message change at once instead of animating.
   - **Easier to tap**: Calendar arrows, sidebar buttons and the keys above the keyboard have larger touch areas.

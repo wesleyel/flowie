@@ -18,13 +18,8 @@ final class KeyboardBar: UIInputView {
 
     private weak var controller: OutlinePageController?
 
-    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let pillTint = UIView()
-    private let pillSurface = UIView()
-
-    private let hideBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let hideTint = UIView()
-    private let hideSurface = UIView()
+    private let pill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+    private let hidePill = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
 
     private let outdentButton = UIButton(type: .system)
     private let indentButton = UIButton(type: .system)
@@ -56,11 +51,11 @@ final class KeyboardBar: UIInputView {
         backgroundColor = .clear
         isOpaque = false
 
-        setupGlassContainer(surface: pillSurface, blur: pillBlur, tint: pillTint)
-        addSubview(pillSurface)
-
-        setupGlassContainer(surface: hideSurface, blur: hideBlur, tint: hideTint)
-        addSubview(hideSurface)
+        for glass in [pill, hidePill] {
+            glass.cornerConfiguration = .capsule()
+            glass.isUserInteractionEnabled = false
+            addSubview(glass)
+        }
 
         configureSymbolButton(
             outdentButton,
@@ -132,12 +127,6 @@ final class KeyboardBar: UIInputView {
 
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(reduceTransparencyChanged),
-            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
             selector: #selector(themeChanged),
             name: FlowieTheme.didChangeNotification,
             object: nil
@@ -189,16 +178,6 @@ final class KeyboardBar: UIInputView {
         applyGridHighlight()
     }
 
-    private func setupGlassContainer(surface: UIView, blur: UIVisualEffectView, tint: UIView) {
-        surface.clipsToBounds = true
-        surface.layer.cornerCurve = .continuous
-        surface.layer.borderWidth = 1
-        blur.isUserInteractionEnabled = false
-        tint.isUserInteractionEnabled = false
-        surface.addSubview(blur)
-        surface.addSubview(tint)
-    }
-
     private func configureSymbolButton(_ button: UIButton, symbol: String, label: String, id: String, action: Selector) {
         let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         button.setImage(UIImage(systemName: symbol, withConfiguration: config), for: .normal)
@@ -209,28 +188,11 @@ final class KeyboardBar: UIInputView {
         button.addTarget(self, action: action, for: .touchUpInside)
     }
 
-    @objc private func reduceTransparencyChanged() {
-        applyTheme()
-    }
-
     @objc private func themeChanged() {
         applyTheme()
     }
 
     private func applyTheme() {
-        let reduce = UIAccessibility.isReduceTransparencyEnabled
-        let dark = traitCollection.userInterfaceStyle == .dark
-
-        for (surface, blur, tint) in [(pillSurface, pillBlur, pillTint), (hideSurface, hideBlur, hideTint)] {
-            blur.isHidden = reduce
-            tint.isHidden = reduce
-            surface.backgroundColor = reduce ? FlowieTheme.surface : .clear
-            tint.backgroundColor = dark
-                ? FlowieTheme.accent.withAlphaComponent(0.06)
-                : FlowieTheme.surface.withAlphaComponent(0.68)
-            surface.layer.borderColor = FlowieTheme.stroke.cgColor
-        }
-
         for button in [outdentButton, indentButton, completeButton, undoButton, hideButton] {
             button.tintColor = FlowieTheme.text
         }
@@ -264,7 +226,7 @@ final class KeyboardBar: UIInputView {
             linkButton.isHidden = false
             tagButton.isHidden = false
             undoButton.isHidden = false
-            hideSurface.isHidden = false
+            hidePill.isHidden = false
 
             let gap: CGFloat = 8
             let hideSize = Self.pillHeight
@@ -274,21 +236,15 @@ final class KeyboardBar: UIInputView {
             // Keep a crisp 4pt bottom gap above the docked software keyboard (`4 + 44 + 4 = 52`).
             let y = Self.barHeight - Self.pillHeight - 4
 
-            pillSurface.frame = CGRect(x: clusterX, y: y, width: pillWidth, height: Self.pillHeight)
-            pillSurface.layer.cornerRadius = Self.pillHeight / 2
-            pillBlur.frame = pillSurface.bounds
-            pillTint.frame = pillSurface.bounds
+            pill.frame = CGRect(x: clusterX, y: y, width: pillWidth, height: Self.pillHeight)
 
-            let hideFrame = CGRect(x: pillSurface.frame.maxX + gap, y: y, width: hideSize, height: hideSize)
-            hideSurface.frame = hideFrame
-            hideSurface.layer.cornerRadius = hideSize / 2
-            hideBlur.frame = hideSurface.bounds
-            hideTint.frame = hideSurface.bounds
+            let hideFrame = CGRect(x: pill.frame.maxX + gap, y: y, width: hideSize, height: hideSize)
+            hidePill.frame = hideFrame
             hideButton.frame = hideFrame
 
             let innerPad: CGFloat = 4
             let keys: [UIButton] = [outdentButton, indentButton, completeButton, linkButton, tagButton, undoButton, gridButton]
-            let startX = pillSurface.frame.minX + innerPad
+            let startX = pill.frame.minX + innerPad
             let rawSlotW = (pillWidth - innerPad * 2) / CGFloat(keys.count)
             for (idx, key) in keys.enumerated() {
                 let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale
@@ -301,21 +257,18 @@ final class KeyboardBar: UIInputView {
             linkButton.isHidden = true
             tagButton.isHidden = true
             undoButton.isHidden = true
-            hideSurface.isHidden = true
+            hidePill.isHidden = true
 
             let pillH = Self.slimPillHeight
             let pillW = min(availableWidth, 300)
             let pillX = floor((bounds.width - pillW) / 2)
             let y = Self.barHeight - pillH - 4
 
-            pillSurface.frame = CGRect(x: pillX, y: y, width: pillW, height: pillH)
-            pillSurface.layer.cornerRadius = pillH / 2
-            pillBlur.frame = pillSurface.bounds
-            pillTint.frame = pillSurface.bounds
+            pill.frame = CGRect(x: pillX, y: y, width: pillW, height: pillH)
 
             let innerPad: CGFloat = 6
             let keys: [UIButton] = [completeButton, outdentButton, indentButton, gridButton, hideButton]
-            let startX = pillSurface.frame.minX + innerPad
+            let startX = pill.frame.minX + innerPad
             let rawSlotW = (pillW - innerPad * 2) / CGFloat(keys.count)
             for (idx, key) in keys.enumerated() {
                 let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale

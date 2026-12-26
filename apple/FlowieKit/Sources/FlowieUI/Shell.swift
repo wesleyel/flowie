@@ -1937,6 +1937,7 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "system"
     @State private var lightThemeID = FlowieTheme.lightThemeID
     @State private var darkThemeID = FlowieTheme.darkThemeID
+    @State private var headingFace = HeadingFace.current
     @State private var themeRevision = FlowieTheme.revision
 
     private var version: String {
@@ -2072,6 +2073,14 @@ struct SettingsView: View {
                         }
                     )
                     .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    Picker(NSLocalizedString("Heading Font", comment: "Settings row: the face of titles and headings"), selection: $headingFace) {
+                        ForEach(HeadingFace.allCases, id: \.self) { face in
+                            Text(face.name).tag(face)
+                        }
+                    }
+                    .onChange(of: headingFace) { _, face in HeadingFace.current = face }
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section {

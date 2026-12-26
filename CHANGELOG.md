@@ -87,7 +87,7 @@ Homebrew cask follows the newest version, including candidates.
 - **iOS**
   - **Formatting stays formatted**: Bold, links, colors and other formatting keep their look while you type, instead of turning into symbols. Deleting, copying and Return keep the formatting intact.
   - **Liquid Glass bars**: The floating bars, the row of keys above the keyboard and the undo message now use the system's glass, and follow Reduce Transparency and Increase Contrast.
-  - **Serif headings**: Page titles and headings use the same serif as the desktop app, with a Song face for Chinese. The Chinese font comes from Apple over Wi-Fi the first time; until then headings keep the system font.
+  - **Heading font**: Choose the system font, a serif or a rounded face for titles and headings in Settings → Appearance.
   - **Reduce Motion everywhere**: With Reduce Motion on, the sidebar, page slides, bars, calendar and undo message change at once instead of animating.
   - **Easier to tap**: Calendar arrows, sidebar buttons and the keys above the keyboard have larger touch areas.
   - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.

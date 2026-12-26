@@ -348,7 +348,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// The undo manager the rows' text views and the system (⌘Z, shake, three-finger swipe,
     /// the shortcuts bar) use: it undoes the outline's steps, not the text view's own.
     private lazy var pageUndo = PageUndoManager(page: page)
-    /// Scrolling header at the top of the outline (Journal serif title, Bullet dot+title, or Home strip).
+    /// Scrolling header at the top of the outline (Journal title, Bullet dot+title, or Home strip).
     private let headerView = PageHeaderView()
     private var headerRoom: CGFloat = 0
     private var headerWatch: AnyCancellable?

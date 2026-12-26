@@ -51,7 +51,7 @@ A user setting overrides the theme, which overrides the default. Defaults use on
 | Linux | The first installed family in [`linux_fonts`](../../crates/flowie-ui/src/ui/theme/typography.rs) | Likewise |
 | Web | IBM Plex Sans (bundled) | Liberation Mono (bundled) |
 
-Linux needs that list because GPUI matches family names exactly there: aliases such as `monospace` find nothing and fall back to one regular face. Family names are interned to keep `Theme` copyable.
+Linux needs that list because GPUI matches family names exactly there: aliases such as `monospace` find nothing and fall back to one regular face. Family names are interned to keep `Theme` copyable. iOS has no font pickers except the heading face (`HeadingFace`: system, serif or rounded).
 
 On Web, use the [bundled fonts](../../web/src/fonts.ts). Plex bold is available at startup; italics and Liberation Mono arrive later. The [font picker](../../crates/flowie-app/src/settings/appearance.rs) refreshes its list and preserves the highlighted family by name rather than index. The list reflects registered fonts, not every font installed on the device.
 

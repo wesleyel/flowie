@@ -205,7 +205,7 @@ public enum FlowieTheme {
         return state.revision
     }
 
-    /// Have every view draw again with what changed outside the palette (a font that arrived).
+    /// Have every view draw again with what changed outside the palette (the heading font).
     static func refresh() {
         state.lock.lock()
         state.revision += 1

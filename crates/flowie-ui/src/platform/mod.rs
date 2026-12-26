@@ -38,6 +38,11 @@ pub fn prefers_reduced_motion(cx: &App) -> bool {
     if cx.reduce_motion() {
         return true;
     }
+    // Tests set `App::set_reduce_motion` themselves: the machine's own setting (Windows CI
+    // runners have animations turned off) must not decide whether they pass.
+    if cfg!(any(test, feature = "test-support")) {
+        return false;
+    }
     #[cfg(target_family = "wasm")]
     {
         web_sys::window()

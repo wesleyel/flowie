@@ -13,6 +13,10 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[features]
+# For dev-dependencies: ignore the machine's reduced-motion setting.
+test-support = []
+
 [dependencies]
 gpui.workspace = true
 outlinemd = { path = "../outlinemd", default-features = false }

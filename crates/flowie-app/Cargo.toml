@@ -107,6 +107,7 @@ winresource = "0.1"
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 flowie-bench-support = { path = "../flowie-bench-support" }
+flowie-ui = { path = "../flowie-ui", features = ["test-support"] }
 
 [lints]
 workspace = true

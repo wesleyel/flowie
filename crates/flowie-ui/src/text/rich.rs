@@ -88,15 +88,6 @@ fn code_font(theme: &Theme) -> Font {
     gpui::font(theme.fonts.mono)
 }
 
-/// Inline code keeps the platform's lighter inline face unless the user picked a code font.
-fn inline_code_font(theme: &Theme) -> Font {
-    if theme.fonts.mono == crate::platform::MONO_FONT {
-        gpui::font(crate::platform::INLINE_CODE_FONT)
-    } else {
-        gpui::font(theme.fonts.mono)
-    }
-}
-
 struct Builder<'a> {
     style: &'a Style<'a>,
     raw: &'a str,
@@ -1032,7 +1023,7 @@ fn build_runs(
                 }
             }
             Kind::Code => {
-                t.font = inline_code_font(style.theme);
+                t.font = code_font(style.theme);
                 t.background_color = None;
                 b.push(run.range, &t, None, Some(theme.colors.code_bg), None);
             }

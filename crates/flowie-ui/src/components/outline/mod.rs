@@ -506,7 +506,7 @@ pub struct OutlineContentStyle {
 }
 
 pub fn outline_row_content(theme: &Theme, style: OutlineContentStyle) -> Div {
-    let mut d = div()
+    div()
         .flex_1()
         .min_w_0()
         .pl(px(OUTLINE_MARKER_GAP))
@@ -517,24 +517,17 @@ pub fn outline_row_content(theme: &Theme, style: OutlineContentStyle) -> Div {
         .line_height(px(style.line_h))
         .when(style.bold, |d| d.font_weight(FontWeight::BOLD))
         .when(style.quote_bar, |d| d.border_l_2().border_color(theme.colors.quote_bar).pl(px(10.)))
-        .when(style.code_surface, |d| d.ml(px(6.)).bg(theme.colors.code_bg).rounded(theme.radius.md).px_2().py(px(4.)));
-    if style.heading {
-        d.text_style().font_fallbacks = theme.heading_fallbacks();
-    }
-    d
+        .when(style.code_surface, |d| d.ml(px(6.)).bg(theme.colors.code_bg).rounded(theme.radius.md).px_2().py(px(4.)))
 }
 
 pub fn outline_note_slot(theme: &Theme, note_line_h: f32, note: AnyElement) -> Div {
-    let mut d = div()
+    div()
         .pt(px(2.))
         .font_family(theme.fonts.content)
         .font_weight(FontWeight::NORMAL)
         .text_size(px(theme.content.note.size))
         .line_height(px(note_line_h))
-        .child(note);
-    // Clear any heading fallback inherited from an H1-H3 parent container.
-    d.text_style().font_fallbacks = Some(gpui::FontFallbacks::from_fonts(Vec::new()));
-    d
+        .child(note)
 }
 
 /// Primary text row paired with an optional inline trailing marks rail.

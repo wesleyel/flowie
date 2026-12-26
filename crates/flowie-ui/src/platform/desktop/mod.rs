@@ -14,8 +14,7 @@ use gpui::{AnyElement, App, ClipboardItem, Div, Menu, PathPromptOptions, Statefu
 
 use crate::i18n::t;
 use crate::platform::{
-    OpenSpec, Os, PickedFile, PlatformCapabilities, PlatformError, PlatformHost, SaveSpec, SaveTarget, UpdateKind, WindowFrameStyle,
-    MONO_FONT, OS,
+    OpenSpec, Os, PickedFile, PlatformCapabilities, PlatformError, PlatformHost, SaveSpec, SaveTarget, UpdateKind, WindowFrameStyle, OS,
 };
 
 pub struct DesktopPlatform {
@@ -44,7 +43,6 @@ impl DesktopPlatform {
             supports_close_action_setting: matches!(OS, Os::Windows | Os::Linux),
             supports_window_frame: OS == Os::Linux,
             update_kind: if is_mas { UpdateKind::AppStore } else { UpdateKind::Desktop },
-            mono_font: MONO_FONT,
             os_display_name: match OS {
                 Os::Mac => "macOS",
                 Os::Windows => "Windows",

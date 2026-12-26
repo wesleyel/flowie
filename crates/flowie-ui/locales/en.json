@@ -386,7 +386,11 @@
         },
         "content": {
           "label": "Outline font",
-          "hint": "Bullets, headings and notes."
+          "hint": "Bullets and notes."
+        },
+        "heading": {
+          "label": "Heading font",
+          "hint": "Page titles and headings. Follows the outline font by default."
         },
         "mono": {
           "label": "Code font"

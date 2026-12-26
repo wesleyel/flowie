@@ -42,6 +42,7 @@ pub fn font_picker_id(role: FontRole) -> &'static str {
     match role {
         FontRole::Ui => "font-ui",
         FontRole::Content => "font-content",
+        FontRole::Heading => "font-heading",
         FontRole::Mono => "font-mono",
     }
 }
@@ -576,6 +577,7 @@ pub struct AppearanceTabProps<'a> {
     pub ui_size: SizeStepperProps,
     pub content_font: FontPickerProps,
     pub content_size: SizeStepperProps,
+    pub heading_font: FontPickerProps,
     pub mono_font: FontPickerProps,
     pub open_select: Option<&'static str>,
     pub font_search_field: Entity<TextField>,
@@ -721,6 +723,7 @@ impl AppearanceTabProps<'_> {
                 AppearanceTabIntent::SetContentSize,
                 AppearanceTabIntent::ResetContentSize,
             ))
+            .child(build_font_row(self.heading_font))
             .child(build_font_row(self.mono_font));
 
         settings_tab_body("appearance", self.scroll, &theme, [colors.into_any_element(), text.into_any_element()])

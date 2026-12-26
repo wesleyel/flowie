@@ -76,7 +76,7 @@ impl NodePage {
             font.family = theme.fonts.mono.into();
         } else if heading {
             font.weight = FontWeight::BOLD;
-            font = theme.heading_font(font);
+            font.family = theme.fonts.heading.into();
         } else {
             font.family = theme.fonts.content.into();
         }

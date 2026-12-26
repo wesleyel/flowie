@@ -987,13 +987,13 @@ pub fn outline_title_wrapper(
     references: Option<AnyElement>,
     note: Option<AnyElement>,
 ) -> AnyElement {
-    let (font_family, font_size, line_h, heading_fallbacks) = if props.kind == OutlineTitleKind::Code {
-        (theme.fonts.mono, (theme.content.title.size * 0.82).round(), theme.content.title.line_height, None)
+    let (font_family, font_size, line_h) = if props.kind == OutlineTitleKind::Code {
+        (theme.fonts.mono, (theme.content.title.size * 0.82).round(), theme.content.title.line_height)
     } else {
-        (theme.fonts.heading, theme.content.title.size, theme.content.title.line_height, theme.heading_fallbacks())
+        (theme.fonts.heading, theme.content.title.size, theme.content.title.line_height)
     };
     let opacity = 1.0 - props.collapse;
-    let mut title_row = div()
+    let title_row = div()
         .opacity(opacity)
         .font_family(font_family)
         .text_size(px(font_size))
@@ -1006,9 +1006,6 @@ pub fn outline_title_wrapper(
         .child(div().flex_1().min_w_0().child(text))
         .children(template_badge)
         .children(references);
-    if let Some(fallbacks) = heading_fallbacks {
-        title_row.text_style().font_fallbacks = Some(fallbacks);
-    }
     div()
         .pl(px(props.inset))
         .pr(px(PAD_X))

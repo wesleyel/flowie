@@ -123,8 +123,8 @@ pub struct Heights {
     pub(super) bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
     pub(super) edges: (Option<f64>, Option<f64>),
-    /// Advance widths per font (size, bold, family, heading), resolved once per font.
-    glyphs: HashMap<(u32, bool, &'static str, bool), GlyphTable>,
+    /// Advance widths per font (size, bold, family), resolved once per font.
+    glyphs: HashMap<(u32, bool, &'static str), GlyphTable>,
     pub(crate) column: f32,
     line_spacing: LineSpacing,
     typography: Option<(ContentMetrics, Fonts, f32)>,
@@ -444,11 +444,11 @@ impl Heights {
             theme.fonts.content
         };
         if code {
-            return self.count_lines(raw, width, size, bold, family, false, theme, window) as f32 * line_h;
+            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
         }
         if !raw.contains("$$") {
             let plain = markup::plain_text_cow(raw);
-            return self.count_lines(&plain, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
         }
         let mfs = size * flowie_ui::text::rich::MATH_SCALE;
         let mut buf = String::new();
@@ -465,7 +465,7 @@ impl Heights {
                             let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
                             if !s.is_empty() {
                                 let seg = s.strip_suffix('\n').unwrap_or(s);
-                                total += self.count_lines(seg, width, size, bold, family, heading, theme, window) as f32 * line_h;
+                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
                             }
                             buf.clear();
                             total += (laid.total_height() * mfs + 8.0).max(line_h);
@@ -480,39 +480,25 @@ impl Heights {
             }
         }
         if !any_block {
-            return self.count_lines(&buf, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
         }
         let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
         if !tail.is_empty() {
-            total += self.count_lines(tail, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
         }
         total
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn count_lines(
-        &mut self,
-        text: &str,
-        width: f32,
-        size: f32,
-        bold: bool,
-        family: &'static str,
-        heading: bool,
-        theme: &flowie_ui::ui::theme::Theme,
-        window: &Window,
-    ) -> usize {
+    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
         let system = window.text_system();
         let size_key = (size * 4.).round() as u32;
-        let table = self.glyphs.entry((size_key, bold, family, heading)).or_insert_with(|| {
+        let table = self.glyphs.entry((size_key, bold, family)).or_insert_with(|| {
             let mut font = window.text_style().font();
             if bold {
                 font.weight = gpui::FontWeight::BOLD;
             }
-            if heading {
-                font = theme.heading_font(font);
-            } else {
-                font.family = family.into();
-            }
+            font.family = family.into();
             GlyphTable { font: system.resolve_font(&font), ascii: [f32::NAN; 128], other: HashMap::default() }
         });
         wrap_lines(text, width, |ch| table.advance(system, size, ch))

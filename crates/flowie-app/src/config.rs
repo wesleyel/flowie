@@ -591,6 +591,7 @@ impl AppConfig {
             accent: &self.accent,
             ui_font: &self.fonts.ui,
             content_font: &self.fonts.content,
+            heading_font: &self.fonts.heading,
             mono_font: &self.fonts.mono,
             ui_size: self.fonts.ui_size,
             content_size: self.fonts.content_size,
@@ -743,7 +744,10 @@ mod tests {
             "sync": { "enabled": true, "icloud": false, "server": "https://sync.example.com", "token": "secret" }
         });
         let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
-        assert_eq!(serde_json::to_value(&cfg).unwrap(), old);
+        let mut saved = serde_json::to_value(&cfg).unwrap();
+        // Added since; empty is its default.
+        assert_eq!(saved["fonts"].as_object_mut().unwrap().remove("heading"), Some("".into()));
+        assert_eq!(saved, old);
     }
 
     #[test]

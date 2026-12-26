@@ -103,7 +103,6 @@ pub struct PlatformCapabilities {
     pub supports_close_action_setting: bool,
     pub supports_window_frame: bool,
     pub update_kind: UpdateKind,
-    pub mono_font: &'static str,
     pub os_display_name: &'static str,
     pub file_manager_name: &'static str,
     pub show_web_header_links: bool,
@@ -321,37 +320,13 @@ pub fn key_os() -> Os {
     imp::key_os()
 }
 
+/// The monospace font each platform ships. macOS names San Francisco Mono through this
+/// alias only. Linux ships no particular one: this is the last resort when
+/// [`Fonts::system`](crate::ui::theme::Fonts::system) finds none it knows.
 pub const MONO_FONT: &str = match OS {
-    Os::Mac => "Menlo",
+    Os::Mac => ".AppleSystemUIFontMonospaced",
     Os::Windows => "Consolas",
-    Os::Linux => "monospace",
-    Os::Web => "Liberation Mono",
-};
-
-/// Default heading family for page titles and outline headings (serif / Song on desktop).
-pub const HEADING_FONT: &str = match OS {
-    Os::Mac => "Georgia",
-    Os::Windows => "Georgia",
-    Os::Linux => "serif",
-    // GPUI Web cannot enumerate installed faces. Use the family whose bold
-    // face ships in the startup font set, rather than failing over from Georgia.
-    Os::Web => "IBM Plex Sans",
-};
-
-/// CJK Song / serif fallback chain paired with [`HEADING_FONT`].
-pub const HEADING_FALLBACKS: &[&str] = match OS {
-    Os::Mac => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
-    Os::Windows => &["SimSun", "NSimSun", "Noto Serif CJK SC"],
-    Os::Linux => &["Noto Serif CJK SC", "Songti SC", "SimSun"],
-    Os::Web => &["Songti SC", "Noto Serif CJK SC", "SimSun"],
-};
-
-/// Monospace font with smaller optical x-height for inline `` `code` `` spans
-/// inside prose lines, since GPUI's `TextRun` shares one `font_size` per `StyledText`.
-pub const INLINE_CODE_FONT: &str = match OS {
-    Os::Mac => "PT Mono",
-    Os::Windows => "Consolas",
-    Os::Linux => "monospace",
+    Os::Linux => "DejaVu Sans Mono",
     Os::Web => "Liberation Mono",
 };
 

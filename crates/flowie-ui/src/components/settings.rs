@@ -962,22 +962,18 @@ pub fn settings_content_pane_with_motion(
     let k = theme.ui_scale;
     let wrapped =
         if self_scrolling_body { body } else { ScrollArea::new("settings-bar", body_scroll, body).size_full().into_any_element() };
-    let heading_font = if theme.fonts.heading.is_empty() { theme.fonts.ui } else { theme.fonts.heading };
     v_flex()
         .w_full()
         .h_full()
         .min_w_0()
         .min_h_0()
         .when_some(active_label, |d, selected_title| {
-            let mut title_el = div()
-                .font_family(heading_font)
+            let title_el = div()
+                .font_family(theme.fonts.heading)
                 .text_size(theme.font_size.display)
                 .font_weight(FontWeight::BOLD)
                 .text_color(theme.colors.text)
                 .child(selected_title);
-            if let Some(fallbacks) = theme.heading_fallbacks() {
-                title_el.text_style().font_fallbacks = Some(fallbacks);
-            }
             d.child(
                 div()
                     .flex_none()

@@ -2,15 +2,16 @@
 //! `KeybindingRule` overlays (including multi-key sequences, macros, and script bindings),
 //! layered `WhenExpr` precedence, conflict detection, and shared application menu trees.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SharedString};
 
 use crate::actions::actions::{self, ActionId, ActionSpec};
-use flowie_ui::command_schema::{BindingTarget, CommandState, ContextSnapshot, DispatchTarget, MouseNavButton, TriggerChord, WhenExpr};
-use flowie_ui::config::AppConfig;
-use flowie_ui::i18n::{self, t};
+use crate::command_schema::{BindingTarget, CommandState, ContextLayer, ContextSnapshot, MouseNavButton, TriggerChord, WhenExpr};
+use crate::config::AppConfig;
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, Os};
 
 /// Customizable shortcut actions in Settings → Shortcuts table order.
@@ -200,16 +201,34 @@ pub fn conflicts(config: &AppConfig) -> HashSet<&'static str> {
 }
 
 pub fn conflicts_on(os: Os, config: &AppConfig) -> HashSet<&'static str> {
+    binding_conflicts_on(os, config).into_keys().collect()
+}
+
+/// One row may have several triggers, and the same trigger can be active in
+/// more than one context. Only expose peers that are themselves Settings rows.
+#[derive(Default)]
+pub(crate) struct BindingConflicts {
+    pub chords: HashSet<TriggerChord>,
+    /// Peer id plus its gesture only when it differs (sequence prefix).
+    pub peers: Vec<(&'static str, Option<TriggerChord>)>,
+}
+
+pub(crate) fn binding_conflicts_on(os: Os, config: &AppConfig) -> HashMap<&'static str, BindingConflicts> {
     let entries = effective_entries(os, config);
-    let mut out = HashSet::new();
+    let mut out: HashMap<_, BindingConflicts> = HashMap::new();
     for (i, a) in entries.iter().enumerate() {
         for b in &entries[i + 1..] {
             if a.rule_id != b.rule_id && chords_collide(&a.chord, &b.chord) && contexts_overlap(a.when.as_deref(), b.when.as_deref()) {
-                if let Some(id) = a.shortcut_id {
-                    out.insert(id);
-                }
-                if let Some(id) = b.shortcut_id {
-                    out.insert(id);
+                for (own, other) in [(a, b), (b, a)] {
+                    let Some(id) = own.shortcut_id else { continue };
+                    let row = out.entry(id).or_default();
+                    row.chords.insert(own.chord.clone());
+                    let Some(peer) = other.shortcut_id else { continue };
+                    let prefix = (own.chord != other.chord).then(|| other.chord.clone());
+                    let detail = (peer, prefix);
+                    if !row.peers.contains(&detail) {
+                        row.peers.push(detail);
+                    }
                 }
             }
         }
@@ -220,7 +239,7 @@ pub fn conflicts_on(os: Os, config: &AppConfig) -> HashSet<&'static str> {
 pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot: &ContextSnapshot) -> Option<BindingTarget> {
     let chord = TriggerChord::MouseNav(button);
     let entries = effective_entries(platform::OS, config);
-    let mut best: Option<(flowie_ui::command_schema::ContextLayer, BindingTarget)> = None;
+    let mut best: Option<(ContextLayer, BindingTarget)> = None;
     for entry in entries {
         if entry.chord != chord {
             continue;
@@ -229,7 +248,7 @@ pub fn resolve_mouse_target(button: MouseNavButton, config: &AppConfig, snapshot
         if !snapshot.matches(parsed.as_ref()) {
             continue;
         }
-        let layer = parsed.as_ref().map_or(flowie_ui::command_schema::ContextLayer::Shell, WhenExpr::layer);
+        let layer = parsed.as_ref().map_or(ContextLayer::Shell, WhenExpr::layer);
         if best.as_ref().is_none_or(|(best_layer, _)| layer >= *best_layer) {
             best = Some((layer, entry.target));
         }
@@ -273,19 +292,15 @@ impl KeymapEngine {
             if keys.is_empty() {
                 continue;
             }
-            let entry_when = entry.when;
-            let base_ctx = entry
-                .shortcut_id
-                .and_then(|id| host_platform.binding_context(id, entry_when.as_deref()))
-                .or_else(|| entry_when.map(std::borrow::Cow::Owned));
-            let gpui_ctx = expand_gpui_context(entry.in_text_field, base_ctx.as_deref());
+            let base_ctx = entry.shortcut_id.and_then(|id| host_platform.binding_context(id, entry.when.as_deref()));
+            let gpui_ctx = expand_gpui_context(os, &entry, base_ctx.as_deref().or(entry.when.as_deref()));
             let predicate = gpui_ctx.and_then(|expr| {
                 KeyBindingContextPredicate::parse(&expr)
                     .map_err(|e| eprintln!("flowie: invalid key context {expr:?}: {e}"))
                     .ok()
                     .map(Rc::new)
             });
-            let action = Box::new(DispatchTarget::new(entry.target));
+            let action = Box::new(entry.target.into_dispatch());
             match KeyBinding::load(keys, action, predicate, false, None, cx) {
                 Ok(kb) => out.push(kb),
                 Err(e) => eprintln!("flowie: skipping shortcut {keys:?} for {}: {e}", entry.rule_id),
@@ -297,11 +312,9 @@ impl KeymapEngine {
             let sel_ctx = Some(Rc::new(sel_pred));
             let (copy_key, all_key) = if platform::is_mac_like() { ("cmd-c", "cmd-a") } else { ("ctrl-c", "ctrl-a") };
             out.extend(
-                KeyBinding::load(copy_key, Box::new(DispatchTarget::new(ActionId::Copy.target())), sel_ctx.clone(), false, None, cx).ok(),
+                KeyBinding::load(copy_key, Box::new(ActionId::Copy.target().into_dispatch()), sel_ctx.clone(), false, None, cx).ok(),
             );
-            out.extend(
-                KeyBinding::load(all_key, Box::new(DispatchTarget::new(ActionId::SelectAll.target())), sel_ctx, false, None, cx).ok(),
-            );
+            out.extend(KeyBinding::load(all_key, Box::new(ActionId::SelectAll.target().into_dispatch()), sel_ctx, false, None, cx).ok());
         }
 
         // Quick Capture panel chords override embedded outline actions (e.g. `outline.complete`
@@ -324,9 +337,7 @@ impl KeymapEngine {
                 (dest_key, "quick_capture.destination"),
                 (clear_key, "quick_capture.clear"),
             ] {
-                out.extend(
-                    KeyBinding::load(k, Box::new(DispatchTarget::new(BindingTarget::simple(cmd))), qc_ctx.clone(), false, None, cx).ok(),
-                );
+                out.extend(KeyBinding::load(k, Box::new(DispatchTarget::simple(cmd)), qc_ctx.clone(), false, None, cx).ok());
             }
         }
 
@@ -351,7 +362,7 @@ impl KeymapEngine {
                         let disabled = !state.enabled;
                         sig_items.push(Some(name.clone()));
                         checks.push(checked);
-                        out.push(MenuItem::Action { name, action: Box::new(DispatchTarget::new(bt)), os_action: None, checked, disabled });
+                        out.push(MenuItem::Action { name, action: Box::new(bt.into_dispatch()), os_action: None, checked, disabled });
                     }
                     AppMenuItem::Submenu { label, items, .. } => {
                         let sub_name: SharedString = label.into();
@@ -383,12 +394,70 @@ impl KeymapEngine {
     }
 }
 
-fn expand_gpui_context(in_text_field: bool, base: Option<&str>) -> Option<String> {
-    let base_str = base?;
-    if in_text_field {
-        Some(format!("({base_str}) || TextField"))
-    } else {
-        Some(base_str.to_string())
+/// Returns `true` when a single keystroke has no non-shift modifier (`cmd`, `ctrl`, `alt`, `fn`)
+/// and produces a typed character (`space` or a single printable scalar), such as `l` or `shift-l`.
+pub(crate) fn is_character_producing_stroke(stroke: &str) -> bool {
+    let trimmed = stroke.trim();
+    if trimmed.is_empty() || trimmed.starts_with("mouse-") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (mods_str, key) = match lower.strip_suffix('-').filter(|m| m.is_empty() || m.ends_with('-')) {
+        Some(mods) => (mods, "-"),
+        None => lower.rsplit_once('-').unwrap_or(("", lower.as_str())),
+    };
+    let has_non_shift_mod = mods_str.split('-').any(|m| {
+        matches!(
+            m,
+            "cmd" | "command" | "super" | "win" | "platform" | "ctrl" | "control" | "secondary" | "alt" | "option" | "fn" | "function"
+        )
+    });
+    if has_non_shift_mod {
+        return false;
+    }
+    if key == "space" {
+        return true;
+    }
+    let mut chars = key.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_control())
+}
+
+/// Returns `true` when a key chord or multi-key sequence begins with a character-producing keystroke
+/// that would swallow typing if matched while editing text or inside a `TextField`.
+pub(crate) fn is_character_producing_chord(keys: &str) -> bool {
+    keys.split_whitespace().next().is_some_and(is_character_producing_stroke)
+}
+
+fn expand_gpui_context(os: Os, entry: &EffectiveEntry, base: Option<&str>) -> Option<String> {
+    let base_expr = base.map(|base_str| {
+        // The browser supplies clipboardData in a trusted paste event without
+        // Clipboard.read permission. Keep the Web host's non-editing outline
+        // binding, but not while a nested field (e.g. empty Find) has focus.
+        if os == Os::Web
+            && entry.shortcut_id == Some("paste")
+            && ActionId::Paste.spec().chords.iter().any(|chord| chord.keys_on(os) == entry.chord.as_str())
+        {
+            format!("({base_str}) && !TextField")
+        } else if entry.in_text_field {
+            format!("({base_str}) || TextField")
+        } else {
+            base_str.to_string()
+        }
+    });
+
+    let mut guards = Vec::with_capacity(3);
+    guards.push("!ShortcutRecorder");
+    if let TriggerChord::Keys(keys) = &entry.chord {
+        if is_character_producing_chord(keys) {
+            guards.push("!editing");
+            guards.push("!TextField");
+        }
+    }
+
+    let guard_expr = guards.join(" && ");
+    match base_expr {
+        Some(expr) => Some(format!("({expr}) && {guard_expr}")),
+        None => Some(guard_expr),
     }
 }
 
@@ -416,12 +485,6 @@ pub struct AppMenu {
     pub name: &'static str,
     pub name_key: Option<&'static str>,
     pub items: Vec<AppMenuItem>,
-}
-
-impl AppMenu {
-    pub fn english_name(&self) -> &'static str {
-        self.name_key.map(i18n::english_text).unwrap_or(self.name)
-    }
 }
 
 pub fn app_menus(os: Os) -> Vec<AppMenu> {
@@ -577,9 +640,15 @@ pub fn app_menus_for(os: Os) -> Vec<AppMenu> {
                 Item(ExpandLevel1),
                 Item(ExpandLevel2),
                 Item(ExpandLevel3),
+                Item(ExpandOneLevel),
+                Item(CollapseOneLevel),
                 Sep,
                 Item(ToggleCompleted),
                 Item(ContentWidth),
+                Item(IncreaseOutlineText),
+                Item(DecreaseOutlineText),
+                Item(ResetOutlineText),
+                Sep,
                 Item(TypewriterMode),
                 Item(ReadingMode),
                 Item(ToggleSidebar),
@@ -652,7 +721,10 @@ mod tests {
         "kind-quote",
         "kind-code",
         "mirror",
+        "mirror-source",
         "link-to",
+        "expand-one-level",
+        "collapse-one-level",
         "toggle-completed",
         "content-width",
         "star",
@@ -664,6 +736,28 @@ mod tests {
         "trash",
         "quick-capture",
     ];
+
+    #[test]
+    fn page_depth_step_is_in_menus_and_palette_and_accepts_custom_outline_bindings() {
+        for (sid, command) in [("expand-one-level", "outline.expand_one_level"), ("collapse-one-level", "outline.collapse_one_level")] {
+            let spec = actions::by_shortcut_id(sid).expect("missing page-depth action");
+            assert!(spec.in_palette && !spec.in_text_field && spec.chords.is_empty());
+            let target = BindingTarget::simple(command);
+            assert_eq!((spec.target)(), target);
+            let mut cfg = AppConfig::default();
+            cfg.set_shortcut_override(sid, vec!["ctrl-shift-f9".into()]);
+            for os in [Os::Mac, Os::Windows, Os::Linux, Os::Web] {
+                let mut items = Vec::new();
+                for menu in app_menus_for(os) {
+                    AppMenuItem::collect_actions(&menu.items, &mut items);
+                }
+                assert_eq!(items.iter().filter(|&&id| id == spec.id).count(), 1);
+                let entry = effective_entries(os, &cfg).into_iter().find(|e| e.target == target).unwrap();
+                assert_eq!(entry.when.as_deref(), actions::by_shortcut_id("level-1").unwrap().default_when);
+                assert_eq!(entry.chord.as_str(), "ctrl-shift-f9");
+            }
+        }
+    }
 
     #[test]
     fn core_shortcuts_have_defaults_and_low_frequency_commands_stay_unbound_by_default() {
@@ -678,6 +772,9 @@ mod tests {
         }
         assert_eq!(keys_on(Os::Mac, "jump", &cfg), vec!["cmd-k"]);
         assert_eq!(keys_on(Os::Mac, "command-palette", &cfg), vec!["cmd-shift-k"]);
+        assert_eq!(keys_on(Os::Mac, "toggle-theme", &cfg), vec!["cmd-shift-l"]);
+        assert_eq!(keys_on(Os::Windows, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
+        assert_eq!(keys_on(Os::Linux, "toggle-theme", &cfg), vec!["ctrl-shift-l"]);
         assert_eq!(keys_on(Os::Mac, "reading-mode", &cfg), vec!["cmd-alt-r"]);
         assert_eq!(keys_on(Os::Mac, "typewriter-mode", &cfg), vec!["cmd-alt-t"]);
         assert_eq!(keys_on(Os::Mac, "today", &cfg), vec!["cmd-shift-t"]);
@@ -721,6 +818,53 @@ mod tests {
             for id in ["settings", "quit"] {
                 assert_eq!(ids.iter().filter(|i| **i == id).count(), 1, "{os:?}: {id} should appear once");
             }
+        }
+    }
+
+    #[test]
+    fn native_browser_paste_is_reserved_for_editable_controls() {
+        let predicate = |os: Os, cfg: &AppConfig| {
+            let paste = effective_entries(os, cfg).into_iter().find(|e| e.shortcut_id == Some("paste")).unwrap();
+            let base = if os == Os::Web { "Outline && !editing" } else { "Outline" };
+            let expr = expand_gpui_context(os, &paste, Some(base)).unwrap();
+            KeyBindingContextPredicate::parse(&expr).unwrap()
+        };
+        let context = |s: &str| gpui::KeyContext::parse(s).unwrap();
+        let mut cfg = AppConfig::default();
+        let browser = predicate(Os::Web, &cfg);
+        assert!(browser.eval(&[context("Outline selecting")]));
+        assert!(!browser.eval(&[context("Outline editing")]));
+        let find = [context("Outline"), context("TextField")];
+        assert!(browser.depth_of(&find).is_none());
+        assert!(predicate(Os::Linux, &cfg).eval(&find));
+        assert!(predicate(Os::Mac, &cfg).eval(&find));
+        cfg.set_shortcut_override("paste", vec!["alt-v".into()]);
+        assert!(predicate(Os::Web, &cfg).eval(&find));
+    }
+
+    #[test]
+    fn web_history_keeps_browser_keys_free_and_app_navigation_customizable() {
+        let mut cfg = AppConfig::default();
+        let bindings = [
+            (ActionId::PageBack, "mouse-back", "cmd-alt-left", "alt-left", "ctrl-shift-f8"),
+            (ActionId::PageForward, "mouse-forward", "cmd-alt-right", "alt-right", "ctrl-shift-f9"),
+        ];
+        let defaults = effective_entries(Os::Web, &cfg);
+        for (action, mouse, mac, other, custom) in bindings {
+            let sid = action.shortcut_id().unwrap();
+            assert_eq!(keys_on(Os::Mac, sid, &cfg), [mouse, mac]);
+            for os in [Os::Windows, Os::Linux] {
+                assert_eq!(keys_on(os, sid, &cfg), [mouse, other]);
+            }
+            assert_eq!(keys_on(Os::Web, sid, &cfg), [mouse]);
+            assert_eq!(shortcut_text_on(Os::Web, sid, &cfg), None);
+            let active = defaults.iter().filter(|e| e.target == action.target()).map(|e| e.chord.as_str()).collect::<Vec<_>>();
+            assert_eq!(active, [mouse]);
+
+            cfg.set_shortcut_override(sid, vec![custom.into()]);
+            assert_eq!(primary_key_for_action_on(Os::Web, action, &cfg).as_deref(), Some(custom));
+            assert!(effective_entries(Os::Web, &cfg).iter().any(|e| e.target == action.target() && e.chord.as_str() == custom));
+            cfg.clear_shortcut_override(sid);
         }
     }
 
@@ -816,5 +960,69 @@ mod tests {
         });
         assert_ne!(base_a, relabeled);
         assert!(!base_a.same_layout(&relabeled));
+    }
+
+    #[test]
+    fn character_producing_chords_are_guarded_during_editing_and_recording_without_breaking_safe_chords() {
+        for chord in ["l", "shift-l", "space", "shift-space", "1", "shift-1", "/", "-", "shift--", "g g"] {
+            assert!(is_character_producing_chord(chord), "{chord:?} should be treated as character-producing");
+        }
+        for chord in [
+            "cmd-shift-l",
+            "ctrl-shift-l",
+            "alt-shift-l",
+            "alt-v",
+            "alt-1",
+            "f9",
+            "shift-f3",
+            "enter",
+            "shift-enter",
+            "tab",
+            "shift-tab",
+            "backspace",
+            "delete",
+            "up",
+            "escape",
+            "mouse-back",
+        ] {
+            assert!(!is_character_producing_chord(chord), "{chord:?} should stay a safe shortcut chord");
+        }
+        assert!(!is_character_producing_chord("alt-g ctrl-j"));
+        assert!(!is_character_producing_chord("ctrl-x l"));
+
+        let context = |s: &str| gpui::KeyContext::parse(s).unwrap();
+        let editing = [context("AppShell Outline editing Page")];
+        let selecting = [context("AppShell Outline selecting Page")];
+        let text_field = [context("AppShell Settings Page"), context("TextField")];
+        let recorder = [context("AppShell Settings ShortcutRecorder")];
+
+        let mut cfg = AppConfig::default();
+        let default_theme = effective_entries(Os::Mac, &cfg).into_iter().find(|e| e.shortcut_id == Some("toggle-theme")).unwrap();
+        let default_pred = KeyBindingContextPredicate::parse(&expand_gpui_context(Os::Mac, &default_theme, None).unwrap()).unwrap();
+        assert!(default_pred.eval(&editing));
+        assert!(default_pred.eval(&selecting));
+        assert!(default_pred.eval(&text_field));
+        assert!(!default_pred.eval(&recorder), "ShortcutRecorder must suppress global shortcuts");
+
+        cfg.set_shortcut_override("toggle-theme", vec!["l".into(), "shift-l".into(), "alt-shift-l".into(), "f9".into()]);
+        let entries: Vec<_> = effective_entries(Os::Mac, &cfg).into_iter().filter(|e| e.shortcut_id == Some("toggle-theme")).collect();
+        for entry in entries {
+            let expr = expand_gpui_context(Os::Mac, &entry, entry.when.as_deref()).unwrap();
+            let pred = KeyBindingContextPredicate::parse(&expr).unwrap();
+            assert!(!pred.eval(&recorder), "{:?} must be suppressed in ShortcutRecorder", entry.chord);
+            match entry.chord.as_str() {
+                "l" | "shift-l" => {
+                    assert!(!pred.eval(&editing), "{:?} must not match while editing", entry.chord);
+                    assert!(!pred.eval(&text_field), "{:?} must not match in TextField", entry.chord);
+                    assert!(pred.eval(&selecting), "{:?} may still trigger outside text input", entry.chord);
+                }
+                "alt-shift-l" | "f9" => {
+                    assert!(pred.eval(&editing), "{:?} should keep working while editing", entry.chord);
+                    assert!(pred.eval(&text_field), "{:?} should keep working in TextField", entry.chord);
+                    assert!(pred.eval(&selecting));
+                }
+                other => panic!("unexpected chord {other}"),
+            }
+        }
     }
 }

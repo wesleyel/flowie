@@ -1,15 +1,14 @@
 //! Shortcuts settings tab: searchable shortcut list, live conflict badges, and interactive recording.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
+use gpui::{prelude::*, AnyElement, Context, SharedString, Window};
 
-use crate::actions::{keymap, ActionGroup, ActionId, ActionSpec};
+use crate::actions::{actions, keymap, ActionGroup, ActionId, ActionSpec};
+use crate::command_schema::TriggerChord;
+use crate::config::{default_quick_capture_hotkey, AppConfig};
 use crate::settings::SettingsPage;
-use flowie_ui::components::{Button, HoverRow, IconButton, Keycap, ScrollArea, SettingsGroup, VisualIconSlot};
-use flowie_ui::config::{default_quick_capture_hotkey, AppConfig};
+use flowie_ui::components::settings::{ShortcutBindingRow, ShortcutControlsView, ShortcutKeySlot, ShortcutList, ShortcutRowIntent};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, HotkeyError};
-use flowie_ui::ui::icons::MD;
-use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
 use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,103 +102,159 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub(super) fn render_shortcuts(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn project_global_shortcut_row(&self, cfg: &AppConfig, os: platform::Os, hk_err: Option<HotkeyError>) -> ShortcutBindingRow {
+        let effective = cfg.effective_quick_capture_hotkey(os);
+        let custom = cfg.quick_capture_hotkey.is_some();
+        let is_rec = self.recording == Some(RecordTarget::GlobalQuickCapture);
+        let is_wayland_err = matches!(hk_err, Some(HotkeyError::UnsupportedOnWayland));
+        let warning_note: Option<SharedString> = if self.global_hotkey_reject {
+            Some(t!("settings.shortcuts.global_modifier_required").into())
+        } else {
+            match hk_err {
+                Some(HotkeyError::AlreadyInUse) => Some(t!("settings.shortcuts.global_in_use").into()),
+                Some(HotkeyError::InvalidShortcut(s)) => Some(s.into()),
+                Some(HotkeyError::Platform(msg)) => Some(msg.into()),
+                Some(HotkeyError::UnsupportedOnWayland | HotkeyError::UnsupportedPlatform) | None => None,
+            }
+        };
+        let has_err = warning_note.is_some();
+        let subtitle: SharedString =
+            if is_wayland_err { t!("settings.shortcuts.global_wayland").into() } else { t!("settings.shortcuts.global_hint").into() };
+
+        ShortcutBindingRow {
+            id: "key-global-quick-capture".into(),
+            icon: ActionId::QuickCapture.icon(),
+            title: t!("settings.shortcuts.global_quick_capture").into(),
+            subtitle: Some((subtitle, is_wayland_err)),
+            warning_note,
+            recording: is_rec,
+            controls: ShortcutControlsView::SingleKey {
+                stroke: effective.map(SharedString::from),
+                danger: has_err || is_wayland_err,
+                recording: is_rec,
+                disabled_label: t!("settings.shortcuts.global_disabled").into(),
+            },
+            reset_id: custom.then(|| "reset-global-quick-capture".into()),
+            press_keys_label: t!("settings.shortcuts.press_keys"),
+        }
+    }
+
+    fn project_action_shortcut_row(
+        &self,
+        row: &ActionSpec,
+        id: &'static str,
+        cfg: &AppConfig,
+        conflicts: Option<&keymap::BindingConflicts>,
+    ) -> (ShortcutBindingRow, Vec<usize>) {
+        let keys = keymap::keys_for(id, cfg);
+        let custom = cfg.override_keys_for(id).is_some();
+        let is_rec = matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id);
+        let warning_slots = conflicts.map(|c| conflict_slots(&keys, c)).unwrap_or_default();
+        let slots: Vec<ShortcutKeySlot> = keys
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| ShortcutKeySlot {
+                id: SharedString::from(format!("key-{id}-{index}")),
+                index,
+                stroke: key.into(),
+                recording: self.recording == Some(RecordTarget::Shortcut { id, index: Some(index) }),
+            })
+            .collect();
+        let adding = self.recording == Some(RecordTarget::Shortcut { id, index: None });
+        let projected = ShortcutBindingRow {
+            id: SharedString::from(format!("key-{id}")),
+            icon: row.icon,
+            title: row.label().into(),
+            subtitle: conflicts.filter(|_| !is_rec).map(|c| (conflict_note(c), true)),
+            warning_note: None,
+            recording: is_rec,
+            controls: ShortcutControlsView::MultiKey { slots, add_id: SharedString::from(format!("add-{id}")), adding, danger: false },
+            reset_id: custom.then(|| SharedString::from(format!("reset-icon-{id}"))),
+            press_keys_label: t!("settings.shortcuts.press_keys"),
+        };
+        (projected, warning_slots)
+    }
+
+    fn on_global_shortcut_intent(&mut self, intent: ShortcutRowIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            ShortcutRowIntent::Reset => self.reset_global_hotkey(cx),
+            ShortcutRowIntent::ToggleRow | ShortcutRowIntent::SelectSlot(_) | ShortcutRowIntent::AddBinding => {
+                self.global_hotkey_reject = false;
+                let next =
+                    if self.recording == Some(RecordTarget::GlobalQuickCapture) { None } else { Some(RecordTarget::GlobalQuickCapture) };
+                self.set_recording(next, cx);
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_recording_shortcut(&mut self, id: &'static str, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let intent = match index {
+            Some(i) => ShortcutRowIntent::SelectSlot(i),
+            None => ShortcutRowIntent::AddBinding,
+        };
+        self.on_action_shortcut_intent(id, intent, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shortcut_search_field(&self) -> gpui::Entity<flowie_ui::components::TextField> {
+        self.shortcut_search_field.clone()
+    }
+
+    fn on_action_shortcut_intent(&mut self, id: &'static str, intent: ShortcutRowIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            ShortcutRowIntent::SelectSlot(index) => {
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: Some(index) }), cx);
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            ShortcutRowIntent::AddBinding => {
+                self.set_recording(Some(RecordTarget::Shortcut { id, index: None }), cx);
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+            ShortcutRowIntent::Reset => self.reset_binding(id, cx),
+            ShortcutRowIntent::ToggleRow => {
+                let next = if matches!(self.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
+                    None
+                } else {
+                    Some(RecordTarget::Shortcut { id, index: None })
+                };
+                self.set_recording(next, cx);
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn render_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let scroll = self.scroll.clone();
         let recording = self.recording;
         let cfg = self.config.read(cx).config().clone();
-        let conflicts = keymap::conflicts(&cfg);
+        let conflicts = keymap::binding_conflicts_on(platform::OS, &cfg);
         let query = self.shortcut_search_field.read(cx).text().to_string();
         let search = self.shortcut_search_field.clone();
 
         let k = theme.ui_scale;
+        let narrow_form = flowie_ui::components::settings::settings_pane_width(window, cx) < 580. * k;
+        let shortcuts = ShortcutList::new(&theme, narrow_form);
         let caps = platform::host(cx).capabilities().clone();
         let mut sections: Vec<AnyElement> = Vec::new();
         if caps.supports_global_hotkey && matches_global_query(&query, &cfg) {
-            let effective = cfg.effective_quick_capture_hotkey(caps.os);
-            let custom = cfg.quick_capture_hotkey.is_some();
-            let is_rec = recording == Some(RecordTarget::GlobalQuickCapture);
-            let hk_err = platform::global_hotkey_error(cx);
-            let is_wayland_err = matches!(hk_err, Some(HotkeyError::UnsupportedOnWayland));
-            let status_text: Option<(SharedString, gpui::Hsla)> = if self.global_hotkey_reject {
-                Some((t!("settings.shortcuts.global_modifier_required").into(), theme.colors.danger))
-            } else {
-                match hk_err {
-                    Some(HotkeyError::AlreadyInUse) => Some((t!("settings.shortcuts.global_in_use").into(), theme.colors.danger)),
-                    Some(HotkeyError::InvalidShortcut(s)) => Some((s.into(), theme.colors.danger)),
-                    Some(HotkeyError::Platform(msg)) => Some((msg.into(), theme.colors.danger)),
-                    Some(HotkeyError::UnsupportedOnWayland | HotkeyError::UnsupportedPlatform) | None => None,
-                }
-            };
-            let has_err = status_text.is_some();
-
-            let chip: AnyElement = if is_rec {
-                h_flex()
-                    .flex_none()
-                    .h(px(20.))
-                    .px(px(6.))
-                    .rounded(theme.radius.sm)
-                    .bg(theme.colors.elevated)
-                    .border_1()
-                    .border_color(theme.colors.accent)
-                    .text_size(theme.font_size.xs)
-                    .text_color(theme.colors.accent)
-                    .whitespace_nowrap()
-                    .child(t!("settings.shortcuts.press_keys"))
-                    .into_any_element()
-            } else if let Some(ref key) = effective {
-                Keycap::new(key).border_color((has_err || is_wayland_err).then(|| theme.colors.danger.opacity(0.6))).into_any_element()
-            } else {
-                div()
-                    .text_size(theme.font_size.xs)
-                    .text_color(theme.colors.muted)
-                    .child(t!("settings.shortcuts.global_disabled"))
-                    .into_any_element()
-            };
-
-            let subtitle: SharedString =
-                if is_wayland_err { t!("settings.shortcuts.global_wayland").into() } else { t!("settings.shortcuts.global_hint").into() };
-
-            let global_row = HoverRow::new("key-global-quick-capture")
-                .h_flex()
-                .gap_2()
-                .px(px(8. * k))
-                .my(px(4. * k))
-                .min_h(px(36. * k))
-                .py_1()
-                .when(is_rec, |d| d.bg(theme.colors.row_selected))
-                .child(VisualIconSlot::new(ActionId::QuickCapture.icon()).size(MD))
-                .child(
-                    v_flex().flex_1().min_w_0().child(div().truncate_line().child(t!("settings.shortcuts.global_quick_capture"))).child(
-                        div()
-                            .text_size(theme.font_size.xs)
-                            .text_color(if is_wayland_err { theme.colors.danger } else { theme.colors.muted })
-                            .child(subtitle),
-                    ),
-                )
-                .when_some(status_text, |d, (msg, color)| d.child(div().text_size(theme.font_size.xs).text_color(color).child(msg)))
-                .child(div().flex().items_center().justify_end().child(chip))
-                .child(div().flex_none().size(px(24.)).when(custom, |d| {
-                    d.child(IconButton::new("reset-global-quick-capture", "rotate-ccw").color(theme.colors.muted).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.reset_global_hotkey(cx);
-                        },
-                    )))
-                }))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.global_hotkey_reject = false;
-                    this.recording = if this.recording == Some(RecordTarget::GlobalQuickCapture) {
-                        None
-                    } else {
-                        Some(RecordTarget::GlobalQuickCapture)
-                    };
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                }))
-                .into_any_element();
-
-            sections.push(SettingsGroup::new().title(t!("settings.shortcuts.global_group")).child(global_row).into_any_element());
+            let projected = self.project_global_shortcut_row(&cfg, caps.os, platform::global_hotkey_error(cx));
+            let entity = cx.entity();
+            let global_row = shortcuts.binding_row(projected, move |intent, window, app| {
+                entity.update(app, |this, cx| this.on_global_shortcut_intent(intent, window, cx));
+            });
+            sections.push(shortcuts.group(t!("settings.shortcuts.global_group")).child(global_row).into_any_element());
         }
 
         for group in ActionGroup::ALL {
@@ -210,119 +265,17 @@ impl SettingsPage {
             let mut items: Vec<AnyElement> = Vec::new();
             for row in rows {
                 let Some(id) = row.shortcut_id else { continue };
-                let keys = keymap::keys_for(id, &cfg);
-                let custom = cfg.override_keys_for(id).is_some();
-                let conflict = conflicts.contains(id);
-                let is_rec = matches!(recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id);
-
-                let mut chips: Vec<AnyElement> = keys
-                    .iter()
-                    .enumerate()
-                    .map(|(index, key)| {
-                        let active = recording == Some(RecordTarget::Shortcut { id, index: Some(index) });
-                        let chip: AnyElement = if active {
-                            h_flex()
-                                .flex_none()
-                                .h(px(20.))
-                                .px(px(6.))
-                                .rounded(theme.radius.sm)
-                                .bg(theme.colors.elevated)
-                                .border_1()
-                                .border_color(theme.colors.accent)
-                                .text_size(theme.font_size.xs)
-                                .text_color(theme.colors.accent)
-                                .whitespace_nowrap()
-                                .child(t!("settings.shortcuts.press_keys"))
-                                .into_any_element()
-                        } else {
-                            Keycap::new(key).border_color(conflict.then(|| theme.colors.danger.opacity(0.6))).into_any_element()
-                        };
-                        div()
-                            .id(SharedString::from(format!("key-{id}-{index}")))
-                            .cursor_pointer()
-                            .child(chip)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.recording = Some(RecordTarget::Shortcut { id, index: Some(index) });
-                                window.focus(&this.focus, cx);
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    })
-                    .collect();
-                chips.push(
-                    Button::link(
-                        SharedString::from(format!("add-{id}")),
-                        if recording == Some(RecordTarget::Shortcut { id, index: None }) {
-                            t!("settings.shortcuts.press_keys")
-                        } else {
-                            "+"
-                        },
-                    )
-                    .h(px(20.))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.recording = Some(RecordTarget::Shortcut { id, index: None });
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                );
-
-                items.push(
-                    HoverRow::new(SharedString::from(format!("key-{id}")))
-                        .h_flex()
-                        .gap_2()
-                        .px(px(8. * k))
-                        .my(px(4. * k))
-                        .min_h(px(30. * k))
-                        .py_1()
-                        .when(is_rec, |d| d.bg(theme.colors.row_selected))
-                        .child(VisualIconSlot::new(row.icon).size(MD))
-                        .child(div().flex_1().truncate_line().child(row.label()))
-                        .when(conflict && !is_rec, |d| {
-                            d.child(
-                                div()
-                                    .text_size(theme.font_size.xs)
-                                    .text_color(theme.colors.danger)
-                                    .child(t!("settings.shortcuts.conflict")),
-                            )
-                        })
-                        .child(div().flex().flex_wrap().justify_end().max_w(gpui::relative(0.6)).gap_1().children(chips))
-                        .child(div().flex_none().size(px(24.)).when(custom, |d| {
-                            d.child(
-                                IconButton::new(SharedString::from(format!("reset-icon-{id}")), "rotate-ccw")
-                                    .color(theme.colors.muted)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.reset_binding(id, cx);
-                                    })),
-                            )
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.recording = if matches!(this.recording, Some(RecordTarget::Shortcut { id: rid, .. }) if rid == id) {
-                                None
-                            } else {
-                                Some(RecordTarget::Shortcut { id, index: None })
-                            };
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                );
+                let (projected, slots) = self.project_action_shortcut_row(row, id, &cfg, conflicts.get(id));
+                let entity = cx.entity();
+                items.push(shortcuts.binding_row_with_conflicts(projected, &slots, move |intent, window, app| {
+                    entity.update(app, |this, cx| this.on_action_shortcut_intent(id, intent, window, cx));
+                }));
             }
-            sections.push(SettingsGroup::new().title(group.label()).children(items).into_any_element());
+            sections.push(shortcuts.group(group.label()).children(items).into_any_element());
         }
 
         if sections.is_empty() {
-            sections.push(
-                div()
-                    .px_2()
-                    .py_4()
-                    .text_color(theme.colors.muted)
-                    .child(t!("settings.shortcuts.no_match", query = query))
-                    .into_any_element(),
-            );
+            sections.push(shortcuts.empty_state(t!("settings.shortcuts.no_match", query = query)));
         }
 
         let any_custom = !cfg.bindings.is_empty() || cfg.quick_capture_hotkey.is_some();
@@ -332,41 +285,49 @@ impl SettingsPage {
             t!("settings.shortcuts.hint").into()
         };
         let body = self.tab_body("shortcut-list", cx, sections);
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .px(px(32. * k))
-                    .pt(px(16. * k))
-                    .pb(px(12. * k))
-                    .gap_3()
-                    .divider_b(&theme)
-                    .child(div().flex_1().min_w_0().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(hint))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .when(any_custom, |d| {
-                                d.child(Button::link("reset-all", t!("settings.shortcuts.reset_all")).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.global_hotkey_reject = false;
-                                        this.config.update(cx, |store, cx| {
-                                            store.update_mut(cx, |c| {
-                                                c.clear_all_shortcut_overrides();
-                                                c.quick_capture_hotkey = None;
-                                            });
-                                        });
-                                        this.rebind(cx);
-                                        cx.notify();
-                                    },
-                                )))
-                            })
-                            .child(search),
-                    ),
-            )
-            .child(ScrollArea::new("settings-bar", &scroll, body).flex_1().min_h_0())
-            .into_any_element()
+        shortcuts.page_frame(
+            hint,
+            any_custom.then(|| t!("settings.shortcuts.reset_all")),
+            search,
+            &scroll,
+            body,
+            cx.listener(|this, _, _, cx| {
+                this.global_hotkey_reject = false;
+                this.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        c.clear_all_shortcut_overrides();
+                        c.quick_capture_hotkey = None;
+                    });
+                });
+                this.rebind(cx);
+                cx.notify();
+            }),
+        )
     }
+}
+
+fn conflict_slots(keys: &[String], conflicts: &keymap::BindingConflicts) -> Vec<usize> {
+    keys.iter().enumerate().filter_map(|(i, raw)| conflicts.chords.contains(&TriggerChord::parse_str(raw)?).then_some(i)).collect()
+}
+
+fn conflict_note(conflicts: &keymap::BindingConflicts) -> SharedString {
+    let mut note = t!("settings.shortcuts.conflict").to_string();
+    // Include the other gesture: a sequence can conflict even when it is
+    // longer than the highlighted key. Never fall back to an internal id.
+    for (id, chord) in conflicts.peers.iter().take(2) {
+        if let Some(action) = actions::by_shortcut_id(id) {
+            note.push_str(" · ");
+            note.push_str(action.label());
+            if let Some(sequence) = chord {
+                note.push(' ');
+                note.push_str(&platform::key_text(sequence.as_str()));
+            }
+        }
+    }
+    if conflicts.peers.len() > 2 {
+        note.push_str(" …");
+    }
+    note.into()
 }
 
 pub(crate) fn matches_query(row: &ActionSpec, query: &str, cfg: &AppConfig) -> bool {
@@ -408,14 +369,62 @@ mod tests {
     use flowie_doc::Workspace;
     use gpui::{AppContext as _, TestAppContext};
 
-    use super::RecordTarget;
+    use super::{conflict_note, conflict_slots, RecordTarget};
     use crate::actions::{keymap, ActionId};
+    use crate::command_schema::SettingsTabId;
+    use crate::config::{default_quick_capture_hotkey, AppConfig};
+    use crate::services::config_store::ConfigStore;
     use crate::services::file_service::FileService;
     use crate::services::session::DocumentSession;
     use crate::settings::SettingsPage;
-    use flowie_ui::command_schema::SettingsTabId;
-    use flowie_ui::config::{default_quick_capture_hotkey, AppConfig, ConfigStore};
     use flowie_ui::platform;
+
+    #[test]
+    fn shortcut_conflicts_identify_only_affected_slots_and_the_other_visible_action() {
+        let os = platform::Os::Web;
+        let mut cfg = AppConfig::default();
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "ctrl-alt-9".into()]);
+        cfg.set_shortcut_override("italic", vec!["ctrl-alt-9".into()]);
+        let keys = keymap::keys_on(os, "bold", &cfg);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keys, &conflicts["bold"]), [1]);
+        assert!(conflict_note(&conflicts["bold"]).contains(ActionId::Italic.label()));
+        assert!(conflict_note(&conflicts["italic"]).contains(ActionId::Bold.label()));
+
+        let sequence = "ctrl-alt-9 ctrl-i";
+        cfg.set_shortcut_override("italic", vec![sequence.into()]);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keys, &conflicts["bold"]), [1]);
+        assert!(conflict_note(&conflicts["bold"]).contains(platform::key_text(sequence).as_str()));
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-9 ctrl-b".into()]);
+        assert!(!keymap::binding_conflicts_on(os, &cfg).contains_key("bold"));
+
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "mouse-back".into()]);
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keymap::keys_on(os, "bold", &cfg), &conflicts["bold"]), [1]);
+        assert!(conflicts["bold"].peers.iter().any(|(id, _)| *id == "page-back"));
+    }
+
+    #[test]
+    fn shortcut_conflicts_respect_context_and_never_publish_private_targets() {
+        use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord, WhenExpr};
+
+        let os = platform::Os::Linux;
+        let mut cfg = AppConfig::default();
+        cfg.set_shortcut_override("bold", vec!["ctrl-alt-8".into(), "ctrl-alt-9".into()]);
+        cfg.bindings.push(KeybindingRule {
+            shortcut_id: None,
+            chord: TriggerChord::Keys("ctrl-alt-9".into()),
+            when: Some(WhenExpr("selecting".into())),
+            target: Some(BindingTarget::simple("private.command")),
+        });
+        assert!(!keymap::binding_conflicts_on(os, &cfg).contains_key("bold"));
+        cfg.bindings.last_mut().unwrap().when = None;
+        let conflicts = keymap::binding_conflicts_on(os, &cfg);
+        assert_eq!(conflict_slots(&keymap::keys_on(os, "bold", &cfg), &conflicts["bold"]), [1]);
+        assert!(conflicts["bold"].peers.is_empty());
+        assert_eq!(&*conflict_note(&conflicts["bold"]), flowie_ui::i18n::text("settings.shortcuts.conflict"));
+    }
 
     #[test]
     fn search_matches_names_ids_and_keys() {
@@ -431,6 +440,13 @@ mod tests {
         moved.set_shortcut_override("bold", vec!["ctrl-alt-shift-9".to_string()]);
         assert!(super::matches_query(bold, "ctrl-alt-shift-9", &moved));
         assert!(super::matches_global_query("quick capture", &none));
+
+        let toggle_theme = ActionId::ToggleTheme.spec();
+        for query in
+            ["主题", "切换主题", "明暗", "明暗切换", "黑白", "浅色模式", "深色模式", "夜间模式", "theme", "light", "dark", "toggle-theme"]
+        {
+            assert!(super::matches_query(toggle_theme, query, &none), "{query:?}");
+        }
     }
 
     #[gpui::test]
@@ -466,5 +482,17 @@ mod tests {
             page.update(cx, |p, cx| p.finish_recording(RecordTarget::GlobalQuickCapture, Some(def.into()), cx));
             assert_eq!(config.read_with(cx, |s, _| s.config().quick_capture_hotkey.clone()), None);
         }
+
+        // Customizing and resetting the toggle-theme shortcut via Settings → Shortcuts.
+        let default_theme_key = keymap::keys_for("toggle-theme", &AppConfig::default());
+        assert_eq!(default_theme_key, vec![if platform::OS == platform::Os::Mac { "cmd-shift-l" } else { "ctrl-shift-l" }]);
+        page.update(cx, |p, cx| {
+            p.finish_recording(RecordTarget::Shortcut { id: "toggle-theme", index: Some(0) }, Some("alt-shift-l".into()), cx)
+        });
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), vec!["alt-shift-l"]);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), Some(vec!["alt-shift-l".to_string()]));
+        page.update(cx, |p, cx| p.reset_binding("toggle-theme", cx));
+        assert_eq!(config.read_with(cx, |s, _| keymap::keys_for("toggle-theme", s.config())), default_theme_key);
+        assert_eq!(config.read_with(cx, |s, _| s.config().override_keys_for("toggle-theme")), None);
     }
 }

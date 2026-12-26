@@ -1,6 +1,6 @@
 //! The outline's height map for virtualized list scrolling and scrollbar accuracy.
 
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,15 +8,16 @@ use std::time::Duration;
 
 use flowie_core::{markup, BlockKind, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
 use flowie_editor::heights::RowKey;
-use gpui::{px, App, Context, ListOffset, ListState, Pixels, Window};
+use gpui::{px, App, Bounds, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
-use crate::page::{in_content_column, row_metrics_with, INDENT, PAD_X};
+use crate::page::{in_content_column, outline_marker_width, row_metrics_with, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
 use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
 
+use super::rows::query_chip_height;
 use super::{NodePage, HEAD};
 
 const MIN_TEXT_WIDTH: f32 = 16.;
@@ -41,13 +42,14 @@ fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize 
     }
 }
 
-pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind) -> f32 {
+pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind, content: &ContentMetrics) -> f32 {
     let extra = match kind {
         BlockKind::Quote => 12.,
         BlockKind::Code => 16.,
         _ => 0.,
     };
-    (column - 2. * PAD_X - depth as f32 * INDENT - 24. - extra).max(MIN_TEXT_WIDTH)
+    let left = OutlineGrid::new(column, content).row_left(depth);
+    (column - left - PAD_X - outline_marker_width(content) - OUTLINE_MARKER_GAP - extra).max(MIN_TEXT_WIDTH)
 }
 
 struct Cached {
@@ -71,6 +73,7 @@ fn scroll_list_to(map: &HeightMap, list: &ListState, top_px: f64) {
 /// Apply a real pixel delta to the current logical anchor. No absolute coordinate survives
 /// a frame: layout, a scrollbar jump or remeasurement can change the anchor. Returns false
 /// when movement should stop in this direction.
+#[cfg(test)]
 pub(super) fn scroll_by(map: &HeightMap, list: &ListState, delta: Pixels) -> bool {
     scrollmap::gpui::scroll_list_by(map, list, delta)
 }
@@ -97,16 +100,51 @@ pub struct Heights {
     pub(super) bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
     pub(super) edges: (Option<f64>, Option<f64>),
-    /// Advance widths per font (size, bold, family), resolved once per font.
-    glyphs: HashMap<(u32, bool, &'static str), GlyphTable>,
-    pub(super) column: f32,
+    /// Advance widths per font (size, bold, family, heading), resolved once per font.
+    glyphs: HashMap<(u32, bool, &'static str, bool), GlyphTable>,
+    pub(crate) column: f32,
     line_spacing: LineSpacing,
-    typography: Option<(ContentMetrics, Fonts)>,
+    typography: Option<(ContentMetrics, Fonts, f32)>,
+    template_slots: OnceCell<NodeIdMap<usize>>,
+    pub(super) link_counts: super::footer::RowLinkCounts,
     scroll_epoch: Rc<Cell<u64>>,
     reset_epoch: Rc<Cell<u64>>,
 }
 
 impl Heights {
+    fn template_index(entries: &[flowie_core::TemplateEntry]) -> NodeIdMap<usize> {
+        let mut slots = NodeIdMap::default();
+        for (ix, item) in entries.iter().enumerate() {
+            if item.id != ROOT {
+                // DocumentSession::template_entry resolves the first matching id.
+                slots.entry(item.id).or_insert(ix);
+            }
+        }
+        slots
+    }
+
+    pub(super) fn template_slot(&self, src: NodeId, entries: &[flowie_core::TemplateEntry]) -> Option<usize> {
+        self.template_slots.get_or_init(|| Self::template_index(entries)).get(&src).copied()
+    }
+
+    /// Local edits, sync and workspace replacement all publish template changes.
+    /// Reorder/rename only changes labels, not their fixed slot widths.
+    pub(super) fn sync_template_slots(&mut self, entries: &[flowie_core::TemplateEntry]) {
+        self.link_counts = Default::default();
+        let Some(old) = self.template_slots.take() else { return };
+        let next = Self::template_index(entries);
+        let removed = old.keys().filter(|id| !next.contains_key(*id));
+        let added = next.keys().filter(|id| !old.contains_key(*id));
+        for src in removed.chain(added) {
+            if self.dirty_sources.len() >= 64 {
+                self.invalidate();
+                break;
+            }
+            self.invalidate_row(*src);
+        }
+        self.template_slots = OnceCell::from(next);
+    }
+
     pub fn invalidate(&mut self) {
         self.dirty = true;
     }
@@ -144,6 +182,11 @@ impl Heights {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn is_refined(&self, ix: usize) -> bool {
+        self.refined.get(ix).copied().unwrap_or(false)
+    }
+
     fn splice_refinement(&mut self, removed: Range<usize>, inserted_len: usize) {
         let removed_done = self.refined.get(removed.clone()).map_or(0, |slice| slice.iter().filter(|&&b| b).count());
         self.refined_count = self.refined_count.saturating_sub(removed_done);
@@ -166,6 +209,84 @@ impl Heights {
         } else {
             let len = self.map.borrow().sums.len().saturating_sub(HEAD + 1);
             self.reset_refinement(len);
+        }
+    }
+
+    /// Backlinks count records, not occurrences. Only the first reference
+    /// from a record (or removal of its last) changes the target's rail.
+    pub(super) fn invalidate_backlinks(&mut self, tree: &Tree, changes: &[flowie_core::tree::Change]) {
+        use flowie_core::tree::{Edit, Value};
+        if self.dirty {
+            return;
+        }
+
+        // Keep the first old value of each changed field; the current tree
+        // holds its final value, including for a coalesced undo or redo.
+        let mut originals: NodeIdMap<[Option<&str>; 2]> = NodeIdMap::default();
+        for change in changes {
+            let Edit::Set(patch) = &change.edit else { continue };
+            let (field, old, new) = match (&patch.before, &patch.after) {
+                (Value::Text(a), Value::Text(b)) => (0, a, b),
+                (Value::Note(a), Value::Note(b)) => (1, a, b),
+                _ => continue,
+            };
+            if change.id != ROOT && (old.contains("flowie:") || new.contains("flowie:")) {
+                originals.entry(change.id).or_default()[field].get_or_insert(old.as_ref());
+            }
+        }
+
+        // Match the core index, including escape, code and malformed-link
+        // handling. Plain prose above needs no allocation or markup parse.
+        fn collect(raw: &str, out: &mut NodeIdSet) {
+            if !raw.contains("flowie:") {
+                return;
+            }
+            for run in markup::parse(raw) {
+                if let markup::Kind::Link { url } = run.kind {
+                    if let Some(id) = url.strip_prefix("flowie:").and_then(|s| s.parse().ok()) {
+                        out.insert(id);
+                    }
+                }
+            }
+        }
+
+        let mut delta: NodeIdMap<i32> = NodeIdMap::default();
+        for (id, [text, note]) in originals {
+            let Some(node) = tree.get(id) else { continue };
+            let mut before = NodeIdSet::default();
+            let mut after = NodeIdSet::default();
+            let mut unchanged = "";
+            for (old, current) in [(text, node.text.as_str()), (note, node.note.as_str())] {
+                if let Some(old) = old {
+                    collect(old, &mut before);
+                    collect(current, &mut after);
+                } else {
+                    unchanged = current;
+                }
+            }
+            if before == after {
+                continue;
+            }
+            // The other field can still point to the same destination.
+            let mut shared = NodeIdSet::default();
+            collect(unchanged, &mut shared);
+            for &target in before.symmetric_difference(&after) {
+                if !shared.contains(&target) {
+                    *delta.entry(target).or_default() += if after.contains(&target) { 1 } else { -1 };
+                }
+            }
+        }
+        for (target, change) in delta {
+            // Rails read link_count(source). refresh_dirty_rows expands a
+            // source to all its real and virtual occurrences in one pass.
+            if change == 0 || target == ROOT || !tree.contains(target) || tree.source(target) != target {
+                continue;
+            }
+            if self.dirty_sources.len() >= 64 {
+                self.invalidate();
+                return;
+            }
+            self.invalidate_row(target);
         }
     }
 
@@ -194,7 +315,7 @@ impl Heights {
 
     fn header_height(&self, zoom: NodeId, empty_hint: bool) -> f64 {
         let measured = if self.zoom == Some((zoom, empty_hint)) { self.edges.0 } else { None };
-        let title_h = self.typography.map_or(54., |(c, _)| c.title.line_height + 20.);
+        let title_h = self.typography.map_or(54., |(c, _, _)| c.title.line_height + 20.);
         measured.unwrap_or(if zoom == ROOT && !empty_hint { 8. } else { f64::from(title_h) })
     }
 
@@ -226,12 +347,12 @@ impl Heights {
         f32::from(list.viewport_bounds().size.height).max(0.)
     }
 
-    pub(super) fn page_step(list: &ListState, overlap: f32) -> f32 {
+    pub(super) fn page_step(list: &ListState, fraction: f32) -> f32 {
         let view = Self::viewport_height(list);
         if view <= 0. {
             return 0.;
         }
-        (view - overlap).max(overlap).max(40.)
+        (view * fraction.clamp(0.1, 1.0)).max(40.).min(view)
     }
 
     pub(super) fn item_span(&self, item_ix: usize) -> Option<(f32, f32)> {
@@ -242,6 +363,12 @@ impl Heights {
     pub(super) fn item_at_px(&self, y_px: f32) -> Option<usize> {
         let map = self.map.borrow();
         (!map.sums.is_empty()).then(|| map.sums.find(f64::from(y_px.max(0.))).0)
+    }
+
+    /// Item rendering already runs under ListState's mutable layout borrow.
+    /// These counters are safe to sample there without borrowing the list again.
+    pub(super) fn viewport_epoch(&self) -> (u64, u64) {
+        (self.scroll_epoch.get(), self.reset_epoch.get())
     }
 
     pub(super) fn scroll_to_px(&self, list: &ListState, top_px: f32) -> bool {
@@ -272,15 +399,23 @@ impl Heights {
         size: f32,
         line_h: f32,
         bold: bool,
-        family: &'static str,
+        heading: bool,
+        theme: &flowie_ui::ui::theme::Theme,
         window: &Window,
     ) -> f32 {
+        let family = if code {
+            theme.fonts.mono
+        } else if heading {
+            theme.fonts.heading
+        } else {
+            theme.fonts.content
+        };
         if code {
-            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
+            return self.count_lines(raw, width, size, bold, family, false, theme, window) as f32 * line_h;
         }
         if !raw.contains("$$") {
             let plain = markup::plain_text_cow(raw);
-            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
+            return self.count_lines(&plain, width, size, bold, family, heading, theme, window) as f32 * line_h;
         }
         let mfs = size * flowie_ui::text::rich::MATH_SCALE;
         let mut buf = String::new();
@@ -297,7 +432,7 @@ impl Heights {
                             let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
                             if !s.is_empty() {
                                 let seg = s.strip_suffix('\n').unwrap_or(s);
-                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
+                                total += self.count_lines(seg, width, size, bold, family, heading, theme, window) as f32 * line_h;
                             }
                             buf.clear();
                             total += (laid.total_height() * mfs + 8.0).max(line_h);
@@ -312,24 +447,39 @@ impl Heights {
             }
         }
         if !any_block {
-            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
+            return self.count_lines(&buf, width, size, bold, family, heading, theme, window) as f32 * line_h;
         }
         let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
         if !tail.is_empty() {
-            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
+            total += self.count_lines(tail, width, size, bold, family, heading, theme, window) as f32 * line_h;
         }
         total
     }
 
-    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
+    #[allow(clippy::too_many_arguments)]
+    fn count_lines(
+        &mut self,
+        text: &str,
+        width: f32,
+        size: f32,
+        bold: bool,
+        family: &'static str,
+        heading: bool,
+        theme: &flowie_ui::ui::theme::Theme,
+        window: &Window,
+    ) -> usize {
         let system = window.text_system();
         let size_key = (size * 4.).round() as u32;
-        let table = self.glyphs.entry((size_key, bold, family)).or_insert_with(|| {
+        let table = self.glyphs.entry((size_key, bold, family, heading)).or_insert_with(|| {
             let mut font = window.text_style().font();
             if bold {
                 font.weight = gpui::FontWeight::BOLD;
             }
-            font.family = family.into();
+            if heading {
+                font = theme.heading_font(font);
+            } else {
+                font.family = family.into();
+            }
             GlyphTable { font: system.resolve_font(&font), ascii: [f32::NAN; 128], other: HashMap::default() }
         });
         wrap_lines(text, width, |ch| table.advance(system, size, ch))
@@ -380,6 +530,18 @@ impl std::hash::Hasher for CharHasher {
     }
 }
 
+/// Actual previous layout, not the prediction for the newly typed text.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct VisibleEdit {
+    id: NodeId,
+    editor: Bounds<Pixels>,
+    item: usize,
+    row: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    anchor: ListOffset,
+    reset: u64,
+}
+
 struct MappedScroll {
     list: ListState,
     map: Rc<RefCell<HeightMap>>,
@@ -412,18 +574,152 @@ impl flowie_ui::ui::scrollbar::ScrollModel for MappedScroll {
     }
 }
 
+fn row_texts<'a>(edit: Option<&'a super::Edit>, id: NodeId, src: &'a flowie_core::Node) -> (&'a str, &'a str) {
+    match edit {
+        Some(e) if e.target == super::Target::Text(id) => {
+            (e.preedit.as_ref().map_or(src.text.as_str(), |p| p.text.as_str()), src.note.as_str())
+        }
+        Some(e) if e.target == super::Target::Note(id) => {
+            (src.text.as_str(), e.preedit.as_ref().map_or(src.note.as_str(), |p| p.text.as_str()))
+        }
+        _ => (src.text.as_str(), src.note.as_str()),
+    }
+}
+
 impl NodePage {
+    pub(super) fn is_scroll_active(&self) -> bool {
+        self.wheel.running() || self.scroll_active
+    }
+
+    pub(super) fn mark_scroll_active(&mut self, cx: &mut Context<Self>) {
+        const SCROLL_IDLE_COOLDOWN: Duration = Duration::from_millis(120);
+        self.scroll_active = true;
+        self.scroll_idle_deadline = Some(cx.background_executor().now() + SCROLL_IDLE_COOLDOWN);
+        // Cancel any sleeping background refinement immediately so scrolling never wakes an 8ms loop;
+        // the cooldown task resumes refinement once scrolling settles if work remains.
+        self.refine_task = None;
+        if self.scroll_idle_task.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.scroll_idle_spawns += 1;
+        }
+        self.scroll_idle_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let sleep_for = this
+                    .read_with(cx, |this, _| {
+                        this.scroll_idle_deadline
+                            .filter(|_| this.scroll_active)
+                            .map(|deadline| deadline.saturating_duration_since(cx.background_executor().now()))
+                    })
+                    .ok()
+                    .flatten();
+                match sleep_for {
+                    Some(dur) if !dur.is_zero() => {
+                        cx.background_executor().timer(dur).await;
+                        #[cfg(test)]
+                        let _ = this.read_with(cx, |this, _| {
+                            this.scroll_idle_wakeups.set(this.scroll_idle_wakeups.get() + 1);
+                        });
+                    }
+                    _ => break,
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.scroll_active = false;
+                this.scroll_idle_deadline = None;
+                this.scroll_idle_task = None;
+                if this.needs_height_refinement(cx) {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     pub(super) fn needs_height_refinement(&self, cx: &App) -> bool {
         self.heights.refined_count < self.model.display.len()
             && !self.heights.map.borrow().is_frozen()
             && !cx.has_active_drag()
-            && !self.wheel.running()
+            && !self.is_scroll_active()
     }
 
-    pub(super) fn update_heights(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Capture both the list item and the actual painted editor. A hidden
+    /// editor can move the list to its row before rendering: reject clipped
+    /// rows and stale editors that no longer sit inside that row.
+    fn painted_edit(&self, item: usize) -> Option<VisibleEdit> {
+        let id = self.model.display.get(item.checked_sub(HEAD)?)?.row.id;
+        let edit = self.edit.as_ref()?;
+        if edit.target != super::Target::Text(id) || edit.marked.is_some() {
+            return None;
+        }
+        let editor = edit.layout.as_ref()?.bounds();
+        let row = self.list.bounds_for_item(item)?;
+        let viewport = self.list.viewport_bounds();
+        if row.top() <= viewport.top() || row.bottom() >= viewport.bottom() || editor.top() < row.top() || editor.bottom() > row.bottom() {
+            return None;
+        }
+        Some(VisibleEdit { id, editor, item, row, viewport, anchor: self.list.logical_scroll_top(), reset: self.heights.reset_epoch.get() })
+    }
+
+    fn visible_edit(&self, cx: &App) -> Option<VisibleEdit> {
+        let [id] = self.heights.dirty_sources.as_slice() else { return None };
+        if !self.reveal_input_caret
+            || self.heights.dirty
+            || self.heights.bounds_stale
+            || self.heights.map.borrow().is_frozen()
+            || self.is_animating()
+            || cx.has_active_drag()
+            || !self.model.query.is_empty()
+            || !self.model.virtual_rows.is_empty()
+            || self.config.read(cx).config().typewriter_mode
+        {
+            return None;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        if !matches!(tree.get(*id)?.kind, BlockKind::Bullet | BlockKind::Todo) || !tree.mirrors_of(*id).is_empty() {
+            return None;
+        }
+        let old = self.painted_edit(self.list_item_in(*id, tree)?)?;
+        let measured = self.heights.rows.get(id)?.measured?;
+        (old.id == *id && measured == f64::from(f32::from(old.row.size.height))).then_some(old)
+    }
+
+    /// The list prepaints every visible item before the input canvas paints.
+    /// Only a freshly painted editor with unchanged geometry can settle now.
+    pub(super) fn settle_visible_edit(&mut self, old: VisibleEdit, window: &Window, cx: &App) {
+        if self.reveal_input_caret || self.painted_edit(old.item) != Some(old) || self.measure_drawn_items(cx) {
+            window.request_animation_frame();
+        }
+    }
+
+    pub(super) fn sync_heights_for_bounds(&mut self, bounds_w: f32, window: &Window, cx: &mut Context<Self>) {
+        if bounds_w <= 0. {
+            return;
+        }
+        let column = self.column_layout_for(bounds_w, cx).column;
+        let theme = cx.theme();
+        if (column - self.heights.column).abs() >= 1.
+            || (column != self.heights.column
+                && OutlineGrid::new(column, &theme.content) != OutlineGrid::new(self.heights.column, &theme.content))
+        {
+            self.sync_heights(bounds_w, window, cx);
+            if self.needs_height_refinement(cx) {
+                if self.model.display.len() <= EAGER_ROWS {
+                    window.request_animation_frame();
+                } else {
+                    self.refine_when_idle(window, cx);
+                }
+            }
+            window.request_animation_frame();
+        }
+    }
+
+    pub(super) fn update_heights(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<VisibleEdit> {
+        let visible = self.visible_edit(cx);
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let needs_measurement = self.sync_heights(list_w, window, cx);
-        if needs_measurement {
+        if needs_measurement && visible.is_none() {
             window.request_animation_frame();
         }
         if self.needs_height_refinement(cx) {
@@ -433,6 +729,7 @@ impl NodePage {
                 self.refine_when_idle(window, cx);
             }
         }
+        visible
     }
 
     /// Refine the rest of a large page's height estimates between frames. Asking for frames
@@ -448,6 +745,10 @@ impl NodePage {
             loop {
                 cx.background_executor().timer(Duration::from_millis(8)).await;
                 let more = page.update_in(cx, |p, window, cx| {
+                    #[cfg(test)]
+                    {
+                        p.refine_wakeups += 1;
+                    }
                     if p.heights.refined_count >= p.model.display.len() {
                         return false;
                     }
@@ -463,32 +764,40 @@ impl NodePage {
                         }
                         return !done;
                     }
-                    true
+                    !(p.is_scroll_active() || p.heights.dirty || !p.heights.dirty_sources.is_empty())
                 });
                 if !matches!(more, Ok(true)) {
                     break;
                 }
             }
-            page.update(cx, |p, _| p.refine_task = None).ok();
+            let _ = page.update_in(cx, |p, window, cx| {
+                p.refine_task = None;
+                if !p.heights.dirty && p.heights.dirty_sources.is_empty() && p.needs_height_refinement(cx) {
+                    p.refine_when_idle(window, cx);
+                }
+            });
         }));
     }
 
     /// Returns true when the next paint will provide fresh viewport measurements.
     pub(super) fn sync_heights(&mut self, list_w: f32, window: &Window, cx: &App) -> bool {
+        let list_w = self.sidebar_motion_width.unwrap_or(list_w);
         if list_w <= 0. {
             return self.heights.dirty;
         }
-        let (max_width, line_spacing) = {
-            let cfg = self.config.read(cx).config();
-            (cfg.content_width.max_px(), cfg.line_spacing)
-        };
-        let column = max_width.map_or(list_w, |max| list_w.min(max));
+        let line_spacing = self.config.read(cx).config().line_spacing;
+        let column = self.column_layout_for(list_w, cx).column;
         let has_header =
             (self.model.rows.is_empty() && !self.model.query.is_empty()) || (self.model.zoom == ROOT && self.root_title.is_some());
         self.heights.sync_zoom(self.model.zoom, has_header);
         let theme = cx.theme();
-        let typography = Some((theme.content, theme.fonts));
-        if (column - self.heights.column).abs() >= 1. || self.heights.line_spacing != line_spacing || self.heights.typography != typography
+        let typography = Some((theme.content, theme.fonts, theme.ui_scale));
+        // A subpixel resize can move the last usable slot by a full pitch.
+        if (column - self.heights.column).abs() >= 1.
+            || self.heights.line_spacing != line_spacing
+            || self.heights.typography != typography
+            || (column != self.heights.column
+                && OutlineGrid::new(column, &theme.content) != OutlineGrid::new(self.heights.column, &theme.content))
         {
             self.heights.column = column;
             self.heights.typography = typography;
@@ -674,32 +983,37 @@ impl NodePage {
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let code = kind == BlockKind::Code;
-        let width = row_text_width(column, depth, kind);
+        let width = row_text_width(column, depth, kind, &theme.content);
         let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
-            self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth))
+            self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, column, depth, &theme.content))
         } else {
             None
         };
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+        let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
+        let marks = self.row_marks(id, cx).layout(width, theme, line_h, image_box.is_some() || query.is_some());
+        let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
         let body_h = if let Some((_, img_h)) = image_box {
-            let caption_h = if src.text.is_empty() && !editing_text {
+            let caption_h = if row_text.is_empty() && !editing_text {
                 0.
             } else {
-                fast_line_count(&src.text, width, theme.content.note.size, false) as f32 * note_line_h
+                fast_line_count(row_text, marks.text_width, theme.content.note.size, false) as f32 * note_line_h
             };
-            (img_h + 6. + caption_h).max(line_h)
+            img_h + 6. + caption_h
+        } else if query.is_some() {
+            query_chip_height(line_h, note_line_h)
         } else {
-            fast_line_count(&src.text, width, font_size, code) as f32 * line_h
+            fast_line_count(row_text, marks.text_width, font_size, code) as f32 * line_h
         };
-        let mut h = top_pad + bottom_pad + body_h;
+        let mut h = top_pad + bottom_pad + marks.body_height(body_h, line_h);
         if code {
             h += 8.;
         }
-        if !src.note.is_empty() || editing_note {
-            h += 2. + fast_line_count(&src.note, width, theme.content.note.size, false) as f32 * note_line_h;
+        if !row_note.is_empty() || editing_note {
+            h += 2. + fast_line_count(row_note, width, theme.content.note.size, false) as f32 * note_line_h;
         }
-        if let Some(m) = self.inline_query_metrics(id, cx) {
+        if let Some(m) = query {
             h += Self::inline_query_extra_height(m, note_line_h);
         }
         f64::from(h)
@@ -809,9 +1123,9 @@ impl NodePage {
     }
 
     fn refine_estimates(&mut self, spacing: LineSpacing, window: &Window, cx: &App) {
-        // Scrollbar dragging, bullet dragging, or active smooth wheel scrolling needs crisp frame
+        // Scrollbar dragging, bullet dragging, or active scrolling needs crisp frame
         // pacing; resume off-screen refinement once interaction settles.
-        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.wheel.running() {
+        if self.heights.map.borrow().is_frozen() || cx.has_active_drag() || self.is_scroll_active() {
             return;
         }
         let n = self.model.display.len();
@@ -900,8 +1214,9 @@ impl NodePage {
                 self.pane_width(window, cx)
             }
         });
-        let max_width = self.config.read(cx).config().content_width.max_px();
-        let mut el = in_content_column(max_width, self.render_row(ix, window, cx));
+        let max_width = self.config.read(cx).config().content_width.max_px_for_theme(&cx.theme());
+        let gutter = self.column_layout_for(list_w, cx).gutter;
+        let mut el = in_content_column(max_width, gutter, self.render_row(ix, window, cx));
         let h = f64::from(f32::from(
             el.layout_as_root(gpui::size(gpui::AvailableSpace::Definite(px(list_w)), gpui::AvailableSpace::MinContent), window, cx).height,
         ));
@@ -932,22 +1247,37 @@ impl NodePage {
 
     fn measured_item_height(&self, ix: usize, cx: &App) -> Option<f64> {
         let count = self.model.display.len() + HEAD + 1;
+        let fresh_bounds_height =
+            || (!self.heights.bounds_stale).then(|| self.list.bounds_for_item(ix).map(|b| f64::from(f32::from(b.size.height)))).flatten();
         if ix == 0 {
-            return self.heights.edges.0;
+            return self.heights.edges.0.or_else(fresh_bounds_height);
         }
         if ix + 1 == count {
-            return self.heights.edges.1;
+            return self.heights.edges.1.or_else(fresh_bounds_height);
         }
         let d = self.model.display.get(ix.checked_sub(HEAD)?)?;
         if d.leaving {
             return Some(0.);
         }
         let (key, _) = self.row_key(d.row.id, d.row.depth, cx)?;
-        self.heights.rows.get(&d.row.id).filter(|c| c.key == key).and_then(|c| c.measured)
+        if let Some(h) = self.heights.rows.get(&d.row.id).filter(|c| c.key == key).and_then(|c| c.measured) {
+            return Some(h);
+        }
+        if self.anims.t(d.row.id, Channel::Enter).is_none_or(|t| t >= 1.) {
+            if let Some(h) = fresh_bounds_height() {
+                return Some(h);
+            }
+        }
+        None
     }
 
     pub(super) fn premeasure_above_viewport(&mut self, viewport_w: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.heights.dirty || self.heights.map.borrow().is_frozen() || viewport_w <= 0. || cx.has_active_drag() {
+        if self.heights.dirty
+            || self.heights.map.borrow().is_frozen()
+            || viewport_w <= 0.
+            || cx.has_active_drag()
+            || self.is_scroll_active()
+        {
             return;
         }
         const ABOVE_PREMEASURE: usize = 16;
@@ -961,13 +1291,13 @@ impl NodePage {
     }
 
     fn default_footer_height(&self, window: &Window, cx: &App) -> f64 {
-        if self.config.read(cx).config().typewriter_mode {
-            let list_h = f32::from(self.list.viewport_bounds().size.height);
-            let viewport_h = if list_h > 0. { list_h } else { f32::from(window.viewport_size().height) };
-            f64::from((0.55 * viewport_h).max(40.))
-        } else {
-            40.
+        if self.compact_capture {
+            return 16.;
         }
+        let list_h = f32::from(self.list.viewport_bounds().size.height);
+        let viewport_h = if list_h > 0. { list_h } else { f32::from(window.viewport_size().height) };
+        let typewriter = self.config.read(cx).config().typewriter_mode;
+        f64::from(super::footer::footer_min_height(viewport_h, self.model.display.is_empty(), typewriter))
     }
 
     fn measured_or_predicted_height(&mut self, ix: usize, window: &Window, cx: &App) -> f64 {
@@ -992,53 +1322,158 @@ impl NodePage {
         h
     }
 
-    /// Scroll by `delta` pixels, using pre-measured or text-predicted heights when crossing
-    /// row boundaries upward so scrolling never jumps against coarse estimates.
+    fn exact_or_predicted_height(&mut self, ix: usize, window: &Window, cx: &App) -> f64 {
+        self.measured_or_predicted_height(ix, window, cx)
+    }
+
+    fn is_at_bottom_anchor(&mut self, top: ListOffset, count: usize, viewport_h: f64, window: &Window, cx: &App) -> bool {
+        if top.item_ix >= count {
+            return true;
+        }
+        if let Some(map) = self.heights.current_map(self.model.zoom) {
+            let approx_below = map.sums.total() - map.sums.prefix(top.item_ix) - f64::from(top.offset_in_item).max(0.);
+            if approx_below > viewport_h + 512.0 && count.saturating_sub(top.item_ix) > 96 {
+                return false;
+            }
+        }
+        let mut avail = 0.0_f64;
+        let into = f64::from(top.offset_in_item).max(0.);
+        for ix in top.item_ix..count {
+            let h = self.exact_or_predicted_height(ix, window, cx);
+            avail += if ix == top.item_ix { (h - into).max(0.) } else { h };
+            if avail > viewport_h + 1e-2 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True when `delta` can move from the current scroll anchor without hitting an
+    /// already-reached top or bottom boundary.
+    pub(super) fn can_scroll_delta(&mut self, delta: Pixels, window: &Window, cx: &App) -> bool {
+        let viewport_h = f64::from(self.list.viewport_bounds().size.height);
+        if self.heights.map.borrow().is_frozen() || viewport_h <= 0. || delta == Pixels::ZERO {
+            return false;
+        }
+        let top = self.list.logical_scroll_top();
+        let count = self.model.display.len() + HEAD + 1;
+        if delta < Pixels::ZERO {
+            return top.item_ix > 0 || top.offset_in_item > Pixels::ZERO;
+        }
+        !self.is_at_bottom_anchor(top, count, viewport_h, window, cx)
+    }
+
+    /// Scroll by `delta` pixels, using measured or text-predicted row heights when crossing
+    /// row boundaries in either direction so scrolling never jumps against coarse estimates.
     pub(super) fn scroll_by_pixels(&mut self, delta: Pixels, window: &Window, cx: &App) -> bool {
-        if self.heights.map.borrow().is_frozen() || self.list.viewport_bounds().size.height <= Pixels::ZERO {
+        let viewport_h = f64::from(self.list.viewport_bounds().size.height);
+        if self.heights.map.borrow().is_frozen() || viewport_h <= 0. {
             return false;
         }
         if delta == Pixels::ZERO {
             return true;
         }
+        const MAX_ON_DEMAND: usize = 256;
+        let top = self.list.logical_scroll_top();
+        let count = self.model.display.len() + HEAD + 1;
         if delta < Pixels::ZERO {
-            let top = self.list.logical_scroll_top();
-            let count = self.model.display.len() + HEAD + 1;
-            if top.item_ix < count {
-                let mut ix = top.item_ix;
-                let mut remaining = f64::from(-delta);
-                let into = f64::from(top.offset_in_item);
-                if remaining <= into {
-                    let next_into = (into - remaining).max(0.);
-                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
-                    return ix > 0 || next_into > 0.;
-                }
-                remaining -= into;
-                const MAX_ON_DEMAND: usize = 32;
-                let mut measured = 0;
-                while ix > 0 && measured < MAX_ON_DEMAND {
+            let mut remaining = f64::from(-delta);
+            if top.item_ix >= count {
+                // `scroll_to_end()` leaves a past-the-end sentinel before layout resolves it:
+                // walk back `viewport_h + remaining` from the bottom using real/predicted heights.
+                let total_back = viewport_h + remaining;
+                let mut back_sum = 0.0_f64;
+                let mut ix = count;
+                let mut steps = 0usize;
+                while ix > 0 && steps < MAX_ON_DEMAND {
                     ix -= 1;
-                    let h = self.measured_or_predicted_height(ix, window, cx);
-                    measured += 1;
-                    if h >= remaining {
-                        let next_into = (h - remaining).max(0.);
+                    let h = self.exact_or_predicted_height(ix, window, cx);
+                    back_sum += h;
+                    steps += 1;
+                    if back_sum >= total_back {
+                        let next_into = (back_sum - total_back).max(0.);
                         self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
                         return ix > 0 || next_into > 0.;
                     }
-                    remaining -= h;
                 }
                 if ix == 0 {
                     self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
                     return false;
                 }
                 let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
-                let target = (map.sums.prefix(ix) - remaining).max(0.);
+                let target = (map.sums.prefix(ix) - (total_back - back_sum)).max(0.);
                 scroll_list_to(&map, &self.list, target);
                 return target > 0.;
             }
+            let mut ix = top.item_ix;
+            let into = f64::from(top.offset_in_item).max(0.);
+            if ix == 0 && into <= 0. {
+                return false;
+            }
+            if remaining <= into {
+                let next_into = (into - remaining).max(0.);
+                self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
+                return ix > 0 || next_into > 0.;
+            }
+            remaining -= into;
+            let mut measured = 0usize;
+            while ix > 0 && measured < MAX_ON_DEMAND {
+                ix -= 1;
+                let h = self.exact_or_predicted_height(ix, window, cx);
+                measured += 1;
+                if h >= remaining {
+                    let next_into = (h - remaining).max(0.);
+                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(next_into as f32) });
+                    return ix > 0 || next_into > 0.;
+                }
+                remaining -= h;
+            }
+            if ix == 0 {
+                self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: Pixels::ZERO });
+                return false;
+            }
+            let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
+            let target = (map.sums.prefix(ix) - remaining).max(0.);
+            scroll_list_to(&map, &self.list, target);
+            return target > 0.;
+        }
+
+        if self.is_at_bottom_anchor(top, count, viewport_h, window, cx) {
+            return false;
+        }
+        let mut ix = top.item_ix;
+        let mut into = f64::from(top.offset_in_item).max(0.);
+        let mut remaining = f64::from(delta);
+        let mut steps = 0usize;
+        while ix < count && steps < MAX_ON_DEMAND {
+            let h = self.exact_or_predicted_height(ix, window, cx);
+            steps += 1;
+            if into + remaining < h {
+                let next = ListOffset { item_ix: ix, offset_in_item: px((into + remaining) as f32) };
+                if self.is_at_bottom_anchor(next, count, viewport_h, window, cx) {
+                    self.list.scroll_to_end();
+                    return false;
+                }
+                self.list.scroll_to(next);
+                return true;
+            }
+            remaining -= h - into;
+            ix += 1;
+            into = 0.;
+        }
+        if ix >= count {
+            self.list.scroll_to_end();
+            return false;
         }
         let Some(map) = self.heights.current_map(self.model.zoom) else { return false };
-        scroll_by(&map, &self.list, delta)
+        let target = map.sums.prefix(ix) + remaining;
+        let max = map.max_scroll(viewport_h);
+        if target >= max {
+            self.list.scroll_to_end();
+            return false;
+        }
+        scroll_list_to(&map, &self.list, target);
+        true
     }
 
     /// Recompute only the display rows whose source node was edited, updating the height map in
@@ -1086,7 +1521,9 @@ impl NodePage {
         }
     }
 
-    fn measure_drawn_items(&mut self, cx: &App) {
+    /// Record real layout, reporting any correction to the drawn height map.
+    fn measure_drawn_items(&mut self, cx: &App) -> bool {
+        let mut corrected = false;
         let count = self.model.display.len() + HEAD + 1;
         let mut ix = self.list.logical_scroll_top().item_ix;
         let bottom = self.list.viewport_bounds().bottom();
@@ -1115,9 +1552,14 @@ impl NodePage {
                 }
                 self.heights.mark_refined(ix - HEAD);
             }
-            self.heights.map.borrow_mut().set(ix, h);
+            let mut map = self.heights.map.borrow_mut();
+            if map.is_frozen() || (map.sums.get(ix) - h).abs() >= 0.5 {
+                map.set(ix, h);
+                corrected = true;
+            }
             ix += 1;
         }
+        corrected
     }
 
     pub(super) fn row_key(&self, id: NodeId, depth: u16, cx: &App) -> Option<(RowKey, Option<(f32, f32)>)> {
@@ -1128,25 +1570,27 @@ impl NodePage {
             let src = tree.content(id);
             let kind = src.kind;
             let image_box = if kind == BlockKind::Image && !src.image.is_empty() {
-                self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth))
+                self.row_image(id, cx).map(|(_, info)| Self::scaled_image_frame(info, self.heights.column, depth, &cx.theme().content))
             } else {
                 None
             };
-            let key = RowKey::new(&src.text, &src.note, &src.image, image_box, kind, depth, self.heights.column);
+            let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
+            let key = RowKey::new(row_text, row_note, &src.image, image_box, kind, depth, self.heights.column);
             let empty_img_editing =
-                image_box.is_some() && src.text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
-            let empty_note_editing = src.note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
-            let maybe_query = kind != BlockKind::Code && tree.has_inline_queries() && src.text.contains("{{");
+                image_box.is_some() && row_text.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
+            let empty_note_editing = row_note.is_empty() && self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
+            let maybe_query = kind != BlockKind::Code && tree.has_inline_queries() && row_text.contains("{{");
             (key, image_box, empty_img_editing, empty_note_editing, maybe_query)
         };
         let inline_q = maybe_query.then(|| self.inline_query_metrics(id, cx)).flatten();
-        if inline_q.is_some() || empty_img_editing || empty_note_editing {
+        let marks = self.row_marks(id, cx);
+        if inline_q.is_some() || empty_img_editing || empty_note_editing || marks.present() {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             if let Some(m) = inline_q {
                 (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
             }
-            (empty_img_editing, empty_note_editing).hash(&mut h);
+            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some()).hash(&mut h);
             key = key.with_extra(h.finish());
         }
         Some((key, image_box))
@@ -1179,59 +1623,62 @@ impl NodePage {
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
-        let (mut h, maybe_query) = {
+        let (mut h, query) = {
             let tree = &self.session.read(cx).ws.tree;
             let src = tree.content(id);
             let kind = src.kind;
             let (font_size, line_h, top_pad) = row_metrics_with(kind, spacing, &theme.content);
             let bottom_pad = 3.0 + spacing.extra_row_pad();
             let code = kind == BlockKind::Code;
-            let width = row_text_width(self.heights.column, depth, kind);
+            let width = row_text_width(self.heights.column, depth, kind, &theme.content);
+            let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
+            let marks = self.row_marks(id, cx).layout(width, &theme, line_h, image_box.is_some() || query.is_some());
+            let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
             let body_h = if let Some((_, img_h)) = image_box {
-                let caption_h = if src.text.is_empty() && !editing_text {
+                let caption_h = if row_text.is_empty() && !editing_text {
                     0.
                 } else {
                     self.heights.predict_content_height(
-                        &src.text,
+                        row_text,
                         false,
-                        width,
+                        marks.text_width,
                         theme.content.note.size,
                         note_line_h,
                         false,
-                        theme.fonts.content,
+                        false,
+                        &theme,
                         window,
                     )
                 };
-                (img_h + 6. + caption_h).max(line_h)
+                img_h + 6. + caption_h
+            } else if query.is_some() {
+                query_chip_height(line_h, note_line_h)
             } else {
-                let bold = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
-                let family = if code { theme.fonts.mono } else { theme.fonts.content };
-                self.heights.predict_content_height(&src.text, code, width, font_size, line_h, bold, family, window)
+                let heading = matches!(kind, BlockKind::H1 | BlockKind::H2 | BlockKind::H3);
+                self.heights.predict_content_height(row_text, code, marks.text_width, font_size, line_h, heading, heading, &theme, window)
             };
-            let mut h = top_pad + bottom_pad + body_h;
+            let mut h = top_pad + bottom_pad + marks.body_height(body_h, line_h);
             if code {
                 h += 8.;
             }
-            if !src.note.is_empty() || editing_note {
+            if !row_note.is_empty() || editing_note {
                 h += 2.
                     + self.heights.predict_content_height(
-                        &src.note,
+                        row_note,
                         false,
                         width,
                         theme.content.note.size,
                         note_line_h,
                         false,
-                        theme.fonts.content,
+                        false,
+                        &theme,
                         window,
                     );
             }
-            let maybe_query = !code && tree.has_inline_queries() && src.text.contains("{{");
-            (h, maybe_query)
+            (h, query)
         };
-        if maybe_query {
-            if let Some(m) = self.inline_query_metrics(id, cx) {
-                h += Self::inline_query_extra_height(m, note_line_h);
-            }
+        if let Some(m) = query {
+            h += Self::inline_query_extra_height(m, note_line_h);
         }
         f64::from(h)
     }
@@ -1240,14 +1687,99 @@ impl NodePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::INDENT;
+
+    #[test]
+    fn margin_template_index_keeps_first_match_and_rebuilds_on_settings_changes() {
+        use flowie_core::TemplateEntry;
+        let (a, b) = (NodeId::random(), NodeId::random());
+        let mut h = Heights::default();
+        let mut entries = vec![TemplateEntry::new(ROOT), TemplateEntry::new(a), TemplateEntry::new(a)];
+        assert_eq!(h.template_slot(ROOT, &entries), None);
+        assert_eq!(h.template_slot(a, &entries), Some(1));
+        entries.push(TemplateEntry::new(b));
+        h.sync_template_slots(&entries);
+        assert!(h.dirty_sources.contains(&b));
+        assert_eq!(h.template_slot(b, &entries), Some(3));
+        h.dirty_sources.clear();
+        entries[1] = TemplateEntry::with_meta(a, "Rename", &"W".repeat(40));
+        h.sync_template_slots(&entries);
+        assert_eq!(h.template_slot(a, &entries), Some(1));
+        assert!(h.dirty_sources.is_empty());
+        drop(entries.drain(1..3));
+        h.sync_template_slots(&entries);
+        assert_eq!(h.template_slot(a, &entries), None);
+        assert_eq!(h.template_slot(b, &entries), Some(1));
+        assert!(h.dirty_sources.contains(&a));
+        h.sync_template_slots(&[]);
+        assert_eq!(h.template_slot(b, &[]), None);
+    }
+
+    #[gpui::test]
+    fn margin_marks_track_templates_and_mirrored_references_across_session_events(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use crate::services::config_store::ConfigStore;
+        use crate::services::session::{DocumentSession, SessionEvent};
+        use flowie_core::TemplateEntry;
+        use flowie_doc::Workspace;
+        use gpui::AppContext as _;
+
+        let mut tree = Tree::new();
+        let source = tree.create_at(ROOT, 0, "Tagged");
+        tree.set_note(
+            source,
+            "The note keeps the full width of the row.
+备注。",
+        );
+        let mirror = tree.create_mirror(source, ROOT, 1).unwrap();
+        for i in 0..12 {
+            tree.create_at(ROOT, i + 2, &format!("[Tagged](flowie:{source})"));
+        }
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        let read = |cx: &mut gpui::TestAppContext, id| {
+            page.read_with(cx, |p, cx| {
+                let marks = p.row_marks(id, cx);
+                (marks.template, marks.references, p.row_key(id, 0, cx).unwrap().0)
+            })
+        };
+        let no_template = read(cx, source);
+        assert_eq!((no_template.0, no_template.1), (None, 12));
+        session.update(cx, |s, cx| s.set_template_meta(source, "Title", &"W".repeat(40), cx));
+        cx.run_until_parked();
+        let tagged = read(cx, mirror);
+        assert_eq!((tagged.0, tagged.1), (Some(0), 12));
+        assert!(read(cx, source).2 != no_template.2);
+        session.update(cx, |s, cx| {
+            // Synced preferences can move an existing slot even if its label does not change.
+            s.templates = vec![TemplateEntry::new(ROOT), TemplateEntry::new(source)];
+            cx.emit(SessionEvent::TemplatesChanged);
+        });
+        cx.run_until_parked();
+        assert_eq!(read(cx, mirror).0, Some(1));
+        session.update(cx, |s, cx| {
+            s.templates.clear();
+            cx.emit(SessionEvent::WorkspaceReset);
+        });
+        cx.run_until_parked();
+        assert_eq!(read(cx, mirror).0, None);
+        assert!(read(cx, source).2 == no_template.2);
+        session.update(cx, |s, _| {
+            s.ws.tree.create_at(ROOT, 14, &format!("[Tagged](flowie:{source})"));
+        });
+        assert_eq!(read(cx, mirror).1, 13);
+        assert!(read(cx, source).2 != no_template.2);
+    }
 
     /// A cold page has a complete offset map immediately. Settling, folding and editing a
     /// mirrored row must all retain the association between a display occurrence and its height.
     #[gpui::test]
     fn provisional_heights_settle_and_follow_the_display_splice(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use crate::services::config_store::ConfigStore;
         use crate::services::session::DocumentSession;
         use flowie_doc::Workspace;
-        use flowie_ui::config::{AppConfig, ConfigStore};
         use gpui::AppContext as _;
 
         let mut tree = Tree::new();
@@ -1376,10 +1908,47 @@ mod tests {
     }
 
     #[test]
+    fn outline_marker_width_is_reserved_at_all_content_sizes() {
+        let small = ContentMetrics::from_base(12.);
+        let default = ContentMetrics::from_base(15.);
+        let large = ContentMetrics::from_base(24.);
+        assert_eq!(outline_marker_width(&default), 18.);
+        for metrics in [&small, &default, &large] {
+            let w = row_text_width(360., 2, BlockKind::Bullet, metrics);
+            assert_eq!(w + outline_marker_width(metrics) + OUTLINE_MARKER_GAP + 2. * PAD_X + 2. * INDENT, 360.);
+        }
+        assert!(row_text_width(360., 2, BlockKind::Todo, &large) < row_text_width(360., 2, BlockKind::Todo, &small));
+    }
+
+    #[test]
+    fn tight_columns_recover_date_width_and_keep_the_drop_grid_in_sync() {
+        for size in flowie_ui::ui::theme::CONTENT_SIZES {
+            let content = ContentMetrics::from_base(f32::from(size));
+            for column in [320., 340., 360., 390., 960.] {
+                let grid = OutlineGrid::new(column, &content);
+                let pitch = grid.left(1) - grid.left(0);
+                assert!((18.0..=INDENT).contains(&pitch));
+                if size <= 15 || column >= 360. {
+                    assert_eq!(pitch, INDENT);
+                }
+                for depth in 0..=6 {
+                    let x = grid.left(depth);
+                    let width = row_text_width(column, depth, BlockKind::Todo, &content);
+                    assert_eq!(x + outline_marker_width(&content) + OUTLINE_MARKER_GAP + width + PAD_X, column);
+                    assert!(width >= content.len(85.), "ISO date at {size}px, column {column}, depth {depth}");
+                    assert_eq!(grid.drop_depth(x), depth);
+                    assert_eq!(grid.drop_depth(x + outline_marker_width(&content) * 0.5), depth);
+                    assert_eq!(grid.drop_depth(grid.left(depth + 1) - 0.5), depth);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn deep_rows_keep_a_minimum_text_width() {
-        let deep_w = row_text_width(300., 30, BlockKind::Bullet);
+        let deep_w = row_text_width(300., 30, BlockKind::Bullet, &ContentMetrics::from_base(15.));
         assert!(deep_w >= MIN_TEXT_WIDTH);
-        assert!(row_text_width(100., 0, BlockKind::Code) >= MIN_TEXT_WIDTH);
+        assert!(row_text_width(100., 0, BlockKind::Code, &ContentMetrics::from_base(15.)) >= MIN_TEXT_WIDTH);
         assert!(wrap_lines("deeply nested paragraph text", deep_w, |_| 8.) > 1);
     }
 
@@ -1398,5 +1967,235 @@ mod tests {
         assert_eq!(h.item_at_px(64.), Some(1));
         assert_eq!(h.item_at_px(100.), Some(2));
         assert_eq!(h.item_at_px(999.), Some(3));
+    }
+
+    #[gpui::test]
+    fn offscreen_backlink_first_link_grows_the_map_before_reveal(cx: &mut gpui::TestAppContext) {
+        check_offscreen_backlink_edit(cx, false);
+    }
+
+    #[gpui::test]
+    fn offscreen_backlink_last_link_shrinks_the_map_before_reveal(cx: &mut gpui::TestAppContext) {
+        check_offscreen_backlink_edit(cx, true);
+    }
+
+    fn check_offscreen_backlink_edit(cx: &mut gpui::TestAppContext, initially_linked: bool) {
+        use super::super::Target;
+        use crate::config::AppConfig;
+        use crate::services::config_store::ConfigStore;
+        use crate::services::session::DocumentSession;
+        use flowie_doc::Workspace;
+        use flowie_ui::config::ContentWidth;
+        use gpui::{size, AppContext as _};
+
+        // 960 - two insets - marker and gap - 23 indents = 344. A first
+        // reference leaves only 288, so the 20px rail must move below A.
+        let mut tree = Tree::new();
+        let mut a = ROOT;
+        for _ in 0..=23 {
+            a = tree.create_at(a, 0, "A");
+        }
+        for i in 1..=160 {
+            tree.create_at(ROOT, i, "filler");
+        }
+        let link = format!("B [A](flowie:{a})");
+        let (old, new, before, after) = if initially_linked { (link.as_str(), "B", 52., 30.) } else { ("B", link.as_str(), 30., 52.) };
+        let b = tree.create_at(ROOT, 161, old);
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.content_width = ContentWidth::Medium;
+        cfg.line_spacing = LineSpacing::Normal;
+        cfg.sidebar_open = false;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+
+        let ix = page.read_with(cx, |p, _| p.list_item(a).unwrap());
+        let show_a = |p: &mut NodePage, cx: &mut Context<NodePage>| {
+            p.list.scroll_to(ListOffset { item_ix: ix - 1, offset_in_item: px(0.) });
+            cx.notify();
+        };
+        page.update(cx, show_a);
+        cx.run_until_parked();
+        let drawn = |p: &NodePage| f64::from(f32::from(p.list.bounds_for_item(ix).unwrap().size.height));
+        let old_key = page.read_with(cx, |p, cx| {
+            assert_eq!((p.heights.column, cx.theme().content.body.size, cx.theme().ui_scale), (960., 15., 1.));
+            assert_eq!(p.model.display[ix - HEAD].row.depth, 23);
+            assert!(p.row_on_screen(a));
+            assert_eq!(drawn(p), before);
+            p.row_key(a, 23, cx).unwrap().0
+        });
+
+        page.update(cx, |p, cx| {
+            p.list.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(b), old.len(), window, cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| {
+            assert!(p.row_on_screen(b) && !p.row_on_screen(a));
+            assert!(p.list.logical_scroll_top().item_ix > ix + 96);
+            assert!(p.heights.refined[ix - HEAD]);
+            assert_eq!(p.heights.rows[&a].key, old_key);
+            assert_eq!(p.heights.map.borrow().sums.get(ix), before);
+            p.replace_edit_text(1..old.len(), &new[1..], false, cx);
+        });
+        cx.run_until_parked();
+
+        // Capture all three before mounting A can correct the cached height.
+        // Do not dirty A, refresh the page or call a measuring layout here.
+        let (saved, current_key) = page.read_with(cx, |p, cx| {
+            assert!(p.row_on_screen(b) && !p.row_on_screen(a));
+            let tree = &session.read(cx).ws.tree;
+            assert_eq!(tree.node(b).text, new);
+            assert_eq!(tree.link_count(a), usize::from(!initially_linked));
+            let current = p.row_key(a, 23, cx).unwrap().0;
+            assert_ne!(current, old_key);
+            let cached = &p.heights.rows[&a];
+            let mapped = p.heights.map.borrow().sums.get(ix);
+            ((mapped, cached.measured.unwrap_or(cached.predicted), cached.key), current)
+        });
+        page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.predict_row_height(a, 23, None, LineSpacing::Normal, window, cx), after);
+            p.set_edit_only(None, cx);
+            show_a(p, cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            assert!(p.row_on_screen(a));
+            assert_eq!(drawn(p), after);
+            assert_eq!(p.row_key(a, 23, cx).unwrap().0, current_key);
+            assert_eq!(saved, (after, after, current_key), "offscreen map, cached height and key must match the newly drawn row");
+        });
+    }
+
+    #[test]
+    fn offscreen_backlink_only_dirty_net_destinations_of_real_links() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "A");
+        let b = tree.create_at(ROOT, 1, "B");
+        let c = tree.create_at(ROOT, 2, "C");
+        drop(tree.take_journal());
+        let changed = |tree: &mut Tree| {
+            let changes = tree.take_journal();
+            let mut h = Heights::default();
+            h.invalidate_backlinks(tree, &changes);
+            assert!(!h.dirty);
+            h.dirty_sources
+        };
+        let link = format!("[A](flowie:{a})");
+        tree.set_text(b, "plain text");
+        assert!(changed(&mut tree).is_empty());
+        tree.set_text(b, &format!("`{link}`"));
+        assert!(changed(&mut tree).is_empty());
+        tree.set_text(b, &format!("{link} {link}"));
+        assert_eq!(changed(&mut tree), [a]);
+        tree.set_text(b, &link);
+        assert!(changed(&mut tree).is_empty());
+        tree.set_note(b, &link);
+        assert!(changed(&mut tree).is_empty());
+        tree.set_text(b, "B");
+        assert!(changed(&mut tree).is_empty());
+
+        // Move the only occurrence across fields, then across records.
+        tree.set_note(b, "");
+        tree.set_text(b, &link);
+        assert!(changed(&mut tree).is_empty());
+        tree.set_text(b, "B");
+        tree.set_note(c, &link);
+        assert!(changed(&mut tree).is_empty());
+        tree.set_note(c, "");
+        assert_eq!(changed(&mut tree), [a]);
+    }
+
+    #[gpui::test]
+    fn offscreen_backlink_note_undo_and_redo_update_every_occurrence(cx: &mut gpui::TestAppContext) {
+        use super::super::Target;
+        use crate::command_schema::CommandId;
+        use crate::config::AppConfig;
+        use crate::page::Page;
+        use crate::services::config_store::ConfigStore;
+        use crate::services::session::DocumentSession;
+        use flowie_doc::Workspace;
+        use gpui::{size, AppContext as _};
+
+        let mut tree = Tree::new();
+        let mut branch = ROOT;
+        for _ in 0..=21 {
+            branch = tree.create_at(branch, 0, "branch");
+        }
+        let folder = tree.create_at(branch, 0, "folder");
+        let a = tree.create_at(folder, 0, "A");
+        let mirror = tree.create_mirror(a, folder, 1).unwrap();
+        let projected = flowie_core::tree::virtual_id(tree.create_mirror(folder, branch, 1).unwrap(), a);
+        for i in 1..=160 {
+            tree.create_at(ROOT, i, "filler");
+        }
+        let b = tree.create_at(ROOT, 161, "B");
+        let editor = tree.create_mirror(b, ROOT, 162).unwrap();
+        drop(tree.take_journal());
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        // At depth 23 only 344px remain. Both the source path and the
+        // reference count need a second line, but can share that line.
+        // Mount the rows before and after, never during the offscreen edits.
+        let drawn = |cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |p, cx| {
+                let ix = p.list_item(a).unwrap();
+                p.list.scroll_to(ListOffset { item_ix: ix - 1, offset_in_item: px(0.) });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            page.read_with(cx, |p, cx| {
+                assert_eq!(p.heights.column, 960.);
+                assert_eq!(row_text_width(p.heights.column, 23, BlockKind::Bullet, &cx.theme().content), 344.);
+                [a, mirror, projected].map(|id| {
+                    assert!(p.row_on_screen(id));
+                    f32::from(p.list.bounds_for_item(p.list_item(id).unwrap()).unwrap().size.height)
+                })
+            })
+        };
+        assert_eq!(drawn(cx), [30., 52., 30.]);
+        page.update(cx, |p, cx| {
+            p.list.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Note(editor), 0, window, cx));
+        cx.run_until_parked();
+        let verify = |cx: &mut gpui::VisualTestContext, linked: bool| {
+            page.read_with(cx, |p, cx| {
+                assert_eq!(session.read(cx).ws.tree.link_count(a), usize::from(linked));
+                for id in [a, mirror, projected] {
+                    assert!(!p.row_on_screen(id));
+                    let ix = p.list_item(id).unwrap();
+                    assert_eq!(p.model.display[ix - HEAD].row.depth, 23);
+                    assert!(p.heights.refined[ix - HEAD]);
+                    let marks = p.row_marks(id, cx);
+                    assert_eq!(marks.mirror_source, (id == mirror).then_some(a));
+                    assert_eq!(marks.references, usize::from(linked));
+                    let expected = if linked || id == mirror { 52. } else { 30. };
+                    assert_eq!(p.heights.map.borrow().sums.get(ix), expected, "offscreen {id} linked={linked}");
+                    assert_eq!(p.heights.rows[&id].key, p.row_key(id, 23, cx).unwrap().0);
+                }
+            });
+        };
+        verify(cx, false);
+        page.update(cx, |p, cx| p.replace_edit_text(0..0, &format!("[A](flowie:{a})"), false, cx));
+        cx.run_until_parked();
+        verify(cx, true);
+        for (command, linked) in [("edit.undo", false), ("edit.redo", true)] {
+            page.update_in(cx, |p, window, cx| {
+                assert!(p.handle_command(&CommandId::new(command), &serde_json::json!({}), window, cx).unwrap());
+            });
+            cx.run_until_parked();
+            verify(cx, linked);
+        }
+        assert_eq!(drawn(cx), [52., 52., 52.]);
     }
 }

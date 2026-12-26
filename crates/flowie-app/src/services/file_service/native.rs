@@ -11,13 +11,28 @@ use flowie_doc::Workspace;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AsyncApp, Context, Task};
 
-use flowie_ui::config::AppConfig;
+use crate::config::AppConfig;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{PickedFile, SaveTarget};
 
 use super::{FileEvent, FileService, MAX_PACKAGE_BYTES};
 
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+
+/// The outline database: `FLOWIE_DB`, or `flowie.sqlite` in the platform's data folder.
+pub fn data_path() -> PathBuf {
+    match std::env::var_os("FLOWIE_DB") {
+        Some(p) => PathBuf::from(p),
+        None => flowie_ui::platform::desktop::data_dir().join("flowie.sqlite"),
+    }
+}
+
+pub fn config_path(db: Option<&Path>) -> PathBuf {
+    match db.and_then(|p| p.parent()) {
+        Some(dir) => dir.join("settings.json"),
+        None => data_path().with_file_name("settings.json"),
+    }
+}
 
 /// Modification time of the settings file as last seen or written by us, so the
 /// watcher can tell our own writes from external edits.
@@ -161,13 +176,6 @@ pub async fn export(target: SaveTarget, bytes: Vec<u8>, extra_images: Vec<(PathB
 pub fn read_picked_text(file: PickedFile) -> Option<String> {
     match file {
         PickedFile::Path(path) => std::fs::read_to_string(path).ok(),
-        PickedFile::Bytes { .. } => None,
-    }
-}
-
-pub fn read_picked_bytes(file: PickedFile) -> Option<Vec<u8>> {
-    match file {
-        PickedFile::Path(path) => std::fs::read(path).ok(),
         PickedFile::Bytes { .. } => None,
     }
 }

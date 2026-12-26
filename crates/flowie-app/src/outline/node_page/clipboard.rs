@@ -1,9 +1,10 @@
 //! Clipboard copy/cut/paste operations for bullets, subtrees, rich items, and images.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use flowie_core::{io, BlockKind, Item, NodeId, ROOT};
-use gpui::{App, ClipboardItem, Context};
+use gpui::{App, ClipboardItem, Context, Window};
 
 use crate::page::PageEvent;
 use flowie_ui::i18n::t;
@@ -13,9 +14,42 @@ use flowie_editor::clipboard::{inside_math_span, is_structured_outline_text, ite
 
 use super::{BlockSel, Edit, NodePage, Target};
 
-fn items_to_clipboard(items: Vec<Item>, host: &dyn platform::PlatformHost) -> ClipboardItem {
+#[derive(PartialEq)]
+struct PasteTarget {
+    tree_id: u64,
+    zoom: NodeId,
+    block: Option<BlockSel>,
+    edit: Option<(Target, Range<usize>)>,
+    source: NodeId,
+    kind: BlockKind,
+}
+
+/// Fallback cache of the last copied [`Item`] subtree keyed by its markdown text.
+///
+/// Used when the system clipboard (such as in the browser) strips GPUI's JSON metadata
+/// on write, so pasting back inside Flowie still recovers structured items.
+#[derive(Default)]
+pub struct ClipboardItemCache {
+    last: Option<(String, Vec<Item>)>,
+}
+
+impl gpui::Global for ClipboardItemCache {}
+
+impl ClipboardItemCache {
+    pub fn remember(&mut self, text: String, items: Vec<Item>) {
+        self.last = Some((text, items));
+    }
+
+    pub fn get(&self, text: &str) -> Option<Vec<Item>> {
+        self.last.as_ref().filter(|(saved, _)| saved == text).map(|(_, items)| items.clone())
+    }
+}
+
+fn items_to_clipboard(items: Vec<Item>, cx: &mut App) -> ClipboardItem {
     let text = io::to_markdown(&items);
-    host.remember_copied_items(text.clone(), items.clone());
+    let mut cache = ClipboardItemCache::default();
+    cache.remember(text.clone(), items.clone());
+    cx.set_global(cache);
     ClipboardItem::new_string_with_json_metadata(text, items)
 }
 
@@ -34,10 +68,9 @@ impl NodePage {
     }
 
     pub fn copy_items(&self, ids: &[NodeId], cx: &mut Context<Self>) {
-        let host = platform::host(cx);
         let items = self.selected_items(ids, cx);
-        let clip = items_to_clipboard(items, host.as_ref());
-        host.write_clipboard(clip, cx);
+        let clip = items_to_clipboard(items, cx);
+        platform::host(cx).write_clipboard(clip, cx);
         if !ids.is_empty() {
             cx.emit(PageEvent::Toast(t!("toast.copied", count = ids.len())));
         }
@@ -61,8 +94,11 @@ impl NodePage {
             self.copy_items(&roots, cx);
         } else if let Some(e) = &self.edit {
             if !e.sel.is_empty() {
-                let text = self.edit_text(cx)[e.sel.clone()].to_string();
-                platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+                let full = self.edit_text(cx);
+                let text = flowie_editor::rich_edit::copy_rich_range(&full, e.sel.clone(), self.edit_is_code(cx));
+                if !text.is_empty() {
+                    platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
+                }
             }
         }
     }
@@ -92,10 +128,9 @@ impl NodePage {
             if roots.is_empty() {
                 return;
             }
-            let host = platform::host(cx);
             let items = self.session.read(cx).ws.tree.to_items(&roots);
-            let clip = items_to_clipboard(items, host.as_ref());
-            host.write_clipboard(clip, cx);
+            let clip = items_to_clipboard(items, cx);
+            platform::host(cx).write_clipboard(clip, cx);
             self.delete_node(cx);
             cx.emit(PageEvent::Toast(t!("toast.cut_kept_in_trash").to_string()));
         } else if let Some(e) = &self.edit {
@@ -107,12 +142,59 @@ impl NodePage {
         }
     }
 
-    pub fn paste(&mut self, cx: &mut Context<Self>) {
+    // Capture the destination, not the revision of the entire outline. An edit
+    // to a different field should not cancel the paste. Borrow on recheck.
+    fn paste_target<'a>(&self, cx: &'a App) -> Option<(PasteTarget, &'a str)> {
+        if self.reading_mode || self.is_composing() || self.math_bar.is_some() || self.capsule_panel.is_some() {
+            return None;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        let zoom = self.model.zoom;
+        let block = self.model.block;
+        let field = self.edit_target();
+        let id = field.map(Target::node).or_else(|| block.map(|b| b.head)).unwrap_or(zoom);
+        // A removed mirror can still resolve to its source at either end of a selection.
+        if !tree.contains(zoom) || block.is_some_and(|b| b.anchor != id && self.live_row_source(b.anchor, tree).is_none()) {
+            return None;
+        }
+        let node = tree.get(self.live_row_source(id, tree)?)?;
+        let text = match field {
+            Some(Target::Text(_)) => node.text.as_str(),
+            Some(Target::Note(_)) => node.note.as_str(),
+            None => "",
+        };
+        let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
+        let target = PasteTarget { tree_id: tree.instance_id(), zoom, block, edit, source: node.id, kind: node.kind };
+        Some((target, text))
+    }
+
+    pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, text)) = self.paste_target(cx) else { return };
+        let text = text.to_owned();
+        let was_active = window.is_window_active();
+        let focus = window.focused(cx).map(|h| h.downgrade());
         let task = platform::host(cx).read_clipboard(cx);
+        #[cfg(test)]
+        let task = super::tests::hold_paste(task, cx);
+        // The page may be nested under a shell rather than the window's root.
+        let origin = window.window_handle();
         cx.spawn(async move |page, cx| {
-            if let Some(item) = task.await {
-                let _ = page.update(cx, |this, cx| this.paste_clipboard_item(&item, cx));
-            }
+            let Some(item) = task.await else { return };
+            let _ = origin.update(cx, |_, window, cx| {
+                if was_active && !window.is_window_active() {
+                    return;
+                }
+                // A menu may hand focus back to the page after dispatch.
+                let same_focus = match focus {
+                    Some(handle) => handle.upgrade().is_some_and(|h| h.is_focused(window)),
+                    None => window.focused(cx).is_none(),
+                };
+                let _ = page.update(cx, |this, cx| {
+                    if (same_focus || this.focus.is_focused(window)) && this.paste_target(cx) == Some((target, text.as_str())) {
+                        this.paste_clipboard_item(&item, cx);
+                    }
+                });
+            });
         })
         .detach();
     }
@@ -129,7 +211,7 @@ impl NodePage {
                 gpui::ClipboardEntry::String(s) => s.metadata_json::<Vec<Item>>(),
                 _ => None,
             })
-            .or_else(|| platform::host(cx).cached_copied_items(&text));
+            .or_else(|| cx.try_global::<ClipboardItemCache>().and_then(|cache| cache.get(&text)));
 
         let edit = self.edit.as_ref().map(|e| (e.target, e.sel.clone()));
         if let (None, Some((target, sel))) = (&copied, &edit) {
@@ -246,5 +328,25 @@ mod tests {
         assert!(!tree.contains(image));
         assert!(!tree.contains(child));
         assert!(tree.trashed().contains(&image));
+    }
+
+    #[test]
+    fn clipboard_item_cache_matches_exact_text_and_replaces_previous_entry() {
+        let mut tree = Tree::new();
+        let a = tree.create_at(ROOT, 0, "first");
+        let b = tree.create_at(ROOT, 1, "second");
+        let first_items = tree.to_items(&[a]);
+        let second_items = tree.to_items(&[b]);
+
+        let mut cache = super::ClipboardItemCache::default();
+        assert!(cache.get("- first\n").is_none());
+
+        cache.remember("- first\n".into(), first_items.clone());
+        assert_eq!(cache.get("- first\n").as_ref().map(|v| v.len()), Some(1));
+        assert!(cache.get("- other\n").is_none());
+
+        cache.remember("- second\n".into(), second_items);
+        assert!(cache.get("- first\n").is_none());
+        assert_eq!(cache.get("- second\n").map(|v| v[0].text.clone()), Some("second".into()));
     }
 }

@@ -13,17 +13,12 @@ use flowie_doc::{ManualTx, Outcome, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{Context, EntityId, EventEmitter, ImageSource};
 
+use crate::config::{Author, SyncConfig};
 use crate::services::file_service::FileService;
 use crate::services::sync::{imp as sync_imp, DriverStatus, SyncRuntime, SyncSession, SyncStatus, IDLE_PUMP, ZONE};
-use flowie_ui::config::SyncConfig;
 use flowie_ui::i18n::t;
 
-#[cfg(not(target_family = "wasm"))]
-#[path = "session_images/native.rs"]
-mod host_images;
-#[cfg(target_family = "wasm")]
-#[path = "session_images/web.rs"]
-mod host_images;
+use crate::services::session_images as host_images;
 
 const MISMATCHED_TX: &str = "transaction finished on a different document than it began on";
 
@@ -89,7 +84,7 @@ impl DocumentSession {
             }
         }
         if device_id.is_empty() {
-            device_id = flowie_ui::config::Author::new_id();
+            device_id = Author::new_id();
             ws.set_meta("device", &device_id);
         }
         let saved_searches = Self::saved_searches_in(&ws);
@@ -164,7 +159,7 @@ impl DocumentSession {
         if src == ROOT || !self.ws.tree.contains(src) {
             return false;
         }
-        let name = self.template_display_name(src);
+        let name = flowie_ui::components::toast::confirmation_title(&self.template_display_name(src));
         let added = if let Some(pos) = self.templates.iter().position(|t| t.id == src) {
             self.templates.remove(pos);
             cx.emit(SessionEvent::Toast(t!("toast.template_removed", name = name)));
@@ -577,16 +572,6 @@ impl DocumentSession {
         host_images::read(&self.ws, name)
     }
 
-    pub fn row_image_source(&self, id: NodeId) -> Option<(ImageSource, Option<&BlobInfo>)> {
-        let n = self.ws.tree.node(self.ws.tree.source(id));
-        if n.image.is_empty() || self.ws.tree.kind(id) != flowie_core::BlockKind::Image {
-            return None;
-        }
-        let info = self.ws.blobs.get(&n.image);
-        let src = self.image_source(&n.image)?;
-        Some((src, info))
-    }
-
     pub fn image_source(&self, name: &str) -> Option<ImageSource> {
         host_images::source(&self.ws, name)
     }
@@ -791,18 +776,7 @@ impl DocumentSession {
     }
 
     pub fn crumb_label(&self, id: NodeId) -> String {
-        if id == ROOT {
-            return t!("common.home").into();
-        }
-        let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
-            return t!("common.untitled").into();
-        };
-        let text = first_line(&markup::plain_text(&src.text));
-        if text.trim().is_empty() {
-            t!("common.untitled").into()
-        } else {
-            text
-        }
+        self.node_label(id)
     }
 
     pub fn node_label(&self, id: NodeId) -> String {
@@ -812,7 +786,7 @@ impl DocumentSession {
         let Some(src) = self.ws.tree.record(self.ws.tree.source(id)) else {
             return t!("common.untitled").into();
         };
-        let txt = first_line(&markup::plain_text(&src.text));
+        let txt = first_line(&markup::plain_text_cow(&src.text));
         if txt.trim().is_empty() {
             t!("common.untitled").into()
         } else {
@@ -897,6 +871,31 @@ mod tests {
         let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
         assert_eq!(session.node_label(a), "Plan");
         assert_eq!(session.crumb_label(a), "Plan");
+    }
+
+    #[test]
+    fn labels_keep_the_first_visible_line_of_the_source() {
+        use flowie_core::{Tree, ROOT};
+        use flowie_ui::i18n::t;
+
+        let mut tree = Tree::new();
+        let plain = tree.create_at(ROOT, 0, &format!(" \r\n  计划🎈  \r\n{}", "文".repeat(8192)));
+        let link = tree.create_at(ROOT, 1, "[甲\n乙](url)");
+        let mirror = tree.create_mirror(link, ROOT, 2).unwrap();
+        let blank = tree.create_at(ROOT, 3, " \r\n\u{3000}");
+        tree.take_journal();
+        let session = super::DocumentSession::new(flowie_doc::Workspace::new(tree), None, &[], None);
+        for (id, expected) in [
+            (plain, "  计划🎈  "),
+            // The label's closing marker is on the second line.
+            (link, "甲"),
+            (mirror, "甲"),
+            (blank, t!("common.untitled")),
+            (ROOT, t!("common.home")),
+        ] {
+            assert_eq!(session.node_label(id), expected);
+            assert_eq!(session.crumb_label(id), expected);
+        }
     }
 
     #[gpui::test]

@@ -276,7 +276,7 @@ private struct CalendarDayCell: View {
     let onSearchMentions: () -> Void
 
     private var numberForeground: Color {
-        if isSelected { return .white }
+        if isSelected { return Color(uiColor: FlowieTheme.onAccent) }
         if isToday { return Color(uiColor: FlowieTheme.accent) }
         return Color(uiColor: FlowieTheme.text)
     }

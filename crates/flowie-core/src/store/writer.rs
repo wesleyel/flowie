@@ -361,7 +361,13 @@ fn flush_all(
     if pending.is_empty() && meta.is_empty() {
         return Ok(());
     }
-    write_batch_with_sync(conn, &pending.snapshot(), meta, &pending.sync)?;
+    let batch = pending.prepare_write();
+    if let Err(error) = write_batch_with_sync(conn, &batch, meta, &pending.sync) {
+        // Drain kept the map's capacity. Restore only the moved nodes so later edits
+        // still coalesce with this tail, without replaying removals or outbox masks.
+        pending.up.extend(batch.upserts.into_iter().map(|node| (node.id, node)));
+        return Err(error);
+    }
     *pending = Pending::default();
     meta.clear();
     Ok(())
@@ -408,9 +414,11 @@ impl Pending {
         self.up.is_empty() && self.collapsed.is_empty() && self.removed.is_empty() && self.unsent.is_empty() && self.sync.is_empty()
     }
 
-    fn snapshot(&self) -> Dirty {
+    /// Move nodes (including their strings) into the write batch. The other maps hold
+    /// only copyable values and stay intact until commit, as do the ordered sync writes.
+    fn prepare_write(&mut self) -> Dirty {
         Dirty {
-            upserts: self.up.values().cloned().collect(),
+            upserts: self.up.drain().map(|(_, node)| node).collect(),
             collapsed: self.collapsed.iter().map(|(id, c)| (*id, *c)).collect(),
             removed: self.removed.iter().map(|(id, at)| (*id, *at)).collect(),
             unsent: self.unsent.iter().map(|(id, m)| (*id, *m)).collect(),
@@ -475,6 +483,110 @@ mod tests {
     }
     use crate::store::{load, load_prefs, open, write_batch};
     use crate::ROOT;
+
+    #[test]
+    fn tail_reuses_every_markdown_text_and_rank_buffer() {
+        let mut tree = crate::Tree::new();
+        tree.insert_items(ROOT, 0, &crate::io::parse_text(&"- 中英文 mixed text\n".repeat(201)));
+        let dirty = tree.take_dirty();
+        let buffers: NodeIdMap<_> = dirty.upserts.iter().map(|n| (n.id, (n.text.as_ptr(), n.rank.as_ptr()))).collect();
+        assert_eq!(buffers.len(), 201);
+        let mut pending = Pending::default();
+        pending.add(dirty);
+        let batch = pending.prepare_write();
+        let reused = batch.upserts.iter().filter(|n| buffers[&n.id] == (n.text.as_ptr(), n.rank.as_ptr())).count();
+        assert_eq!(reused, buffers.len());
+    }
+
+    #[test]
+    fn tail_markdown_round_trips_through_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("flowie.sqlite");
+        let writer = Writer::spawn(open(&db).unwrap());
+        let items = crate::io::parse_text(&"- 中文标题\n  - English detail\n".repeat(101));
+        let mut tree = crate::Tree::new();
+        tree.insert_items(ROOT, 0, &items);
+        writer.write(tree.take_dirty());
+        writer.flush().unwrap();
+        drop(writer);
+        let conn = open(&db).unwrap();
+        let reopened = crate::Tree::from_nodes(load(&conn).unwrap().0);
+        assert_eq!(reopened.len(), 202);
+        assert_eq!(crate::io::to_markdown(&reopened.to_items(reopened.children(ROOT))), crate::io::to_markdown(&items));
+        assert_eq!(crate::store::load_sync(&conn).unwrap().outbox.len(), 202);
+    }
+
+    #[test]
+    fn tail_commit_failure_keeps_sync_order_and_all_records_mergeable() {
+        use crate::hlc::Reg;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("flowie.sqlite");
+        let mut conn = open(&db).unwrap();
+        let (a, b, c) = (NodeId(1), NodeId(2), NodeId(3));
+        let seed = Dirty { upserts: vec![Node::new(b, ROOT, "a1".into()), Node::new(c, ROOT, "a2".into())], ..Dirty::default() };
+        write_batch(&mut conn, &seed, &[]).unwrap();
+        // Fail at COMMIT, after all the statements have succeeded, even for a sync-only tail.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TEMP TABLE gate(id INTEGER PRIMARY KEY);
+             CREATE TEMP TABLE probe(id INTEGER REFERENCES gate(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TEMP TRIGGER fail_commit AFTER INSERT ON main.lost BEGIN INSERT INTO probe VALUES (1); END;",
+        )
+        .unwrap();
+        let lost = |s: &str| SyncWrite::Lost { id: a, field: "text".into(), value: s.into(), at: 1 };
+        let mut pending = Pending::default();
+        let mut ops = VecDeque::new();
+        let mut meta = Vec::new();
+        pending.sync.push(lost("one"));
+        let fail = |conn: &mut Connection, ops: &mut VecDeque<_>, pending: &mut Pending, meta: &mut Vec<_>| {
+            let error = flush_all(conn, ops, pending, meta).unwrap_err();
+            assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::ConstraintViolation));
+            assert!(conn.is_autocommit());
+        };
+        fail(&mut conn, &mut ops, &mut pending, &mut meta);
+        let mut node = Node::new(a, ROOT, "a0".into());
+        node.text = "保留正文".into();
+        node.note = "保留备注".into();
+        let at = Hlc { wall: 9, counter: 1, actor: 2 };
+        pending.add(Dirty {
+            upserts: vec![node.clone()],
+            collapsed: vec![(b, true)],
+            removed: vec![(c, at)],
+            unsent: vec![(a, Reg::Text.bit()), (c, REMOVED)],
+        });
+        pending.sync.push(lost("two"));
+        let scroll = ("scroll".to_string(), "42".to_string());
+        meta.push(scroll.clone());
+        fail(&mut conn, &mut ops, &mut pending, &mut meta);
+        let (before, old_meta) = load(&conn).unwrap();
+        assert_eq!(before.len(), 2);
+        assert!(!old_meta.contains(&scroll));
+        assert!(crate::store::load_sync(&conn).unwrap().lost.is_empty());
+        assert_eq!(pending.up[&a], node);
+        assert_eq!(pending.sync, [lost("one"), lost("two")]);
+
+        pending.add(Dirty { collapsed: vec![(a, true)], unsent: vec![(a, Reg::Note.bit())], ..Dirty::default() });
+        pending.sync.push(lost("three"));
+        conn.execute_batch("DROP TRIGGER fail_commit").unwrap();
+        flush_all(&mut conn, &mut ops, &mut pending, &mut meta).unwrap();
+        assert!(pending.is_empty() && meta.is_empty() && ops.is_empty());
+        drop(conn);
+
+        let conn = open(&db).unwrap();
+        let (mut nodes, saved) = load(&conn).unwrap();
+        nodes.sort_by_key(|n| n.id);
+        node.collapsed = true;
+        let mut folded = seed.upserts[0].clone();
+        folded.collapsed = true;
+        assert_eq!(nodes, [node, folded]);
+        assert!(saved.contains(&scroll));
+        assert_eq!(crate::store::load_purged(&conn).unwrap(), [(c, at)]);
+        let mask = |id: NodeId| conn.query_row("SELECT dirty_mask FROM outbox WHERE id = ?1", [id], |r| r.get::<_, u16>(0)).unwrap();
+        assert_eq!(mask(a), Reg::Text.bit() | Reg::Note.bit());
+        assert_eq!(mask(c), REMOVED);
+        let lost = crate::store::load_lost(&conn).unwrap();
+        assert_eq!(lost.iter().map(|row| row.2.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+    }
 
     #[test]
     fn failed_writes_retry_in_order_and_report_error_status() {

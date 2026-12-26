@@ -2,42 +2,18 @@
 """Run the same desktop outline workload on Chinese and English Wikipedia Markdown."""
 
 import argparse
-import hashlib
 import json
-import math
 from pathlib import Path
 import platform
 import shutil
-import statistics
 import subprocess
 import tempfile
 
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def run(*args, **kwargs):
-    return subprocess.run(args, check=True, text=True, **kwargs)
-
-
-def build_bench():
-    build = run('cargo', 'build', '--release', '--locked', '--no-default-features', '-p', 'flowie-app',
-                '--bench', 'super_outline', '--message-format=json-render-diagnostics',
-                cwd=ROOT, stdout=subprocess.PIPE)
-    for line in build.stdout.splitlines():
-        artifact = json.loads(line)
-        if (artifact.get('reason') == 'compiler-artifact' and
-                artifact['target']['name'] == 'super_outline' and artifact.get('executable')):
-            return artifact['executable']
-    raise RuntimeError('Cargo did not report a super_outline executable')
-
-
-def describe(path):
-    digest = hashlib.sha256()
-    with path.open('rb') as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return {'path': str(path), 'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
+if __package__:
+    from .bench_support import ROOT, build_bench, describe, percentiles, run
+else:
+    from bench_support import ROOT, build_bench, describe, percentiles, run
 
 
 def main():
@@ -90,9 +66,8 @@ def main():
             measured = samples[args.warmup:]
             (report / f'{lang}-phases.json').write_text(json.dumps(measured, indent=2) + '\n')
             for metric in ['open_ms', 'collapse_ms', 'expand_ms']:
-                times = sorted(row[metric] for row in measured)
-                p95 = times[math.ceil(.95 * len(times)) - 1]
-                print(f'{lang:8s}  {metric:11s} {statistics.median(times):7.2f}  {p95:7.2f}')
+                p50, p95 = percentiles(row[metric] for row in measured)
+                print(f'{lang:8s}  {metric:11s} {p50:7.2f}  {p95:7.2f}')
 
 
 if __name__ == '__main__':

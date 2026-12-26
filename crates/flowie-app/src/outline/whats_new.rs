@@ -8,12 +8,14 @@ use flowie_core::{Item, Tree, ROOT};
 use flowie_doc::Workspace;
 use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EventEmitter, Render, Window};
 
+use crate::command_schema::{CommandArgs, CommandId, CommandState};
 use crate::outline::node_page::NodePage;
-use crate::page::{header_side_pad, render_auxiliary_header, Page, PageEvent, PageKeyContext, PageRoute, PageViewState};
+use crate::page::{render_auxiliary_header_with_sidebar, Page, PageEvent, PageKeyContext, PageRoute, PageSidebarChrome, PageViewState};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
+use crate::services::updater::UpdateService;
 use flowie_ui::i18n::{self, t};
+use flowie_ui::ui::anim::{apply_enter_motion, EnterAnim, MotionAxis};
 
 const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
 const CHANGELOG_ZH: &str = include_str!("../../../../CHANGELOG.zh-CN.md");
@@ -176,6 +178,8 @@ pub struct WhatsNewPage {
     pub new_after: Option<String>,
     pub session: Entity<DocumentSession>,
     pub node_page: Entity<NodePage>,
+    pub(crate) sidebar_chrome: PageSidebarChrome,
+    pub(crate) body_motion: EnterAnim,
     locale: &'static str,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -188,6 +192,7 @@ impl WhatsNewPage {
         let node_page = cx.new(|cx| {
             let mut np = NodePage::new(session.clone(), config.clone(), ROOT, HashMap::new(), cx);
             np.ephemeral = true;
+            np.shares_host_sidebar = true;
             np.reading_mode = true;
             np
         });
@@ -209,7 +214,20 @@ impl WhatsNewPage {
                 cx.notify();
             }
         });
-        Self { config, new_after, session, node_page, locale, _subscriptions: vec![sub_page, sub_session, sub_config] }
+        Self {
+            config,
+            new_after,
+            session,
+            node_page,
+            sidebar_chrome: PageSidebarChrome::default(),
+            body_motion: EnterAnim::settled(),
+            locale,
+            _subscriptions: vec![sub_page, sub_session, sub_config],
+        }
+    }
+
+    pub fn set_updater(&mut self, updater: Entity<UpdateService>, cx: &mut Context<Self>) {
+        self.node_page.update(cx, |np, cx| np.set_updater(updater, cx));
     }
 
     fn reset_notes(&mut self, locale: &'static str, cx: &mut Context<Self>) {
@@ -240,18 +258,24 @@ impl Page for WhatsNewPage {
         self.node_page.read(cx).key_contexts(cx)
     }
 
-    fn render_header(&mut self, _can_back: bool, _can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, can_back: bool, can_forward: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let np = self.node_page.read(cx);
         if np.model.zoom == ROOT && !np.search_open {
-            let max_width = self.config.read(cx).config().content_width.max_px();
-            let side_pad = header_side_pad(max_width, window);
-            render_auxiliary_header(t!("whats_new.title"), side_pad, side_pad, max_width, cx)
+            render_auxiliary_header_with_sidebar(
+                t!("whats_new.title"),
+                self.sidebar_chrome,
+                can_back,
+                can_forward,
+                &self.config,
+                window,
+                cx,
+            )
         } else {
             self.node_page.update(cx, |np, cx| {
                 // Keep What's New read-only without exposing the outline's toggleable reading-mode pill.
                 np.reading_mode = false;
                 np.root_title = Some(t!("whats_new.title").into());
-                let bar = np.render_outline_top_bar(window, cx);
+                let bar = np.render_outline_top_bar_with_history(Some((can_back, can_forward)), window, cx);
                 np.root_title = None;
                 np.reading_mode = true;
                 bar
@@ -306,8 +330,9 @@ impl Page for WhatsNewPage {
 }
 
 impl Render for WhatsNewPage {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().pt_2().child(self.node_page.clone())
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = div().size_full().pt_2().child(self.node_page.clone());
+        apply_enter_motion(body, self.body_motion.sample(window, cx), MotionAxis::None)
     }
 }
 

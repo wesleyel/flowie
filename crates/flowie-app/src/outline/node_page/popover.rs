@@ -1,20 +1,24 @@
 //! Floating popover inside `NodePage`: references, truncated path levels,
 //! internal link hover previews, and imported-root source hints.
+//!
+//! `NodePage` owns open/hover/pin state, timers, and `NodeId` / `DocumentSession`
+//! projections; all GPUI popover chrome lives in
+//! [`flowie_ui::components::outline::popover`].
 
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use flowie_core::tree::{NodeId, ROOT};
-use gpui::{
-    anchored, deferred, div, point, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Stateful, Task, Window,
-};
-use mathglyph::{RecoveryCode, RepairDiagnostic};
+use gpui::{prelude::*, AnyElement, Context, Entity, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Task, Window};
+use mathglyph::RepairDiagnostic;
 
-use flowie_ui::components::{HoverRow, Popover, ScrollArea};
-use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::icon;
+use crate::services::session::DocumentSession;
+use flowie_ui::components::outline::popover::{
+    annotation_import_badge, annotation_link_deleted, annotation_link_preview, annotation_math_error_body, annotation_path,
+    annotation_path_list, annotation_popover_shell_with_motion, annotation_references_header, math_warning_badge, AnnotationFrame,
+    AnnotationLinkPreview, AnnotationPathItem, AnnotationPathProps, AnnotationPopoverIntent, MathErrorView,
+};
+use flowie_ui::ui::anim::{EnterAnim, MotionFrame};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::backlinks::{BacklinkListOpts, POPOVER_SNIPPET_CHARS};
@@ -46,6 +50,7 @@ struct Open {
     pinned: bool,
     over_anchor: bool,
     over_popup: bool,
+    entrance: EnterAnim,
 }
 
 #[derive(Default)]
@@ -79,7 +84,17 @@ impl PopoverState {
     pub fn shot_open(&mut self, kind: PopoverKind, at: Point<Pixels>) {
         self.timer = None;
         self.pending = None;
-        self.open = Some(Open { kind, at, pinned: true, over_anchor: true, over_popup: false });
+        self.open = Some(Open { kind, at, pinned: true, over_anchor: true, over_popup: false, entrance: EnterAnim::settled() });
+    }
+
+    pub fn settle_motion(&mut self) {
+        if let Some(o) = self.open.as_mut() {
+            o.entrance.finish();
+        }
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.entrance.is_running())
     }
 
     /// Close the open popover (and forget a pending one) when it names a bullet `live` rejects.
@@ -126,6 +141,7 @@ impl NodePage {
                         pinned: true,
                         over_anchor: true,
                         over_popup: false,
+                        entrance: EnterAnim::start(cx),
                     });
                     cx.notify();
                 }),
@@ -160,7 +176,8 @@ impl NodePage {
                         this.popover.timer = None;
                         this.popover.pending = None;
                         this.popover_scroll = gpui::ScrollHandle::new();
-                        this.popover.open = Some(Open { kind, at, pinned: false, over_anchor: true, over_popup: false });
+                        this.popover.open =
+                            Some(Open { kind, at, pinned: false, over_anchor: true, over_popup: false, entrance: EnterAnim::start(cx) });
                         cx.notify();
                     })
                     .ok();
@@ -205,7 +222,8 @@ impl NodePage {
                 this.popover.timer = None;
                 this.popover.pending = None;
                 this.popover_scroll = gpui::ScrollHandle::new();
-                this.popover.open = Some(Open { kind, at, pinned: false, over_anchor: true, over_popup: false });
+                this.popover.open =
+                    Some(Open { kind, at, pinned: false, over_anchor: true, over_popup: false, entrance: EnterAnim::start(cx) });
                 cx.notify();
             })
             .ok();
@@ -230,10 +248,63 @@ impl NodePage {
         }));
     }
 
+    /// A path inside a popover cannot open a second popover. Wrap whole
+    /// levels instead of rendering an ellipsis with no way to reach it.
+    pub(super) fn annotation_path(
+        &self,
+        session: &Entity<DocumentSession>,
+        id: NodeId,
+        include_self: bool,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let local = session.entity_id() == self.session.entity_id();
+        let (ids, labels): (Vec<NodeId>, Vec<SharedString>) = {
+            let s = session.read(cx);
+            let mut levels = vec![ROOT];
+            if id != ROOT {
+                levels.extend(s.ws.tree.ancestors(id));
+                if include_self {
+                    levels.push(id);
+                }
+            }
+            levels
+                .into_iter()
+                .map(|level| {
+                    let label = if level == ROOT && local {
+                        self.root_title.as_deref().map(str::to_owned).unwrap_or_else(|| s.crumb_label(level))
+                    } else {
+                        s.crumb_label(level)
+                    };
+                    (level, SharedString::from(label))
+                })
+                .unzip()
+        };
+        let page = cx.entity();
+        annotation_path(
+            AnnotationPathProps {
+                id: ("annotation-path", id.as_usize()).into(),
+                labels,
+                width,
+                interactive: local && !self.compact_capture,
+            },
+            cx,
+            move |ix, window, app| {
+                if let Some(&level) = ids.get(ix) {
+                    page.update(app, |this, cx| this.zoom_to_crumb(level, window, cx));
+                }
+            },
+        )
+    }
+
     pub fn render_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let o = self.popover.open.as_ref()?;
-        let (kind, at) = (o.kind.clone(), o.at);
+        let (kind, at, motion) = {
+            let o = self.popover.open.as_mut()?;
+            let motion = o.entrance.sample(window, cx);
+            (o.kind.clone(), o.at, motion)
+        };
         let theme = cx.theme();
+        let frame = AnnotationFrame::measure(window.viewport_size(), at, theme.ui_scale);
         let body: Vec<AnyElement> = match &kind {
             PopoverKind::References(id) => {
                 let target_src = *id;
@@ -241,20 +312,15 @@ impl NodePage {
                 if ids.is_empty() {
                     return None;
                 }
-                let mut out = vec![div()
-                    .pb_1()
-                    .px_2()
-                    .text_color(theme.colors.muted)
-                    .child(t!("outline.link_count", count = ids.len()))
-                    .into_any_element()];
+                let mut out = vec![annotation_references_header(ids.len())];
                 out.extend(self.render_backlink_groups(
                     &ids,
                     BacklinkListOpts {
                         target: Some(target_src),
                         mirror: false,
                         max_chars: POPOVER_SNIPPET_CHARS,
-                        path_width: 384.,
-                        content_width: 400.,
+                        path_width: frame.path_width(),
+                        content_width: frame.body,
                         popovers: false,
                         in_popover: true,
                     },
@@ -265,26 +331,29 @@ impl NodePage {
             }
             PopoverKind::Import(id) => {
                 let label = self.session.read(cx).unread_label(*id)?;
-                vec![div().px_2().py_1().text_color(theme.colors.text).child(label).into_any_element()]
+                vec![annotation_import_badge(label, cx)]
             }
             PopoverKind::Path(ids) => {
-                let items: Vec<(NodeId, String)> = {
+                let (node_ids, items): (Vec<NodeId>, Vec<AnnotationPathItem>) = {
                     let s = self.session.read(cx);
-                    ids.iter().filter(|id| **id == ROOT || s.ws.tree.contains(**id)).map(|&id| (id, s.crumb_label(id))).collect()
+                    ids.iter()
+                        .filter(|id| **id == ROOT || s.ws.tree.contains(**id))
+                        .map(|&id| {
+                            let label = if id == ROOT {
+                                self.root_title.as_deref().map(str::to_owned).unwrap_or_else(|| s.crumb_label(id))
+                            } else {
+                                s.crumb_label(id)
+                            };
+                            (id, AnnotationPathItem { id: ("popover-crumb", id.as_usize()).into(), label: label.into() })
+                        })
+                        .unzip()
                 };
-                items
-                    .into_iter()
-                    .map(|(id, label)| {
-                        HoverRow::new(("popover-crumb", id.as_usize()))
-                            .px_2()
-                            .py_1()
-                            .hover_text_color(theme.colors.link)
-                            .child(div().min_w_0().w_full().child(label))
-                            .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| this.zoom_to_crumb(id, window, cx)))
-                            .into_any_element()
-                    })
-                    .collect()
+                let page = cx.entity();
+                annotation_path_list(items, cx, move |ix, window, app| {
+                    if let Some(&id) = node_ids.get(ix) {
+                        page.update(app, |this, cx| this.zoom_to_crumb(id, window, cx));
+                    }
+                })
             }
             PopoverKind::Link(id) => {
                 let id = *id;
@@ -293,152 +362,40 @@ impl NodePage {
                     s.ws.tree.contains(id).then(|| {
                         let (text, note) = s.plain_text_and_note(id);
                         let src = s.ws.tree.source(id);
-                        let kids: Vec<String> =
-                            s.ws.tree.children(src).iter().take(LINK_PREVIEW_CHILDREN).map(|&k| s.crumb_label(k)).collect();
-                        let more = s.ws.tree.children(src).len() > LINK_PREVIEW_CHILDREN;
-                        (text, note, kids, more)
+                        let children = s.ws.tree.children(src);
+                        let kids: Vec<SharedString> =
+                            children.iter().take(LINK_PREVIEW_CHILDREN).map(|&k| s.crumb_label(k).into()).collect();
+                        (text, note, kids, children.len().saturating_sub(LINK_PREVIEW_CHILDREN), src != id)
                     })
                 };
-                let Some((text, note, kids, more)) = preview else {
-                    return Some(self.finish_popover(
-                        vec![div().p_2().text_color(theme.colors.muted).child(t!("toast.bullet_deleted")).into_any_element()],
-                        at,
-                        window,
-                        cx,
-                    ));
+                let Some((text, note, children, more_children, mirror)) = preview else {
+                    return Some(self.finish_popover(annotation_link_deleted(cx), frame, motion, cx));
                 };
-                let mut content = vec![
-                    self.render_path_for_session(self.lookup_session(), id, 392., false, window, cx),
-                    div().text_color(theme.colors.text).child(text).into_any_element(),
-                ];
-                if !note.is_empty() {
-                    content.push(div().text_color(theme.colors.muted).child(note).into_any_element());
-                }
-                for k in kids {
-                    content.push(div().pl_2().text_color(theme.colors.muted).child(format!("• {k}")).into_any_element());
-                }
-                if more {
-                    content.push(div().pl_2().text_color(theme.colors.muted).child("…").into_any_element());
-                }
-                if self.compact_capture {
-                    vec![div().id(("popover-link", id.as_usize())).py_2().px_2().children(content).into_any_element()]
-                } else {
-                    vec![HoverRow::new(("popover-link", id.as_usize()))
-                        .py_2()
-                        .px_2()
-                        .children(content)
-                        .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_internal_link(id, window, cx)))
-                        .into_any_element()]
-                }
+                let path = self.annotation_path(self.lookup_session(), id, false, frame.path_width(), cx);
+                let page = cx.entity();
+                annotation_link_preview(
+                    AnnotationLinkPreview {
+                        id: ("popover-link", id.as_usize()).into(),
+                        path,
+                        mirror,
+                        text: text.into(),
+                        note: note.into(),
+                        children,
+                        more_children,
+                        interactive: !self.compact_capture,
+                    },
+                    cx,
+                    move |window, app| {
+                        page.update(app, |this, cx| this.open_internal_link(id, window, cx));
+                    },
+                )
             }
-            PopoverKind::MathError { anchor_node: _, source, display: _, diagnostics, hard_error } => {
-                let is_hard = hard_error.is_some();
-                let tone = if is_hard { theme.colors.danger } else { theme.colors.orange };
-                let title = if is_hard {
-                    t!("outline.math_error_title").to_string()
-                } else {
-                    t!("outline.math_warning_title", count = diagnostics.len())
-                };
-
-                let header = div().px_2().py_1().flex().items_center().justify_between().gap_2().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .min_w_0()
-                        .child(icon("triangle-alert", 13.0 * theme.ui_scale, tone))
-                        .child(div().text_size(theme.font_size.caption).text_color(theme.colors.text).child(title)),
-                );
-
-                let mut out = vec![header.into_any_element()];
-                if let Some(err) = hard_error {
-                    let preview_src = match source.char_indices().nth(120) {
-                        Some((byte_idx, _)) => format!("{}…", sanitize_excerpt_newlines(&source[..byte_idx])),
-                        None => sanitize_excerpt_newlines(source),
-                    };
-                    out.push(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div().font_family(theme.fonts.mono).text_size(theme.font_size.caption).text_color(tone).child(err.clone()),
-                            )
-                            .when(!preview_src.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(theme.radius.sm)
-                                        .bg(theme.colors.code_bg)
-                                        .font_family(theme.fonts.mono)
-                                        .text_size(theme.font_size.caption)
-                                        .text_color(theme.colors.muted)
-                                        .child(preview_src),
-                                )
-                            })
-                            .into_any_element(),
-                    );
-                } else {
-                    for diag in diagnostics.iter() {
-                        let (line, col, before, highlighted, after) = format_diagnostic_excerpt(source, &diag.span);
-                        let loc = format!("{} · {}", diag.code.code(), t!("outline.math_pos", line = line, col = col));
-                        let msg = format!("ParseError: {}", diag.message);
-                        let snippet = div()
-                            .w_full()
-                            .px_2()
-                            .py_1()
-                            .rounded(theme.radius.sm)
-                            .bg(theme.colors.code_bg)
-                            .font_family(theme.fonts.mono)
-                            .text_size(theme.font_size.caption)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .when(!before.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(before)))
-                            .child(
-                                div()
-                                    .px(px(2.))
-                                    .rounded(px(2.))
-                                    .bg(theme.colors.danger.opacity(0.16))
-                                    .text_color(theme.colors.danger)
-                                    .child(highlighted),
-                            )
-                            .when(!after.is_empty(), |d| d.child(div().text_color(theme.colors.muted).child(after)));
-
-                        let item_body = div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(theme.font_size.caption)
-                                            .text_color(theme.colors.text)
-                                            .child(recovery_code_label(diag.code)),
-                                    )
-                                    .child(div().flex_none().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(loc)),
-                            )
-                            .child(div().font_family(theme.fonts.mono).text_size(theme.font_size.caption).text_color(tone).child(msg))
-                            .child(snippet);
-
-                        out.push(div().px_2().py_1().child(item_body).into_any_element());
-                    }
-                }
-                out
-            }
+            PopoverKind::MathError { source, diagnostics, hard_error, .. } => annotation_math_error_body(
+                &MathErrorView { source: source.clone(), diagnostics: diagnostics.clone(), hard_error: hard_error.clone() },
+                cx,
+            ),
         };
-        Some(self.finish_popover(body, at, window, cx))
+        Some(self.finish_popover(body, frame, motion, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,19 +410,8 @@ impl NodePage {
         interactive_popover: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if diagnostics.is_empty() && hard_error.is_none() {
-            return None;
-        }
-        let theme = cx.theme();
-        let tone = if hard_error.is_some() { theme.colors.danger } else { theme.colors.orange };
-        let btn =
-            div().id(id_key).flex_none().flex().items_center().justify_center().px(px(3.)).py(px(2.)).rounded(theme.radius.sm).child(icon(
-                "triangle-alert",
-                12.0 * theme.ui_scale,
-                tone,
-            ));
+        let btn = math_warning_badge(id_key, diagnostics.is_empty(), hard_error.is_some(), interactive_popover, cx)?;
         if interactive_popover {
-            let btn = btn.cursor_pointer().hover(move |s| s.bg(tone.opacity(0.14)));
             let kind = PopoverKind::MathError { anchor_node, source, display, diagnostics, hard_error };
             Some(self.popover_anchor(btn, kind, true, cx).into_any_element())
         } else {
@@ -473,131 +419,28 @@ impl NodePage {
         }
     }
 
-    fn finish_popover(&self, body: Vec<AnyElement>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let width = px(440.).min(window.viewport_size().width - px(32.));
-        let card = Popover::new("popover")
-            .w(width)
-            .p_1()
-            .line_height(px(20.))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if let Some(o) = this.popover.open.as_mut() {
-                    o.over_popup = *hovered;
-                    if *hovered {
-                        this.popover.timer = None;
-                    } else {
-                        this.schedule_popover_close(cx);
+    fn finish_popover(&self, body: Vec<AnyElement>, frame: AnnotationFrame, motion: MotionFrame, cx: &mut Context<Self>) -> AnyElement {
+        let page = cx.entity();
+        annotation_popover_shell_with_motion(frame, &self.popover_scroll, body, motion, move |intent, _, app| {
+            page.update(app, |this, cx| match intent {
+                AnnotationPopoverIntent::HoverPopup(hovered) => {
+                    if let Some(o) = this.popover.open.as_mut() {
+                        o.over_popup = hovered;
+                        if hovered {
+                            this.popover.timer = None;
+                        } else {
+                            this.schedule_popover_close(cx);
+                        }
                     }
                 }
-            }))
-            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                if let Some(o) = this.popover.open.take() {
-                    this.popover.timer = None;
-                    this.popover.closed_by = Some((o.kind, ev.position));
-                    cx.notify();
+                AnnotationPopoverIntent::DismissOutside(position) => {
+                    if let Some(o) = this.popover.open.take() {
+                        this.popover.timer = None;
+                        this.popover.closed_by = Some((o.kind, position));
+                        cx.notify();
+                    }
                 }
-            }))
-            .child(ScrollArea::new(
-                "popover-bar",
-                &self.popover_scroll,
-                div().id("popover-scroll").max_h(px(340.)).overflow_y_scroll().track_scroll(&self.popover_scroll).p_1().children(body),
-            ));
-        deferred(anchored().position(at + point(px(-10.), px(14.))).snap_to_window_with_margin(px(8.)).child(card))
-            .with_priority(2)
-            .into_any_element()
-    }
-}
-
-pub(super) fn recovery_code_label(code: RecoveryCode) -> &'static str {
-    match code {
-        RecoveryCode::UnclosedBrace => t!("outline.math_recovery.unclosed_brace"),
-        RecoveryCode::UnmatchedCloseBrace => t!("outline.math_recovery.unmatched_close_brace"),
-        RecoveryCode::MissingCommandArg => t!("outline.math_recovery.missing_arg"),
-        RecoveryCode::UnknownCommand => t!("outline.math_recovery.unknown_command"),
-        RecoveryCode::ModeIncompatible => t!("outline.math_recovery.mode_incompatible"),
-        RecoveryCode::InvalidScript => t!("outline.math_recovery.invalid_script"),
-        RecoveryCode::UnclosedLeftDelim => t!("outline.math_recovery.unclosed_left_delim"),
-        RecoveryCode::UnmatchedRightDelim => t!("outline.math_recovery.unmatched_right_delim"),
-        RecoveryCode::UnclosedEnvironment => t!("outline.math_recovery.unclosed_env"),
-        RecoveryCode::TableStructure => t!("outline.math_recovery.table_structure"),
-        RecoveryCode::MisplacedModifier => t!("outline.math_recovery.misplaced_modifier"),
-        RecoveryCode::SurgicalFallback => t!("outline.math_recovery.fallback"),
-    }
-}
-
-fn sanitize_excerpt_newlines(raw: &str) -> String {
-    raw.replace("\r\n", "↵").replace(['\n', '\r'], "↵")
-}
-
-/// Returns `(line_1based, col_1based, before, highlighted, after)` for a diagnostic byte `span`.
-pub(super) fn format_diagnostic_excerpt(source: &str, span: &Range<usize>) -> (usize, usize, String, String, String) {
-    let start = source.floor_char_boundary(span.start.min(source.len()));
-    let end = source.floor_char_boundary(span.end.min(source.len()).max(start));
-    let before_all = &source[..start];
-    let line = 1 + before_all.bytes().filter(|&b| b == b'\n').count();
-    let line_start = before_all.rfind('\n').map_or(0, |i| i + 1);
-    let col = 1 + source[line_start..start].chars().count();
-
-    let before_chars = before_all.chars().count();
-    let before = if before_chars > 24 {
-        let skip = before_chars - 24;
-        let byte_idx = before_all.char_indices().nth(skip).map_or(0, |(i, _)| i);
-        format!("…{}", sanitize_excerpt_newlines(&before_all[byte_idx..]))
-    } else {
-        sanitize_excerpt_newlines(before_all)
-    };
-
-    let after_all = &source[end..];
-    let after = match after_all.char_indices().nth(24) {
-        Some((byte_idx, _)) => format!("{}…", sanitize_excerpt_newlines(&after_all[..byte_idx])),
-        None => sanitize_excerpt_newlines(after_all),
-    };
-
-    let highlighted = if start == end {
-        "‸".to_string()
-    } else {
-        let mid = &source[start..end];
-        match mid.char_indices().nth(32) {
-            Some((byte_idx, _)) => format!("{}…", sanitize_excerpt_newlines(&mid[..byte_idx])),
-            None => sanitize_excerpt_newlines(mid),
-        }
-    };
-
-    (line, col, before, highlighted, after)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn diagnostic_excerpt_handles_eof_multiline_and_cjk_boundaries() {
-        // Empty span at EOF highlights insertion caret without panicking.
-        let src = r"\frac{a}{b";
-        let (line, col, before, highlighted, after) = format_diagnostic_excerpt(src, &(src.len()..src.len()));
-        assert_eq!((line, col), (1, 11));
-        assert_eq!(before, r"\frac{a}{b");
-        assert_eq!(highlighted, "‸");
-        assert!(after.is_empty());
-
-        // Multi-line aligned formula computes 2nd line column and replaces newlines with `↵`.
-        let multi = "\\begin{aligned}\nx + & \\frac{1\n\\end{aligned}";
-        let span_start = multi.find("\\frac").unwrap();
-        let (line, col, before, highlighted, after) = format_diagnostic_excerpt(multi, &(span_start..span_start + 7));
-        assert_eq!((line, col), (2, 7));
-        assert!(before.contains("aligned}↵x + & "));
-        assert_eq!(highlighted, "\\frac{1");
-        assert!(after.starts_with("↵\\end{aligned}"));
-
-        // Non-char-boundary offsets inside CJK text safely clamp without panicking.
-        let cjk = "这一段前缀文字的长度已经远远超过了二十四个字符限制的公式文本😀+中文这一段后缀文字的长度同样远远超过了二十四个字符限制以验证截断";
-        let mid_start = cjk.find('😀').unwrap() + 1;
-        let mid_end = cjk.find('中').unwrap() + 1;
-        let (line, col, before, highlighted, after) = format_diagnostic_excerpt(cjk, &(mid_start..mid_end));
-        assert_eq!(line, 1);
-        assert!(col > 24);
-        assert!(before.starts_with('…'));
-        assert!(!highlighted.is_empty());
-        assert!(after.ends_with('…'));
-        assert!(!after.contains('\n'));
+            });
+        })
     }
 }

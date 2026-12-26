@@ -16,12 +16,13 @@ use gpui::{App, Entity, Global, Menu, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::actions::keymap::{KeymapEngine, NativeMenuSignature};
+pub use crate::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
+use crate::command_schema::{CommandState, SettingsTabId};
 pub use crate::commands::dispatcher::CommandDispatcher;
+pub(crate) use crate::page::{OverlayRequest, PaletteRequest};
+use crate::services::config_store::ConfigStore;
 use crate::services::file_service::FileService;
 use crate::services::session::DocumentSession;
-pub use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandCapability, CommandId, CommandUndoPolicy, ContextSnapshot};
-use flowie_ui::command_schema::{CommandState, OverlayRequest, PaletteRequest, SettingsTabId};
-use flowie_ui::config::ConfigStore;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]

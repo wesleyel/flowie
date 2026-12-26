@@ -3,6 +3,7 @@
 //! The `flowie-debug` binary calls [`install`] at startup.
 
 pub mod headless;
+pub mod scroll_bench;
 pub mod shots;
 
 use flowie_app::debug_hooks::{self, DebugHooks};

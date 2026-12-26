@@ -7,13 +7,15 @@ use flowie_core::tree::Change;
 use flowie_core::{merge_leaving, DisplayRow, NodeId, NodeIdMap, NodeIdSet, Row, ROOT};
 use gpui::{px, App};
 
-use crate::page::{row_metrics_with, INDENT, PAD_X};
+use crate::page::row_metrics_with;
+use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
 use flowie_ui::ui::theme::ActiveTheme;
 
 use flowie_editor::page_refresh::{RowPlan, SearchRefresh, MAX_SPLICES};
 use flowie_editor::row_find::{changed_ranges, find_insert_pos_excluding, sample_indices};
 
+use super::heights::row_text_width;
 use super::{NodePage, HEAD};
 
 const MAX_ANIMATED_ROWS: usize = 150;
@@ -23,6 +25,10 @@ const HINT_SAMPLE: usize = 64;
 pub(super) const MAX_SPLICED_CHANGES: usize = 4096;
 
 impl NodePage {
+    pub(super) fn link_fold_override(&self) -> Option<bool> {
+        self.link_folds.filter(|(root, _)| *root == self.model.zoom && self.model.query.is_empty()).map(|(_, collapsed)| collapsed)
+    }
+
     pub fn refresh(&mut self, animate: bool, cx: &mut App) {
         self.refresh_with(animate, false, cx);
     }
@@ -37,6 +43,7 @@ impl NodePage {
             self.full_refreshes += 1;
         }
         self.search_task = None;
+        self.pending_find = None;
         let zoom_missing = {
             let s = self.session.read(cx);
             self.model.zoom != ROOT && !s.ws.tree.contains(self.model.zoom)
@@ -64,7 +71,7 @@ impl NodePage {
                     scan.advance(&s.ws.tree, usize::MAX);
                     scan.finish()
                 }
-                _ => flowie_core::flatten_mapped(&s.ws.tree, self.model.zoom, &opts),
+                _ => flowie_core::flatten::flatten_outline(&s.ws.tree, self.model.zoom, opts.hide_completed, self.link_fold_override()),
             };
             s.ws.tree.add_virtuals(virtuals);
             rows
@@ -123,6 +130,7 @@ impl NodePage {
     /// rows the edit brings in could show.
     pub(super) fn try_incremental_outline_refresh(&mut self, changes: &[Change], animate: bool, cx: &mut App) -> bool {
         if !self.model.query.is_empty()
+            || self.link_fold_override().is_some()
             || self.search_task.is_some()
             || !self.model.virtual_rows.is_empty()
             || self.model.zoom.is_virtual()
@@ -214,7 +222,7 @@ impl NodePage {
         let old_display = std::mem::take(&mut self.model.display);
         let (removed, inserted) = changed_ranges(&old_display, &new_rows, |a, b| !a.leaving && a.row == *b);
         let middle = &new_rows[inserted.clone()];
-        let replacement = if animate && removed.len().max(inserted.len()) <= MAX_ANIMATED_ROWS {
+        let replacement = if animate && !prefers_reduced_motion(cx) && removed.len().max(inserted.len()) <= MAX_ANIMATED_ROWS {
             self.animate_splice(&old_display[removed.clone()], middle, cx)
         } else {
             middle.iter().map(|&row| DisplayRow { row, leaving: false }).collect()
@@ -348,7 +356,7 @@ impl NodePage {
         let tree = &s.ws.tree;
         let list_w = f32::from(self.list.viewport_bounds().size.width);
         let list_w = if list_w > 0. { list_w } else { 900. };
-        let column = cfg.content_width.max_px().map_or(list_w, |max| list_w.min(max));
+        let column = self.column_layout_for(list_w, cx).column;
         let bottom_pad = 3.0 + spacing.extra_row_pad();
         let note_line_h = spacing.scale_line_h(theme.content.note.line_height);
         let (mut total, mut count) = (0.0f32, 0usize);
@@ -369,11 +377,13 @@ impl NodePage {
             }
             let src = tree.content(d.row.id);
             let (font_size, line_h, top_pad) = row_metrics_with(src.kind, spacing, &theme.content);
-            let text_w = column - 2. * PAD_X - d.row.depth as f32 * INDENT - 24.;
+            let text_w = row_text_width(column, d.row.depth, src.kind, &theme.content);
             let per_line = (text_w / (font_size * 0.5)).max(20.);
             let lines = (src.text.chars().count() as f32 / per_line).ceil().max(1.);
             let note = if src.note.is_empty() { 0.0 } else { note_line_h };
-            let image = self.row_image(d.row.id, cx).map_or(0.0, |(_, info)| flowie_ui::image::image_box(info).1 + 6.0);
+            let image = self
+                .row_image(d.row.id, cx)
+                .map_or(0.0, |(_, info)| flowie_ui::image::image_box(super::images::image_dimensions(info)).1 + 6.0);
             total += line_h * lines + top_pad + bottom_pad + note + image;
             count += 1;
         }
@@ -439,10 +449,10 @@ impl NodePage {
         if !self.model.ghosts.is_empty() && self.model.leaving_indices.is_empty() {
             self.model.ghosts.clear();
         }
-        if self.zoom_tween.is_some_and(|t| t.done()) {
+        if self.zoom_tween.is_some_and(|t| t.done() || prefers_reduced_motion(cx)) {
             self.zoom_tween = None;
         }
-        if self.search_tween.is_some_and(|(t, _)| t.done()) {
+        if self.search_tween.is_some_and(|(t, _)| t.done() || prefers_reduced_motion(cx)) {
             self.search_tween = None;
         }
     }
@@ -455,6 +465,37 @@ impl NodePage {
             || self.wheel.running()
             || self.follow_edit > 0
             || self.follow_row.is_some()
+            || self.selection_toolbar.is_animating()
+    }
+
+    /// Snap all active node-page animations (row tweens, zoom, search, wheel,
+    /// popovers, capsule, and inline completion) to their settled end state.
+    pub fn settle_motion(&mut self, cx: &mut gpui::Context<Self>) {
+        self.anims.clear();
+        self.zoom_tween = None;
+        self.search_tween = None;
+        self.wheel.stop();
+        self.scroll_active = false;
+        self.scroll_idle_deadline = None;
+        self.scroll_idle_task = None;
+        self.follow_edit = 0;
+        self.follow_row = None;
+        self.popover.settle_motion();
+        if let Some(panel) = self.capsule_panel.as_mut() {
+            panel.entrance.finish();
+        }
+        if let Some(bar) = self.math_bar.as_mut() {
+            bar.entrance.finish();
+        }
+        if let Some(menu) = self.math_menu.as_mut() {
+            menu.entrance.finish();
+        }
+        self.selection_toolbar.settle_motion();
+        self.inline_cache.borrow_mut().entrance.finish();
+        if !self.model.leaving_indices.is_empty() {
+            self.refresh(false, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn sync_scroll_top_row(&self) {
@@ -466,6 +507,25 @@ impl NodePage {
             return Some(0);
         }
         self.model.display_index(id).map(|ix| ix + HEAD)
+    }
+
+    /// Rendered window-space content-column bounds of `id`'s row when currently visible in the virtual list.
+    pub fn row_bounds(&self, id: NodeId, cx: &App) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let ix = self.list_item(id)?;
+        let slot = self.list.bounds_for_item(ix)?;
+        let col = self.column_layout_for(f32::from(slot.size.width), cx);
+        let top_gap = ix
+            .checked_sub(HEAD)
+            .and_then(|d_ix| self.model.display.get(d_ix))
+            .and_then(|d| {
+                let s = self.session.read(cx);
+                s.ws.tree.get(d.row.id).map(|_| {
+                    let kind = s.ws.tree.content(d.row.id).kind;
+                    crate::page::section_gap(kind, &cx.theme().content)
+                })
+            })
+            .unwrap_or(0.0);
+        Some(col.clamp_row_bounds(slot, top_gap))
     }
 
     pub fn row_on_screen(&self, id: NodeId) -> bool {
@@ -535,7 +595,8 @@ impl NodePage {
     fn reveal_list_item_by_map(&self, ix: usize) -> bool {
         let Some(top) = self.heights.scroll_top(&self.list, self.model.zoom) else { return false };
         let Some((row_top, row_h)) = self.heights.item_span(ix) else { return false };
-        let view = super::heights::Heights::viewport_height(&self.list);
+        let reserve = if self.math_bar.is_some() { 92. } else { 0. };
+        let view = (super::heights::Heights::viewport_height(&self.list) - reserve).max(40.);
         if view <= 0. {
             return false;
         }
@@ -585,8 +646,10 @@ impl NodePage {
     fn row_fully_on_screen(&self, id: NodeId) -> bool {
         let Some(ix) = self.list_item(id) else { return false };
         let view = self.list.viewport_bounds();
-        self.list.bounds_for_item(ix).is_some_and(|b| {
-            (b.top() >= view.top() && b.bottom() <= view.bottom()) || (b.top() <= view.top() && b.bottom() >= view.bottom())
-        })
+        let reserve = if self.math_bar.is_some() { px(92.) } else { px(0.) };
+        let safe_bottom = (view.bottom() - reserve).max(view.top() + px(40.));
+        self.list
+            .bounds_for_item(ix)
+            .is_some_and(|b| (b.top() >= view.top() && b.bottom() <= safe_bottom) || (b.top() <= view.top() && b.bottom() >= safe_bottom))
     }
 }

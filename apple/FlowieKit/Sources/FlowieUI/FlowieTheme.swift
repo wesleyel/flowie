@@ -17,6 +17,7 @@ public struct FlowieThemeInfo: Identifiable, Equatable, Sendable {
     public let textHex: String
     public let mutedHex: String
     public let accentHex: String
+    public let onAccentHex: String
 
     /// Display name matching the active app locale.
     public var localizedName: String {
@@ -33,6 +34,7 @@ public struct FlowieThemeInfo: Identifiable, Equatable, Sendable {
     public var textColor: Color { FlowieTheme.swiftUIColor(hex: textHex) }
     public var mutedColor: Color { FlowieTheme.swiftUIColor(hex: mutedHex) }
     public var accentColor: Color { FlowieTheme.swiftUIColor(hex: accentHex) }
+    public var onAccentColor: Color { FlowieTheme.swiftUIColor(hex: onAccentHex) }
 }
 
 /// JSON-driven multi-theme and eye-care palette registry shared across iOS, iPadOS, and macOS checks.
@@ -100,6 +102,7 @@ public enum FlowieTheme {
         let faint: String
         let guide: String
         let accent: String
+        let on_accent: String?
         let accent_soft: String?
         let date: String
         let mark: String
@@ -124,6 +127,7 @@ public enum FlowieTheme {
         let faint: RGBA
         let guide: RGBA
         let accent: RGBA
+        let onAccent: RGBA
         let accentSoft: RGBA
         let date: RGBA
         let highlight: RGBA
@@ -301,10 +305,10 @@ public enum FlowieTheme {
             eye_care: false,
             desktop_diff: "Emergency fallback.",
             colors: RawColors(
-                bg: "#f8f6f1", elevated: "#ffffff", text: "#1f2328", muted: "#5c626b",
-                faint: "#8e949e", guide: "#e3dfd6", accent: "#1e6b8c", accent_soft: "#e1f0f4",
-                date: "#1b7a6e", mark: "#f4d36bcc", danger: "#d9383a", border: nil, code_bg: nil,
-                red: nil, orange: nil, yellow: "#946800", green: nil, blue: nil, purple: nil, gray: "#636368"
+                bg: "#fcfaf5", elevated: "#fffdf8", text: "#34382f", muted: "#64665c",
+                faint: "#8c8f83", guide: "#d8dcd3", accent: "#32634f", on_accent: "#fffdf8", accent_soft: "#e4e8e1",
+                date: "#94491e", mark: "#fae8b8", danger: "#ab302a", border: nil, code_bg: "#efece3",
+                red: "#ab302a", orange: "#94491e", yellow: "#7d5b08", green: "#2b6b48", blue: "#235a8c", purple: "#70428a", gray: "#64665c"
             )
         ))
         let fallbackDark = resolveTheme(RawTheme(
@@ -315,10 +319,10 @@ public enum FlowieTheme {
             eye_care: false,
             desktop_diff: "Emergency fallback.",
             colors: RawColors(
-                bg: "#181a1f", elevated: "#21242b", text: "#e6e4df", muted: "#9aa0aa",
-                faint: "#606672", guide: "#2c3039", accent: "#4db0c6", accent_soft: "#1b363f",
-                date: "#5eead4", mark: "#5a4a1c", danger: "#ff6369", border: nil, code_bg: nil,
-                red: nil, orange: nil, yellow: nil, green: nil, blue: nil, purple: nil, gray: nil
+                bg: "#22251f", elevated: "#2e322a", text: "#ede9db", muted: "#b0b2a4",
+                faint: "#75786c", guide: "#434c41", accent: "#96ccb0", on_accent: "#1c1f19", accent_soft: "#3e4d42",
+                date: "#ebb280", mark: "#5b502a", danger: "#ffaaa1", border: nil, code_bg: "#2a2e26",
+                red: "#ffaaa1", orange: "#ebb280", yellow: "#e8c468", green: "#96ccb0", blue: "#8bb8e8", purple: "#c9a6e8", gray: "#b0b2a4"
             )
         ))
         return ("flowie-light", "flowie-dark", [fallbackLight], [fallbackDark])
@@ -335,6 +339,9 @@ public enum FlowieTheme {
         let faint = parseHex(c.faint) ?? text.withAlpha(0.35)
         let guide = parseHex(c.guide) ?? text.withAlpha(isDark ? 0.095 : 0.08)
         let accent = parseHex(c.accent) ?? (isDark ? hexRGBA(0x0A84FF) : hexRGBA(0x007AFF))
+        // Older catalogs have no foreground token. Keep the preview and actual controls in sync.
+        let onAccentHex = c.on_accent ?? (isDark ? c.bg : "#ffffff")
+        let onAccent = parseHex(onAccentHex) ?? (isDark ? bg : hexRGBA(0xffffff))
         let accentSoft = c.accent_soft.flatMap(parseHex) ?? accent.blended(over: bg, weight: isDark ? 0.24 : 0.12)
         let date = parseHex(c.date) ?? (isDark ? hexRGBA(0x5EEAD4) : hexRGBA(0x0F766E))
         let highlight = parseHex(c.mark) ?? (isDark ? hexRGBA(0x5A4A1C) : hexRGBA(0xF4D36B, alpha: 0.8))
@@ -364,7 +371,8 @@ public enum FlowieTheme {
             surfaceHex: surfaceHex,
             textHex: c.text,
             mutedHex: c.muted,
-            accentHex: c.accent
+            accentHex: c.accent,
+            onAccentHex: onAccentHex
         )
 
         return ResolvedPalette(
@@ -376,6 +384,7 @@ public enum FlowieTheme {
             faint: faint,
             guide: guide,
             accent: accent,
+            onAccent: onAccent,
             accentSoft: accentSoft,
             date: date,
             highlight: highlight,
@@ -494,6 +503,8 @@ public enum FlowieTheme {
     public static var guide: UIColor { dynamicToken(\.guide) }
     /// Brand / theme accent.
     public static var accent: UIColor { dynamicToken(\.accent) }
+    /// Ink for icons and labels on a solid accent fill.
+    public static var onAccent: UIColor { dynamicToken(\.onAccent) }
     /// Opaque soft accent tint for folded halos, discs, and active rows.
     public static var accentSoft: UIColor { dynamicToken(\.accentSoft) }
     /// ISO date foreground.

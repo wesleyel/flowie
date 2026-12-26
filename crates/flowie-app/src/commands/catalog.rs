@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use crate::actions::actions::{self, ActionId};
 use crate::actions::{icons, keymap};
+use crate::command_schema::BindingTarget;
 use crate::commands::CommandState;
-use flowie_ui::command_schema::BindingTarget;
-use flowie_ui::config::AppConfig;
+use crate::config::AppConfig;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};
 use flowie_ui::ui::icons::VisualIcon;
@@ -50,6 +50,9 @@ pub fn build_command_catalog(
     let mut seen: HashSet<String> = HashSet::with_capacity(actions::ACTIONS.len());
     let mut items: Vec<CommandPaletteItem> = Vec::with_capacity(actions::ACTIONS.len());
 
+    // Use the browser keymap for lookup, but the host's modifier names for searching.
+    let display_os = if os == Os::Web { platform::key_os() } else { os };
+
     // 1. Built-in user actions declared in `actions::ACTIONS`.
     for spec in actions::ACTIONS.iter().filter(|a| a.in_palette) {
         if os == Os::Web && spec.id == ActionId::Quit {
@@ -59,7 +62,7 @@ pub fn build_command_catalog(
         seen.insert(target_dedup_key(&target));
         let state = evaluate(&target);
         let keys = keymap::keys_for_action_on(os, spec.id, config);
-        let (shortcut_keys, shortcut_text) = format_shortcut_pair(os, &keys);
+        let (shortcut_keys, shortcut_text) = format_shortcut_pair(display_os, &keys);
         items.push(CommandPaletteItem {
             target,
             label: state.label_override.unwrap_or_else(|| spec.label().to_string()),
@@ -103,9 +106,9 @@ pub fn build_command_catalog(
         let label = state.label_override.unwrap_or(fallback_label);
         let raw_chord = rule.chord.as_str();
         let (shortcut_keys, shortcut_text) = if raw_chord.is_empty() || rule.chord.is_mouse() {
-            (None, if raw_chord.is_empty() { String::new() } else { platform::key_text_on(os, raw_chord) })
+            (None, if raw_chord.is_empty() { String::new() } else { platform::key_text_on(display_os, raw_chord) })
         } else {
-            (Some(raw_chord.to_string()), platform::key_text_on(os, raw_chord))
+            (Some(raw_chord.to_string()), platform::key_text_on(display_os, raw_chord))
         };
         let icon = icons::target(&target);
         items.push(CommandPaletteItem {
@@ -183,7 +186,7 @@ pub fn filter_command_items(items: &[CommandPaletteItem], query: &str) -> Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flowie_ui::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
+    use crate::command_schema::{CommandId, KeybindingRule, MacroErrorPolicy, MacroSpec, MacroStep, TriggerChord, UndoGroupPolicy};
 
     #[test]
     fn catalog_projects_all_palette_actions_and_merges_custom_bindings() {
@@ -225,6 +228,23 @@ mod tests {
         }
         let red = items.iter().find(|it| it.target == crate::actions::targets::color_target("red")).unwrap();
         assert_eq!(red.icon, VisualIcon::ColorDot(0));
+    }
+
+    #[test]
+    fn web_history_commands_show_only_custom_keyboard_shortcuts() {
+        let history = [(ActionId::PageBack, "ctrl-shift-f8"), (ActionId::PageForward, "ctrl-shift-f9")];
+        let mut custom = AppConfig::default();
+        for (action, chord) in history {
+            custom.set_shortcut_override(action.shortcut_id().unwrap(), vec![chord.into()]);
+        }
+
+        for (cfg, customized) in [(AppConfig::default(), false), (custom, true)] {
+            let catalog = build_command_catalog(Os::Web, &cfg, |_| CommandState::default());
+            for (action, chord) in history {
+                let item = catalog.iter().find(|it| it.target == action.target()).expect("missing Web history command");
+                assert_eq!(item.shortcut_keys.as_deref(), customized.then_some(chord));
+            }
+        }
     }
 
     #[test]
@@ -281,5 +301,37 @@ mod tests {
         assert_eq!(filter_command_items(&items, "export"), vec![0]);
         assert_eq!(filter_command_items(&items, "app opml"), vec![0]);
         assert!(filter_command_items(&items, "nonexistent").is_empty());
+    }
+
+    #[test]
+    fn toggle_theme_is_searchable_by_theme_light_dark_and_chinese_keywords() {
+        let cfg = AppConfig::default();
+        let items = build_command_catalog(Os::Mac, &cfg, |_| CommandState::default());
+        let target = BindingTarget::simple("app.toggle_theme");
+        let entry = items.iter().find(|it| it.target == target).expect("toggle_theme missing from catalog");
+        assert_eq!(entry.shortcut_keys.as_deref(), Some("cmd-shift-l"));
+        assert_eq!(entry.icon, VisualIcon::Svg("sun-moon"));
+
+        for query in [
+            "主题",
+            "切换主题",
+            "明暗",
+            "明暗切换",
+            "黑白",
+            "浅色",
+            "浅色模式",
+            "深色",
+            "深色模式",
+            "夜间",
+            "夜间模式",
+            "theme",
+            "light",
+            "dark",
+            "appearance",
+            "cmd-shift-l",
+        ] {
+            let hits = filter_command_items(&items, query);
+            assert!(hits.iter().any(|&ix| items[ix].target == target), "query {query:?} did not match app.toggle_theme");
+        }
     }
 }

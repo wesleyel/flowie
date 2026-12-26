@@ -3,6 +3,20 @@
 // browser of its own, so a new outline. `npm run e2e`.
 import { defineConfig, devices } from "@playwright/test";
 
+// Chromium always; Firefox and WebKit (Safari's engine) with FLOWIE_E2E_ALL=1.
+function desktopDevice(descriptor: (typeof devices)[string]) {
+  const copy = { ...descriptor };
+  // Playwright's "Desktop Chrome" / "Desktop Firefox" descriptors hardcode a Windows NT
+  // userAgent even on macOS hosts, causing Flowie (`macLike: false`) to bind `Ctrl+V` while
+  // macOS browser binaries only fire trusted native `paste` events on `Meta+V`. Keep the host
+  // macOS userAgent on Darwin while preserving non-Mac descriptors and explicit per-context
+  // `newContext({ userAgent })` overrides in tests.
+  if (process.platform === "darwin" && !descriptor.userAgent.includes("Macintosh")) {
+    delete (copy as { userAgent?: string }).userAgent;
+  }
+  return copy;
+}
+
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/server.ts",
@@ -15,13 +29,12 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:8799",
     trace: "retain-on-failure",
   },
-  // Chromium always; Firefox and WebKit (Safari's engine) with FLOWIE_E2E_ALL=1.
   projects: [
-    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "chromium", use: desktopDevice(devices["Desktop Chrome"]) },
     ...(process.env.FLOWIE_E2E_ALL
       ? [
-          { name: "firefox", use: { ...devices["Desktop Firefox"] } },
-          { name: "webkit", use: { ...devices["Desktop Safari"] } },
+          { name: "firefox", use: desktopDevice(devices["Desktop Firefox"]) },
+          { name: "webkit", use: desktopDevice(devices["Desktop Safari"]) },
         ]
       : []),
   ],

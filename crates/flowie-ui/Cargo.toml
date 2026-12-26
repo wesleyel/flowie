@@ -15,36 +15,36 @@ doctest = false
 
 [dependencies]
 gpui.workspace = true
-flowie-core = { path = "../flowie-core", default-features = false, features = ["store"] }
-flowie-doc = { path = "../flowie-doc", default-features = false }
+outlinemd = { path = "../outlinemd", default-features = false }
 mathglyph = { workspace = true, features = ["gpui"] }
 scrollmap = { workspace = true, features = ["gpui"] }
-flowie-sync.workspace = true
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures = "0.3"
 sys-locale = "0.3"
-uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-flowie-core = { path = "../flowie-core", default-features = false, features = ["store", "writer-thread"] }
-flowie-doc = { path = "../flowie-doc", default-features = false, features = ["native"] }
 dirs = "5"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-http_client = { package = "gpui-pre-http-client", version = "=0.3.14" }
-sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+http_client.workspace = true
+raw-window-handle = "0.6"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "Window",
+    "MediaQueryList",
     "Document",
+    "DomRect",
     "Element",
     "HtmlElement",
+    "HtmlCanvasElement",
     "HtmlInputElement",
+    "HtmlTextAreaElement",
     "HtmlAnchorElement",
+    "CssStyleDeclaration",
     "File",
     "FileList",
     "Blob",
@@ -57,11 +57,16 @@ web-sys = { version = "0.3", features = [
     "Event",
     "EventTarget",
     "DragEvent",
+    "ClipboardEvent",
+    "CompositionEvent",
+    "InputEvent",
+    "KeyboardEvent",
     "DataTransfer",
+    "DataTransferItem",
+    "DataTransferItemList",
     "History",
     "console",
 ] }
-uuid = { version = "1", features = ["v4", "js"] }
 web-time = "1"
 
 [target.'cfg(unix)'.dependencies]

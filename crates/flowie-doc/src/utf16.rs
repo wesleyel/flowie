@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use flowie_core::markup;
 
+pub use outlinemd::utf16::{from_utf16, to_utf16};
+
 /// Pair each parsed run (byte offsets) with its UTF-16 range for a native text view.
 pub fn markup_runs(text: &str) -> impl Iterator<Item = (Range<usize>, markup::Run)> + '_ {
     markup::parse(text).into_iter().scan(0, |offset, run| {
@@ -13,29 +15,6 @@ pub fn markup_runs(text: &str) -> impl Iterator<Item = (Range<usize>, markup::Ru
         *offset += text[run.range.clone()].encode_utf16().count();
         Some((start..*offset, run))
     })
-}
-
-/// The UTF-16 offset of byte offset `byte` in `text` (past the end: the end; inside a
-/// character: its start).
-pub fn to_utf16(text: &str, byte: usize) -> usize {
-    let mut byte = byte.min(text.len());
-    while !text.is_char_boundary(byte) {
-        byte -= 1;
-    }
-    text[..byte].encode_utf16().count()
-}
-
-/// The byte offset of UTF-16 offset `units` in `text` (past the end: the end; inside a
-/// character, between the halves of a surrogate pair: its end).
-pub fn from_utf16(text: &str, units: usize) -> usize {
-    let mut utf16 = 0;
-    for (i, ch) in text.char_indices() {
-        if utf16 >= units {
-            return i;
-        }
-        utf16 += ch.len_utf16();
-    }
-    text.len()
 }
 
 #[cfg(test)]

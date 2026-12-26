@@ -33,8 +33,8 @@ mod search;
 
 use gpui::App;
 
+use crate::command_schema::CommandArgs;
 use crate::commands::{CommandHost, CommandRegistry, CommandState};
-use flowie_ui::command_schema::CommandArgs;
 
 fn eval_node_only(host: &dyn CommandHost, _: &CommandArgs, _: &App) -> CommandState {
     CommandState { enabled: host.route_kind().is_outline(), ..CommandState::default() }

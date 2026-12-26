@@ -13,15 +13,19 @@ use gpui::{AsyncApp, Context, Task};
 use sqlite_wasm_rs::vfs::transfer::DbTransfer;
 use sqlite_wasm_rs::vfs::VfsFilesManager;
 
-use flowie_ui::config::AppConfig;
+use crate::config::AppConfig;
+use crate::services::{session_images as images, web_opfs as opfs};
 use flowie_ui::i18n::t;
-use flowie_ui::platform::web::{images, opfs};
 use flowie_ui::platform::{PickedFile, SaveTarget};
 
 use super::{FileService, MAX_PACKAGE_BYTES};
 
 const CONFIG_STORAGE_KEY: &str = "flowie.config";
 const LEGACY_SYNC_STORAGE_KEY: &str = "flowie.sync";
+
+pub fn config_path(_db: Option<&Path>) -> PathBuf {
+    PathBuf::from("localStorage")
+}
 
 /// Nothing to track in the browser: settings live in `localStorage` and there is
 /// no external editor to watch for.
@@ -72,13 +76,6 @@ pub fn read_picked_text(file: PickedFile) -> Option<String> {
     match file {
         PickedFile::Path(_) => None,
         PickedFile::Bytes { bytes, .. } => String::from_utf8(bytes).ok(),
-    }
-}
-
-pub fn read_picked_bytes(file: PickedFile) -> Option<Vec<u8>> {
-    match file {
-        PickedFile::Path(_) => None,
-        PickedFile::Bytes { bytes, .. } => Some(bytes),
     }
 }
 

@@ -15,7 +15,7 @@ All cross-repository commands are controlled via environment variables (`FLOWIE_
 
 - Pull requests: build and smoke-test only.
 - Pushes to `main` that touch the server or its crates: the `main` tag.
-- `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X` and `latest`. `vX.Y.Z-rc.N`: only `X.Y.Z-rc.N`.
+- `vX.Y.Z`: `X.Y.Z`, `X.Y`, `X` and (when it is the highest stable SemVer tag) `latest`. `vX.Y.Z-rc.N`: only `X.Y.Z-rc.N`.
 
 ## Website and browser app (`flowie.org`)
 
@@ -48,6 +48,7 @@ Five workspace crates (`midrank`, `mathglyph`, `outlinemd`, `scrollmap`, `treelo
 Mac and iOS App Store metadata, store screenshot capture & framing scripts, the headless-browser showcase GIF recorder (`demo_gif.py`, uploaded to Cloudflare R2), signed `.pkg` / `.ipa` packaging scripts, and `fastlane` lanes live in the private release repository (`$FLOWIE_PRIVATE_DIR`), referencing this checkout via `FLOWIE_REPO`:
 
 ```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin  # once, for universal Mac App Store builds
 FLOWIE_REPO="$PWD" "$FLOWIE_PRIVATE_DIR/scripts/package-appstore.sh" --local
 FLOWIE_REPO="$PWD" "$FLOWIE_PRIVATE_DIR/scripts/package-ios.sh"
 FLOWIE_REPO="$PWD" FLOWIE_SITE_DIR="$FLOWIE_SITE_DIR" python3 "$FLOWIE_PRIVATE_DIR/scripts/macos.py"

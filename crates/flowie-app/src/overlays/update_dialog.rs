@@ -5,18 +5,17 @@ use std::collections::HashMap;
 
 use flowie_core::ROOT;
 use flowie_doc::Workspace;
-use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, Render, Subscription, Window};
+use gpui::{prelude::*, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Subscription, Window};
 
 use crate::outline::node_page::NodePage;
 use crate::outline::whats_new::{release_body_tree, release_versions_tree};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
 use crate::services::updater::{UpdateEvent, UpdateRelease, UpdateService, UpdateState};
-use flowie_ui::components::{Badge, Button, PageTitle, Scrim, Sheet};
-use flowie_ui::config::{ConfigEvent, ConfigStore};
+use flowie_ui::components::update_dialog::{download_fraction, UpdateDialogIntent, UpdateDialogProps, UpdatePrimaryKind, UpdateStatus};
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, UpdateKind};
-use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
-use flowie_ui::ui::theme::ActiveTheme;
+use flowie_ui::ui::anim::EnterAnim;
 
 #[derive(Clone, Debug)]
 pub enum UpdateDialogEvent {
@@ -33,7 +32,10 @@ pub struct UpdateDialog {
     notes_session: Entity<DocumentSession>,
     notes_page: Entity<NodePage>,
     notes_empty: bool,
+    scroll: ScrollHandle,
+    shown_state: Option<std::mem::Discriminant<UpdateState>>,
     focus: FocusHandle,
+    pub(crate) entrance: EnterAnim,
     _subs: Vec<Subscription>,
 }
 
@@ -92,7 +94,10 @@ impl UpdateDialog {
             notes_session,
             notes_page,
             notes_empty,
+            scroll: ScrollHandle::new(),
+            shown_state: None,
             focus,
+            entrance: EnterAnim::start(cx),
             _subs: vec![sub_updater, sub_config],
         }
     }
@@ -112,6 +117,42 @@ impl UpdateDialog {
             s.ws = Workspace::new(tree);
             cx.emit(SessionEvent::WorkspaceReset);
         });
+    }
+
+    fn on_intent(&mut self, intent: &UpdateDialogIntent, _: &mut Window, cx: &mut Context<Self>) {
+        let update_kind = platform::host(cx).capabilities().update_kind;
+        let is_app_store = update_kind == UpdateKind::AppStore;
+        let can_install = update_kind == UpdateKind::Web || is_app_store || self.release.asset.is_some();
+        let download_url = "https://flowie.org/download/";
+
+        match *intent {
+            UpdateDialogIntent::OpenNotes => {
+                let notes_url =
+                    if is_app_store { format!("https://flowie.org/changelog/#{}", self.release.tag) } else { self.release.url.clone() };
+                platform::host(cx).open_url(&notes_url, cx);
+            }
+            UpdateDialogIntent::OpenDownload => {
+                platform::host(cx).open_url(download_url, cx);
+            }
+            UpdateDialogIntent::Primary => {
+                if is_app_store {
+                    let store_url = if self.release.url.is_empty() { platform::APP_STORE_URL } else { self.release.url.as_str() };
+                    platform::host(cx).open_url(store_url, cx);
+                    cx.emit(UpdateDialogEvent::Close);
+                } else if can_install {
+                    cx.emit(UpdateDialogEvent::Install(self.release.clone()));
+                } else {
+                    platform::host(cx).open_url(download_url, cx);
+                    cx.emit(UpdateDialogEvent::Close);
+                }
+            }
+            UpdateDialogIntent::Skip => {
+                cx.emit(UpdateDialogEvent::Skip(self.release.version.clone()));
+            }
+            UpdateDialogIntent::Close => {
+                cx.emit(UpdateDialogEvent::Close);
+            }
+        }
     }
 }
 
@@ -136,15 +177,28 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-impl Render for UpdateDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let release = self.release.clone();
-        let state = self.updater.read(cx).state.clone();
+fn state_is_failed(state: &UpdateState) -> bool {
+    matches!(state, UpdateState::Failed { .. })
+}
 
-        let (downloading, installing, failed_msg, progress_frac, progress_label) = match &state {
+impl Render for UpdateDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let release = &self.release;
+        let state = self.updater.read(cx).state.clone();
+        // Reveal a new failure or progress notice, not every download tick.
+        let phase = std::mem::discriminant(&state);
+        if self.shown_state.replace(phase) != Some(phase) {
+            self.scroll.scroll_to_top_of_item(0);
+        }
+
+        let update_kind = platform::host(cx).capabilities().update_kind;
+        let is_web = update_kind == UpdateKind::Web;
+        let is_app_store = update_kind == UpdateKind::AppStore;
+        let can_install = is_web || is_app_store || release.asset.is_some();
+
+        let (downloading, installing, status) = match &state {
             UpdateState::Downloading { downloaded, total, .. } => {
-                let frac = total.filter(|t| *t > 0).map(|t| (*downloaded as f32 / t as f32).clamp(0.0, 1.0));
+                let fraction = download_fraction(*downloaded, *total);
                 let label = match total {
                     Some(t) if *t > 0 => {
                         let pct = ((*downloaded as f64 / *t as f64) * 100.0).round().clamp(0.0, 100.0) as u64;
@@ -152,182 +206,54 @@ impl Render for UpdateDialog {
                     }
                     _ => t!("update_dialog.downloading_bytes", done = format_bytes(*downloaded)),
                 };
-                (true, false, None, frac, Some(label))
+                (true, false, Some(UpdateStatus::Progress { label: label.into(), fraction }))
             }
-            UpdateState::Installing { .. } => (false, true, None, Some(1.0), Some(t!("update_dialog.installing").to_string())),
-            UpdateState::Failed { message, .. } => (false, false, Some(message.clone()), None, None),
-            _ => (false, false, None, None, None),
+            UpdateState::Installing { .. } => {
+                (false, true, Some(UpdateStatus::Progress { label: t!("update_dialog.installing").into(), fraction: Some(1.0) }))
+            }
+            UpdateState::Failed { message, .. } => (
+                false,
+                false,
+                Some(UpdateStatus::Failed { message: message.clone().into(), download_label: t!("update_dialog.open_download").into() }),
+            ),
+            _ if !can_install => (false, false, Some(UpdateStatus::Unavailable { message: t!("update_dialog.unavailable").into() })),
+            _ => (false, false, None),
         };
 
         let busy = downloading || installing;
-        let update_kind = platform::host(cx).capabilities().update_kind;
-        let is_web = update_kind == UpdateKind::Web;
-        let is_app_store = update_kind == UpdateKind::AppStore;
-        let has_asset = release.asset.is_some();
-        let can_install = is_web || is_app_store || has_asset;
-
-        let mut title_row = h_flex().items_center().gap_2().child(
-            PageTitle::new(t!("update_dialog.title", version = release.version.as_str()))
-                .hint(Some(t!("update_dialog.subtitle", current = self.current_version, date = release.date.as_str()).into())),
-        );
-        if release.prerelease {
-            title_row = title_row.child(Badge::new(t!("update_dialog.candidate")));
-        }
-
-        let notes_box = div()
-            .w_full()
-            .h(px(270.))
-            .rounded(theme.radius.md)
-            .bg(theme.colors.input_bg)
-            .border_1()
-            .border_color(theme.colors.divider)
-            .overflow_hidden()
-            .child(if self.notes_empty {
-                div()
-                    .p_3()
-                    .text_size(theme.font_size.sub)
-                    .text_color(theme.colors.muted)
-                    .child(t!("update_dialog.no_notes"))
-                    .into_any_element()
-            } else {
-                div().size_full().py_1().child(self.notes_page.clone()).into_any_element()
-            });
-
-        let notes_url = if is_app_store { format!("https://flowie.org/changelog/#{}", release.tag) } else { release.url.clone() };
-        let store_url = if release.url.is_empty() { platform::APP_STORE_URL.to_string() } else { release.url.clone() };
-        let download_url = format!("{}/download/", "https://flowie.org");
-
-        let links_row = h_flex().justify_between().items_center().child(
-            Button::plain("update-open-notes", t!("update_dialog.open_notes")).on_click(cx.listener(move |_, _, _, cx| {
-                platform::host(cx).open_url(&notes_url, cx);
-            })),
-        );
-
-        let status_block = if let Some(label) = progress_label {
-            let pct = progress_frac.unwrap_or(0.0);
-            Some(
-                v_flex()
-                    .gap_1p5()
-                    .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(label))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(theme.colors.divider)
-                            .overflow_hidden()
-                            .child(div().h_full().w(gpui::relative(pct)).bg(theme.colors.accent)),
-                    )
-                    .into_any_element(),
-            )
-        } else if let Some(err) = failed_msg {
-            let dl_url = download_url.clone();
-            Some(
-                v_flex()
-                    .gap_1p5()
-                    .child(div().text_size(theme.font_size.caption).text_color(theme.colors.danger).child(err))
-                    .child(
-                        h_flex().child(
-                            Button::secondary("update-download-fallback", t!("update_dialog.open_download"))
-                                .on_click(cx.listener(move |_, _, _, cx| platform::host(cx).open_url(&dl_url, cx))),
-                        ),
-                    )
-                    .into_any_element(),
-            )
-        } else if !can_install {
-            Some(
-                div()
-                    .text_size(theme.font_size.caption)
-                    .text_color(theme.colors.muted)
-                    .child(t!("update_dialog.unavailable"))
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
-
-        let ver_skip = release.version.clone();
-        let rel_install = release.clone();
-        let install_label = if is_web {
-            t!("update_dialog.refresh_install")
-        } else if state_is_failed(&state) {
-            t!("update_dialog.retry")
-        } else {
-            t!("update_dialog.install")
-        };
-
-        let primary_btn = if is_app_store {
-            Button::primary("update-open-store", t!("update_dialog.open_app_store"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    platform::host(cx).open_url(&store_url, cx);
-                    cx.emit(UpdateDialogEvent::Close);
-                }))
-                .into_any_element()
+        let (primary_kind, primary_label) = if is_app_store {
+            (UpdatePrimaryKind::OpenAppStore, t!("update_dialog.open_app_store").into())
         } else if can_install {
-            Button::primary("update-install", install_label)
-                .disabled(busy)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(UpdateDialogEvent::Install(rel_install.clone()));
-                }))
-                .into_any_element()
+            let label = if is_web {
+                t!("update_dialog.refresh_install")
+            } else if state_is_failed(&state) {
+                t!("update_dialog.retry")
+            } else {
+                t!("update_dialog.install")
+            };
+            (UpdatePrimaryKind::Install, label.into())
         } else {
-            let dl_url = download_url.clone();
-            Button::primary("update-open-dl", t!("update_dialog.open_download"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    platform::host(cx).open_url(&dl_url, cx);
-                    cx.emit(UpdateDialogEvent::Close);
-                }))
-                .into_any_element()
+            (UpdatePrimaryKind::OpenDownload, t!("update_dialog.open_download").into())
         };
 
-        let buttons = h_flex()
-            .justify_between()
-            .items_center()
-            .gap_2()
-            .child(Button::plain("update-skip", t!("update_dialog.skip")).disabled(busy).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(UpdateDialogEvent::Skip(ver_skip.clone()));
-            })))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Button::plain("update-later", t!("update_dialog.later")).disabled(installing).on_click(cx.listener(
-                        |_, _, _, cx| {
-                            cx.emit(UpdateDialogEvent::Close);
-                        },
-                    )))
-                    .child(primary_btn),
-            );
+        let notes = (!self.notes_empty).then(|| self.notes_page.clone().into_any_element());
 
-        Scrim::new()
-            .track_focus(&self.focus)
-            .items_center()
-            .on_left_mouse_down(cx.listener(move |_, _, _, cx| {
-                if !installing {
-                    cx.emit(UpdateDialogEvent::Close);
-                }
-            }))
-            .on_key_down(cx.listener(move |_, ev: &gpui::KeyDownEvent, _, cx| {
-                if !ev.keystroke.modifiers.modified() && ev.keystroke.key.as_str() == "escape" && !installing {
-                    cx.stop_propagation();
-                    cx.emit(UpdateDialogEvent::Close);
-                }
-            }))
-            .child(
-                Sheet::new("update-dialog-card")
-                    .w(px(560.))
-                    .max_w(gpui::relative(0.92))
-                    .p_5()
-                    .v_flex()
-                    .gap_3()
-                    .child(title_row)
-                    .child(notes_box)
-                    .child(links_row)
-                    .when_some(status_block, |this, el| this.child(el))
-                    .child(buttons),
-            )
+        let motion = self.entrance.sample(window, cx);
+        UpdateDialogProps {
+            title: t!("update_dialog.title", version = release.version.as_str()).into(),
+            candidate_badge: release.prerelease.then(|| t!("update_dialog.candidate").into()),
+            subtitle: t!("update_dialog.subtitle", current = self.current_version, date = release.date.as_str()).into(),
+            open_notes_label: t!("update_dialog.open_notes").into(),
+            status,
+            notes,
+            empty_notes_label: t!("update_dialog.no_notes").into(),
+            skip_label: t!("update_dialog.skip").into(),
+            later_label: t!("update_dialog.later").into(),
+            primary_label,
+            primary_kind,
+            busy,
+            installing,
+        }
+        .paint_with_motion(&self.focus, &self.scroll, motion, window, cx, cx.listener(Self::on_intent))
     }
-}
-
-fn state_is_failed(state: &UpdateState) -> bool {
-    matches!(state, UpdateState::Failed { .. })
 }

@@ -1,79 +1,21 @@
-//! Editor settings tab: paragraph Enter behavior, content width, line spacing.
+//! Editor settings tab: projects paragraph Enter behavior, content width, line
+//! spacing, math alignment, and typewriter mode into
+//! [`flowie_ui::components::settings::EditorTabProps`].
 
-use gpui::{prelude::*, AnyElement, Context, SharedString};
+use gpui::{AnyElement, Context, SharedString, Window};
 
 use crate::actions::keymap;
+use crate::config::ParagraphEnter;
 use crate::settings::SettingsPage;
-use flowie_ui::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup, Switch};
-use flowie_ui::config::{ContentWidth, LineSpacing, MathAlign, ParagraphEnter};
+use flowie_ui::components::settings::{EditorTabIntent, EditorTabProps};
+use flowie_ui::components::Choice;
+use flowie_ui::config::{ContentWidth, LineSpacing, MathAlign};
 use flowie_ui::i18n::t;
 
 impl SettingsPage {
-    pub(super) fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let cfg = self.config.read(cx).config().clone();
-
-        let current = cfg.paragraph_enter;
-        let desc = match current {
-            ParagraphEnter::Newline => t!("settings.editor.paragraph_enter.desc.newline"),
-            ParagraphEnter::Split => t!("settings.editor.paragraph_enter.desc.split"),
-        };
-        let enter_id = |mode: ParagraphEnter| match mode {
-            ParagraphEnter::Split => "split",
-            ParagraphEnter::Newline => "newline",
-        };
-        let paragraph = self.select(
-            "paragraph-enter",
-            enter_id(current),
-            [
-                Choice::new("split", t!("settings.editor.paragraph_enter.split")),
-                Choice::new("newline", t!("settings.editor.paragraph_enter.newline")),
-            ],
-            cx,
-            |this, value, cx| {
-                let mode = if value == "newline" { ParagraphEnter::Newline } else { ParagraphEnter::Split };
-                this.config.update(cx, |store, cx| store.update_mut(cx, |c| c.paragraph_enter = mode));
-            },
-        );
-
-        let width = cfg.content_width;
-        let widths = Segmented::new().children(ContentWidth::ALL.into_iter().map(|w| {
-            Segment::new(SharedString::from(format!("width-{}", w.id())), w == width).label(w.label()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.config.update(cx, |store, cx| {
-                        store.update_mut(cx, |c| c.content_width = w);
-                    });
-                },
-            ))
-        }));
-
-        let spacing = cfg.line_spacing;
-        let spacings = Segmented::new().children(LineSpacing::ALL.into_iter().map(|s| {
-            Segment::new(SharedString::from(format!("line-spacing-{}", s.id())), s == spacing).label(s.label()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.config.update(cx, |store, cx| {
-                        store.update_mut(cx, |c| c.line_spacing = s);
-                    });
-                },
-            ))
-        }));
-
-        let math_align = cfg.math_align;
-        let math_aligns = Segmented::new().children(MathAlign::ALL.into_iter().map(|a| {
-            Segment::new(SharedString::from(format!("math-align-{}", a.id())), a == math_align).label(a.label()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.config.update(cx, |store, cx| {
-                        store.update_mut(cx, |c| c.math_align = a);
-                    });
-                },
-            ))
-        }));
-
-        let typewriter_on = cfg.typewriter_mode;
-        let typewriter = Switch::new("typewriter-mode", typewriter_on).on_click(cx.listener(move |this, _, _, cx| {
-            this.config.update(cx, |store, cx| {
-                store.update_mut(cx, |c| c.typewriter_mode = !typewriter_on);
-            });
-        }));
+        let current_para = cfg.paragraph_enter;
 
         let width_hint: SharedString = match keymap::shortcut_text("content-width", &cfg) {
             Some(shortcut) => t!("settings.editor.width.hint", shortcut = shortcut).into(),
@@ -84,20 +26,62 @@ impl SettingsPage {
             None => t!("settings.editor.typewriter_mode.hint_plain").into(),
         };
 
-        let group = SettingsGroup::new()
-            .child(SettingRow::new(t!("settings.editor.paragraph_enter.label")).description(desc).control(paragraph))
-            .child(SettingRow::new(t!("settings.editor.width.label")).description(width_hint).control(widths))
-            .child(
-                SettingRow::new(t!("settings.editor.line_spacing.label"))
-                    .description(t!("settings.editor.line_spacing.hint"))
-                    .control(spacings),
-            )
-            .child(
-                SettingRow::new(t!("settings.editor.math_align.label"))
-                    .description(t!("settings.editor.math_align.hint"))
-                    .control(math_aligns),
-            )
-            .child(SettingRow::new(t!("settings.editor.typewriter_mode.label")).description(typewriter_hint).control(typewriter));
-        self.tab_body("editor", cx, [group.into_any_element()])
+        let entity = cx.entity();
+        EditorTabProps {
+            writing_group_title: t!("settings.editor.group.writing").into(),
+            paragraph_label: t!("settings.editor.paragraph_enter.label").into(),
+            paragraph_description: current_para.description().into(),
+            paragraph_enter: current_para.id().into(),
+            paragraph_choices: ParagraphEnter::ALL.into_iter().map(|mode| Choice::new(mode.id(), mode.label())).collect(),
+            open_select: self.open_select,
+            typewriter_label: t!("settings.editor.typewriter_mode.label").into(),
+            typewriter_hint,
+            typewriter_mode: cfg.typewriter_mode,
+            layout_group_title: t!("settings.editor.group.layout").into(),
+            width_label: t!("settings.editor.width.label").into(),
+            width_hint,
+            content_width: cfg.content_width,
+            width_options: ContentWidth::ALL.into_iter().map(|w| (w, w.label().into())).collect(),
+            line_spacing_label: t!("settings.editor.line_spacing.label").into(),
+            line_spacing_hint: t!("settings.editor.line_spacing.hint").into(),
+            line_spacing: cfg.line_spacing,
+            line_spacing_options: LineSpacing::ALL.into_iter().map(|s| (s, s.label().into())).collect(),
+            math_align_label: t!("settings.editor.math_align.label").into(),
+            math_align_hint: t!("settings.editor.math_align.hint").into(),
+            math_align: cfg.math_align,
+            math_align_options: MathAlign::ALL.into_iter().map(|a| (a, a.label().into())).collect(),
+            scroll: &self.scroll,
+        }
+        .paint(window, cx, move |intent, window, app| {
+            entity.update(app, |this, cx| this.on_editor_intent(intent, window, cx));
+        })
+    }
+
+    fn on_editor_intent(&mut self, intent: EditorTabIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            EditorTabIntent::ToggleSelect(id) => self.toggle_select(id, window, cx),
+            EditorTabIntent::DismissSelect => {
+                self.open_select = None;
+                cx.notify();
+            }
+            EditorTabIntent::SetParagraphEnter(id) => {
+                self.open_select = None;
+                let mode = ParagraphEnter::parse_id(id.as_ref());
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.paragraph_enter = mode));
+                cx.notify();
+            }
+            EditorTabIntent::SetContentWidth(w) => {
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.content_width = w));
+            }
+            EditorTabIntent::SetLineSpacing(s) => {
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.line_spacing = s));
+            }
+            EditorTabIntent::SetMathAlign(a) => {
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_align = a));
+            }
+            EditorTabIntent::ToggleTypewriterMode => {
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.typewriter_mode = !c.typewriter_mode));
+            }
+        }
     }
 }

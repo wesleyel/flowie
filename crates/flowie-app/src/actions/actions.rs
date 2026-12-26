@@ -6,7 +6,7 @@
 use flowie_core::BlockKind;
 
 use crate::actions::targets::{color_target, expand_level_target, kind_target, wrap_target};
-use flowie_ui::command_schema::BindingTarget;
+use crate::command_schema::BindingTarget;
 use flowie_ui::i18n;
 use flowie_ui::platform::{self, Os};
 use flowie_ui::ui::icons::VisualIcon;
@@ -61,6 +61,8 @@ impl ActionGroup {
 pub struct ChordSpec {
     pub mac: &'static str,
     pub other: &'static str,
+    /// None inherits the host key. Some("") leaves this trigger unbound in a browser.
+    pub web: Option<&'static str>,
     pub when: Option<&'static str>,
 }
 
@@ -69,13 +71,7 @@ impl ChordSpec {
         match os {
             Os::Mac => self.mac,
             Os::Windows | Os::Linux => self.other,
-            Os::Web => {
-                if platform::is_mac_like() {
-                    self.mac
-                } else {
-                    self.other
-                }
-            }
+            Os::Web => self.web.unwrap_or_else(|| if platform::is_mac_like() { self.mac } else { self.other }),
         }
     }
 }
@@ -138,9 +134,13 @@ impl ActionSpec {
     }
 
     pub const fn aliases(&self) -> &'static str {
+        const TOGGLE_THEME_ALIASES: &str = "theme appearance light dark night day 主题 切换主题 外观 明暗 明暗切换 黑白 浅色 浅色模式 深色 深色模式 暗黑 日间 夜间 夜间模式";
         match self.slash {
             Some(s) => s.aliases,
-            None => "",
+            None => match self.id {
+                ActionId::ToggleTheme => TOGGLE_THEME_ALIASES,
+                _ => "",
+            },
         }
     }
 }
@@ -222,6 +222,8 @@ pub enum ActionId {
     ExpandLevel1,
     ExpandLevel2,
     ExpandLevel3,
+    ExpandOneLevel,
+    CollapseOneLevel,
     MoveUp,
     MoveDown,
     MoveTo,
@@ -240,6 +242,10 @@ pub enum ActionId {
     PageForward,
     ZoomIn,
     ZoomOut,
+    MirrorSource,
+    IncreaseOutlineText,
+    DecreaseOutlineText,
+    ResetOutlineText,
     ZoomHome,
     Today,
     ScrollTop,
@@ -266,6 +272,7 @@ pub enum ActionId {
     Trash,
     Settings,
     About,
+    ToggleTheme,
     CommandPalette,
     WhatsNew,
     CheckUpdates,
@@ -321,13 +328,16 @@ impl ActionId {
 
 macro_rules! c {
     (primary $keys:literal, $when:expr) => {
-        ChordSpec { mac: concat!("cmd-", $keys), other: concat!("ctrl-", $keys), when: $when }
+        ChordSpec { mac: concat!("cmd-", $keys), other: concat!("ctrl-", $keys), web: None, when: $when }
+    };
+    (mac $mac:literal, other $other:literal, web $web:literal, $when:expr) => {
+        ChordSpec { web: Some($web), ..c!(mac $mac, other $other, $when) }
     };
     (mac $mac:literal, other $other:literal, $when:expr) => {
-        ChordSpec { mac: $mac, other: $other, when: $when }
+        ChordSpec { mac: $mac, other: $other, web: None, when: $when }
     };
     ($keys:literal, $when:expr) => {
-        ChordSpec { mac: $keys, other: $keys, when: $when }
+        c!(mac $keys, other $keys, $when)
     };
 }
 
@@ -1321,6 +1331,34 @@ pub static ACTIONS: &[ActionSpec] = &[
         slash: None,
     },
     ActionSpec {
+        id: ActionId::ExpandOneLevel,
+        group: ActionGroup::Outline,
+        icon: svg("chevron-down"),
+        target: || BindingTarget::simple("outline.expand_one_level"),
+        label_key: "shortcut.expand-one-level",
+        menu_label_key: None,
+        shortcut_id: Some("expand-one-level"),
+        default_when: O,
+        chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::CollapseOneLevel,
+        group: ActionGroup::Outline,
+        icon: svg("chevron-right"),
+        target: || BindingTarget::simple("outline.collapse_one_level"),
+        label_key: "shortcut.collapse-one-level",
+        menu_label_key: None,
+        shortcut_id: Some("collapse-one-level"),
+        default_when: O,
+        chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
         id: ActionId::MoveUp,
         group: ActionGroup::Outline,
         icon: svg("arrow-up"),
@@ -1512,7 +1550,8 @@ pub static ACTIONS: &[ActionSpec] = &[
         menu_label_key: None,
         shortcut_id: Some("page-back"),
         default_when: P,
-        chords: &[c!("mouse-back", None), c!(mac "cmd-alt-left", other "alt-left", P)],
+        // Browsers use the desktop history keys for tab switching on Mac and URL history elsewhere.
+        chords: &[c!("mouse-back", None), c!(mac "cmd-alt-left", other "alt-left", web "", P)],
         in_text_field: false,
         in_palette: true,
         slash: None,
@@ -1526,7 +1565,7 @@ pub static ACTIONS: &[ActionSpec] = &[
         menu_label_key: None,
         shortcut_id: Some("page-forward"),
         default_when: P,
-        chords: &[c!("mouse-forward", None), c!(mac "cmd-alt-right", other "alt-right", P)],
+        chords: &[c!("mouse-forward", None), c!(mac "cmd-alt-right", other "alt-right", web "", P)],
         in_text_field: false,
         in_palette: true,
         slash: None,
@@ -1555,6 +1594,62 @@ pub static ACTIONS: &[ActionSpec] = &[
         shortcut_id: Some("zoom-out"),
         default_when: O,
         chords: &[c!(primary "[", O), c!(mac "alt-left", other "", S)],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::MirrorSource,
+        group: ActionGroup::Navigation,
+        icon: svg("link"),
+        target: || BindingTarget::simple("nav.mirror_source"),
+        label_key: "shortcut.mirror-source",
+        menu_label_key: None,
+        shortcut_id: Some("mirror-source"),
+        default_when: O,
+        chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::IncreaseOutlineText,
+        group: ActionGroup::Navigation,
+        icon: svg("plus"),
+        target: || BindingTarget::simple("view.outline_text_increase"),
+        label_key: "shortcut.outline-text-increase",
+        menu_label_key: None,
+        shortcut_id: Some("outline-text-increase"),
+        default_when: O,
+        chords: &[c!(primary "=", O)],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::DecreaseOutlineText,
+        group: ActionGroup::Navigation,
+        icon: svg("minus"),
+        target: || BindingTarget::simple("view.outline_text_decrease"),
+        label_key: "shortcut.outline-text-decrease",
+        menu_label_key: None,
+        shortcut_id: Some("outline-text-decrease"),
+        default_when: O,
+        chords: &[c!(primary "-", O)],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::ResetOutlineText,
+        group: ActionGroup::Navigation,
+        icon: svg("rotate-ccw"),
+        target: || BindingTarget::simple("view.outline_text_reset"),
+        label_key: "shortcut.outline-text-reset",
+        menu_label_key: None,
+        shortcut_id: Some("outline-text-reset"),
+        default_when: O,
+        chords: &[c!(primary "0", O)],
         in_text_field: false,
         in_palette: true,
         slash: None,
@@ -1693,9 +1788,9 @@ pub static ACTIONS: &[ActionSpec] = &[
         label_key: "shortcut.sidebar",
         menu_label_key: Some("menu.outline.sidebar"),
         shortcut_id: Some("sidebar"),
-        default_when: O,
-        chords: &[c!(primary "\\", O)],
-        in_text_field: false,
+        default_when: P,
+        chords: &[c!(primary "\\", P)],
+        in_text_field: true,
         in_palette: true,
         slash: None,
     },
@@ -1893,6 +1988,20 @@ pub static ACTIONS: &[ActionSpec] = &[
         shortcut_id: None,
         default_when: None,
         chords: &[],
+        in_text_field: false,
+        in_palette: true,
+        slash: None,
+    },
+    ActionSpec {
+        id: ActionId::ToggleTheme,
+        group: ActionGroup::App,
+        icon: svg("sun-moon"),
+        target: || BindingTarget::simple("app.toggle_theme"),
+        label_key: "shortcut.toggle-theme",
+        menu_label_key: None,
+        shortcut_id: Some("toggle-theme"),
+        default_when: None,
+        chords: &[c!(primary "shift-l", None)],
         in_text_field: false,
         in_palette: true,
         slash: None,

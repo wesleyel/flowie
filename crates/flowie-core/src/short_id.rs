@@ -13,7 +13,7 @@ pub const MIN_LOOKUP: usize = 4;
 /// All node ids of a tree, sorted, at one revision of it.
 #[derive(Debug, Default)]
 pub struct ShortIds {
-    revision: Option<u64>,
+    revision: Option<(u64, u64)>,
     sorted: Vec<NodeId>,
 }
 
@@ -41,10 +41,11 @@ impl ShortIds {
 
     /// Re-read the tree's ids if it changed since the last call.
     pub fn update(&mut self, tree: &Tree) {
-        if self.revision == Some(tree.revision()) {
+        let revision = (tree.instance_id(), tree.revision());
+        if self.revision == Some(revision) {
             return;
         }
-        self.revision = Some(tree.revision());
+        self.revision = Some(revision);
         self.sorted.clear();
         self.sorted.extend(tree.nodes().map(|n| n.id).filter(|id| *id != ROOT));
         self.sorted.sort_unstable();
@@ -52,10 +53,21 @@ impl ShortIds {
 
     /// Hex digits `id` needs to be told apart from every other node.
     pub fn len_of(&self, id: NodeId) -> usize {
+        self.unique_len(id).max(MIN_LEN)
+    }
+
+    /// Machine-readable prefix. Keep human-facing IDs stable at MIN_LEN or longer.
+    pub fn compact(&self, id: NodeId) -> String {
+        let mut s = id.to_string();
+        s.truncate(self.unique_len(id));
+        s
+    }
+
+    fn unique_len(&self, id: NodeId) -> usize {
         let Ok(i) = self.sorted.binary_search(&id) else { return 32 };
         let before = i.checked_sub(1).map_or(0, |j| common_digits(self.sorted[j], id));
         let after = self.sorted.get(i + 1).map_or(0, |&n| common_digits(n, id));
-        (before.max(after) + 1).clamp(MIN_LEN, 32)
+        (before.max(after) + 1).clamp(MIN_LOOKUP, 32)
     }
 
     /// The short form of `id` (the full id if it isn't a node of the tree).
@@ -123,6 +135,24 @@ mod tests {
         assert_eq!(s.resolve("ffff"), Err(Lookup::NotFound));
         assert_eq!(s.resolve("b70"), Err(Lookup::Invalid));
         assert_eq!(s.resolve("zzzz"), Err(Lookup::Invalid));
+    }
+
+    #[test]
+    fn replacing_the_tree_at_the_same_revision_rechecks_short_ids() {
+        use crate::tree::Node;
+
+        let loaded = |other| Tree::from_nodes([Node::new(NodeId(A), ROOT, "a0".into()), Node::new(NodeId(other), ROOT, "a1".into())]);
+        let first = loaded(C);
+        let second = loaded(B);
+        assert_eq!(first.revision(), second.revision());
+        assert_ne!(first.instance_id(), second.instance_id());
+
+        let mut short = ShortIds::new(&first);
+        assert_eq!(short.resolve("3f9a1c"), Ok(NodeId(A)));
+        short.update(&second);
+        assert_eq!(short.resolve("3f9a1c"), Err(Lookup::Ambiguous(vec![NodeId(A), NodeId(B)])));
+        assert_eq!(short.short(NodeId(A)), "3f9a1c0");
+        assert_eq!(short.resolve("b70e42"), Err(Lookup::NotFound));
     }
 
     #[test]

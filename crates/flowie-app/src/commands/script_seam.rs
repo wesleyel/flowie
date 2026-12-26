@@ -4,8 +4,8 @@
 use flowie_core::{BlockKind, NodeId, Tree, ROOT};
 use serde::{Deserialize, Serialize};
 
+use crate::command_schema::ScriptInvocation;
 use crate::commands::CommandOutput;
-use flowie_ui::command_schema::{CommandCapability, ScriptInvocation};
 
 /// Read-only outline summary exposed to sandboxed script engines.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,11 +55,6 @@ pub trait ScriptEngine: 'static {
     fn is_enabled(&self) -> bool;
 
     fn execute(&self, invocation: &ScriptInvocation, snapshot: &OutlineReadSnapshot) -> Result<ScriptResult, String>;
-}
-
-/// Checks whether a command capability bitmask permits invocation from a script host.
-pub fn is_script_allowed(capability: CommandCapability) -> bool {
-    capability.contains(CommandCapability::SCRIPT_SAFE)
 }
 
 #[derive(Default)]

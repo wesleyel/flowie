@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::platform;
+use crate::ui::anim::PRESET;
 use crate::ui::icons::{icon, KEY};
 use crate::ui::styled::h_flex;
 use crate::ui::theme::{ActiveTheme, Theme};
@@ -14,24 +15,84 @@ use crate::ui::theme::{ActiveTheme, Theme};
 #[derive(IntoElement)]
 pub struct Checkbox {
     checked: bool,
+    size: f32,
+    outline: bool,
+    /// Optional eased completion progress (`0.0..=1.0`) for animating fill and checkmark path draw
+    /// while keeping the outer square frame completely stationary.
+    progress: Option<f32>,
 }
 
 impl Checkbox {
     pub fn new(checked: bool) -> Self {
-        Self { checked }
+        Self { checked, size: 16., outline: false, progress: None }
+    }
+
+    /// A task embedded in text: show the paper through the empty square and
+    /// use a full-strength outline rather than a form field's faint border.
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
+        self
+    }
+
+    /// Size for markers anchored to content, rather than standard UI controls.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// Attach eased `0.0..=1.0` completion progress (`None` renders the settled state).
+    pub fn progress(mut self, progress: Option<f32>) -> Self {
+        self.progress = progress.map(|p| p.clamp(0.0, 1.0));
+        self
     }
 }
 
 impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let rest_border = if self.outline { theme.colors.muted } else { theme.colors.border };
+        let Some(p) = self.progress.filter(|&p| p < 1.0) else {
+            return h_flex()
+                .flex_none()
+                .size(px(self.size))
+                .rounded(theme.radius.sm)
+                .justify_center()
+                .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", self.size * 0.75, theme.colors.on_accent)))
+                .when(!self.checked && self.outline, |d| d.border_1().border_color(theme.colors.muted))
+                .when(!self.checked && !self.outline, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
+                .into_any_element();
+        };
+
+        // Keep the outer square frame stationary while fill opacity and left-to-right
+        // checkmark reveal animate smoothly along the Paper curve.
+        let fill_k = if self.checked { p } else { 1.0 - p };
+        let check_size = self.size * 0.75;
+        let check_alpha = if self.checked { PRESET.opacity + (1.0 - PRESET.opacity) * p } else { 1.0 - p };
+        let clip_w = (check_size * fill_k).max(0.0);
+
         h_flex()
+            .relative()
             .flex_none()
-            .size(px(16.))
+            .size(px(self.size))
             .rounded(theme.radius.sm)
             .justify_center()
-            .when(self.checked, |d| d.bg(theme.colors.accent).child(icon("check", 12., theme.colors.on_accent)))
-            .when(!self.checked, |d| d.bg(theme.colors.input_bg).border_1().border_color(theme.colors.border))
+            .items_center()
+            .when(!self.outline, |d| d.bg(theme.colors.input_bg))
+            .border_1()
+            .border_color(rest_border.opacity((1.0 - fill_k).clamp(0.0, 1.0)))
+            .child(div().absolute().inset_0().rounded(theme.radius.sm).bg(theme.colors.accent.opacity(fill_k)))
+            .child(
+                div().relative().w(px(check_size)).h(px(check_size)).flex().items_center().opacity(check_alpha).child(
+                    div()
+                        .w(px(clip_w))
+                        .h(px(check_size))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(icon("check", check_size, theme.colors.on_accent).flex_none()),
+                ),
+            )
+            .into_any_element()
     }
 }
 
@@ -70,7 +131,7 @@ impl RenderOnce for CheckboxRow {
     }
 }
 
-/// A macOS-style pill toggle switch (`RenderOnce`).
+/// A switch drawn on the page. The enclosing `Switch` owns the hit area.
 #[derive(IntoElement)]
 pub struct Toggle {
     on: bool,
@@ -85,26 +146,28 @@ impl Toggle {
 impl RenderOnce for Toggle {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let thumb_bg = if self.on {
-            theme.colors.on_accent
-        } else if theme.dark {
-            theme.colors.text
-        } else {
-            gpui::white()
-        };
-        h_flex()
+        let c = theme.colors;
+        let size = theme.control.icon_large.max(px(16.)).min(px(20.));
+        // Keep state legible without colour: a hollow stop on the left or
+        // a checked stop on the right. The rail never runs through the hole.
+        let stop = h_flex()
             .flex_none()
-            .w(px(32.))
-            .h(px(18.))
-            .p(px(2.))
+            .size(size)
+            .justify_center()
             .rounded_full()
-            .when(self.on, |d| d.justify_end().bg(theme.colors.accent))
-            .when(!self.on, |d| d.justify_start().bg(theme.colors.control_fill))
-            .child(div().size(px(14.)).rounded_full().bg(thumb_bg).shadow(theme.control_shadow()))
+            .when(self.on, |d| d.bg(c.accent).child(icon("check", f32::from(size) * 0.75, c.on_accent)))
+            .when(!self.on, |d| d.border_2().border_color(c.muted));
+        let rail = div().flex_1().h(px(4.)).rounded_full().bg(if self.on { c.accent } else { c.faint });
+        let track = h_flex().flex_none().w(size * 2.).h(size.max(px(18.))).gap(px(2.));
+        if self.on {
+            track.child(rail).child(stop)
+        } else {
+            track.child(stop).child(rail)
+        }
     }
 }
 
-/// A small outlined pill badge (e.g. Beta tag in Sync settings).
+/// A compact status annotation, not a second selectable control.
 #[derive(IntoElement)]
 pub struct Badge {
     label: SharedString,
@@ -132,17 +195,20 @@ impl Styled for Badge {
 impl RenderOnce for Badge {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let c = self.color.unwrap_or(theme.colors.accent);
-        let mut el = div()
-            .bg(c.opacity(0.10))
-            .border_1()
-            .border_color(c.opacity(0.42))
-            .rounded(theme.radius.sm)
-            .px(px((5. * theme.ui_scale).round()))
-            .py(px((1. * theme.ui_scale).round()))
-            .text_color(c)
-            .text_size(px((10.5 * theme.ui_scale).round()))
-            .font_weight(FontWeight::SEMIBOLD)
+        // A theme preview can have the opposite appearance to the page.
+        // Preserve the swatch's own ink when supplied.
+        let mark = self.color.unwrap_or(theme.colors.accent);
+        let dot = px((4. * theme.ui_scale).round());
+        let mut el = h_flex()
+            .flex_none()
+            .gap(dot)
+            .px(px(2.))
+            .whitespace_nowrap()
+            .text_color(self.color.unwrap_or(theme.colors.text))
+            .text_size(theme.font_size.xs)
+            .line_height(theme.control.icon_medium)
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().flex_none().size(dot).rounded_full().bg(mark))
             .child(self.label);
         el.style().refine(&self.style);
         el
@@ -215,47 +281,47 @@ impl RenderOnce for Shortcut {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let color = self.color;
         let hover = self.hover;
+        let sep = !platform::is_mac_like();
+        let slot = px(KEY + 2.);
+        // Menu hints and recorded keys share one baseline and the same
+        // glyph slots. Keep literal '+' separators as legible as the keys.
         let strokes = self.keys.split_whitespace().map(|stroke| {
             let items = tokens(stroke);
-            let sep = !platform::is_mac_like();
             let mut children: Vec<AnyElement> = Vec::with_capacity(items.len() * 2);
             for (ix, t) in items.into_iter().enumerate() {
                 if sep && ix > 0 {
                     children.push(
                         div()
                             .flex_none()
-                            .text_size(px(11.))
-                            .line_height(px(KEY + 2.0))
-                            .text_color(color.opacity(0.6))
+                            .text_size(px(KEY))
+                            .line_height(slot)
+                            .text_color(color)
                             .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
                             .child("+")
                             .into_any_element(),
                     );
                 }
+                let key = h_flex().flex_none().min_w(slot).h(slot).justify_center();
                 children.push(match t {
                     KeyToken::Icon(name, angle) => {
                         let mut glyph = icon(name, KEY, color).with_transformation(Transformation::rotate(radians(angle.to_radians())));
                         if let Some((group, c)) = hover {
                             glyph = glyph.group_hover(group, |s| s.text_color(c));
                         }
-                        h_flex().flex_none().size(px(KEY + 2.0)).justify_center().child(glyph).into_any_element()
+                        key.child(glyph).into_any_element()
                     }
-                    KeyToken::Text(t) => div()
-                        .flex_none()
-                        .min_w(px(KEY + 2.0))
-                        .flex()
-                        .justify_center()
-                        .text_size(px(if sep { 11. } else { 12. }))
-                        .line_height(px(KEY + 2.0))
+                    KeyToken::Text(t) => key
+                        .text_size(px(if sep { KEY } else { KEY + 1. }))
+                        .line_height(slot)
                         .text_color(color)
                         .when_some(hover, |d, (group, c)| d.group_hover(group, |s| s.text_color(c)))
                         .child(t)
                         .into_any_element(),
                 });
             }
-            h_flex().gap(px(if sep { 2. } else { 1. })).children(children)
+            h_flex().flex_none().gap(px(if sep { 2. } else { 1. })).children(children)
         });
-        h_flex().flex_none().gap(px(4.)).children(strokes)
+        h_flex().flex_none().whitespace_nowrap().gap(px(4.)).children(strokes)
     }
 }
 
@@ -330,8 +396,7 @@ impl RenderOnce for ShortcutCaps {
     }
 }
 
-/// A key cap (`RenderOnce`): the shortcut's glyphs on an inset cap.
-/// `border` marks a state (recording, conflict); `None` uses `theme.colors.border`.
+/// One recorded binding. Reserve the full border for an explicit status.
 #[derive(IntoElement)]
 pub struct Keycap {
     keys: SharedString,
@@ -354,28 +419,33 @@ impl RenderOnce for Keycap {
         let theme = cx.theme();
         h_flex()
             .flex_none()
-            .h(px(20.))
-            .px(px(4.))
+            .h(theme.control.small)
+            .px(px(5.))
             .rounded(theme.radius.sm)
-            .bg(theme.colors.elevated)
-            .border_1()
-            .border_color(self.border.unwrap_or(theme.colors.border))
-            .child(Shortcut::new(self.keys, theme.colors.text.opacity(0.85)))
+            .bg(theme.colors.code_bg)
+            .border_b_1()
+            .border_color(theme.colors.border)
+            // Trade the two side insets for the status border without
+            // shifting the keys or wrapping adjacent bindings.
+            .when_some(self.border, |d, ink| d.px(px(4.)).border_1().border_color(ink).bg(ink.opacity(0.1)))
+            .child(Shortcut::new(self.keys, theme.colors.text))
     }
 }
 
-/// The search field's frame; `focused` adds the accent border and ring.
+/// The same writing rule as Find. Focus changes only the leading stroke,
+/// not the field's geometry or the selection in the list below it.
 pub fn search_field(theme: Theme, id: impl Into<ElementId>, focused: bool) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .relative()
         .h(theme.control.row())
         .gap_2()
-        .px_2()
-        .rounded(theme.radius.md)
-        .bg(theme.colors.input_bg)
-        .border_1()
+        .px(px(7.))
+        .border_b_1()
+        .border_color(theme.colors.border)
         .text_size(theme.font_size.body)
         .cursor_text()
-        .when(focused, |d| d.border_color(theme.colors.accent).shadow(theme.focus_ring()))
-        .when(!focused, |d| d.border_color(theme.colors.border))
+        .when(focused, |d| {
+            d.child(div().absolute().left_0().bottom_0().w(theme.control.row()).max_w(gpui::relative(1.)).h(px(2.)).bg(theme.colors.accent))
+        })
 }

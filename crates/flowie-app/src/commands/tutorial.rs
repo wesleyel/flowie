@@ -5,15 +5,18 @@
 //! - `{{key:<shortcut id>}}`: that shortcut's current keys, as this platform writes them
 //! - `{{mod:<modifier>}}`: a modifier's name ("⌥" on macOS, "Alt" elsewhere)
 //! - `{{mcp-command}}`: the `claude mcp add` command for this install
-//! - `{{today}}`: today's date
+//! - `{{day:today}}` and `{{day:tomorrow}}`: live examples in ordinary tasks and notes.
+//!
+//! Unqualified date tokens belong to the template lesson, including code
+//! samples like `{{today}}`. Leave those and inline queries intact.
 
 use std::collections::HashMap;
 
 use flowie_core::{NodeId, ROOT};
 pub use flowie_doc::tutorial::{SAVED_SEARCH, TUTORIAL_META};
 
+use crate::config::AppConfig;
 use crate::services::session::DocumentSession;
-use flowie_ui::config::AppConfig;
 use flowie_ui::i18n;
 use flowie_ui::platform;
 
@@ -37,14 +40,11 @@ pub fn render(src: &str, config: &AppConfig, mcp_command: &str) -> String {
     render_with_key_hint_and_capture(src, &|id| crate::actions::keymap::hint(id, config), &global_capture, mcp_command)
 }
 
-pub fn render_with_key_hint(src: &str, key_hint: &impl Fn(&str) -> String, mcp_command: &str) -> String {
-    let fallback = flowie_ui::config::default_quick_capture_hotkey(platform::key_os())
-        .map(platform::key_text)
-        .unwrap_or_else(|| key_hint("quick-capture"));
-    render_with_key_hint_and_capture(src, key_hint, &fallback, mcp_command)
+fn render_with_key_hint_and_capture(src: &str, key_hint: &impl Fn(&str) -> String, global_capture: &str, mcp_command: &str) -> String {
+    render_at(src, key_hint, global_capture, mcp_command, chrono::Local::now().date_naive())
 }
 
-fn render_with_key_hint_and_capture(src: &str, key_hint: &impl Fn(&str) -> String, global_capture: &str, mcp_command: &str) -> String {
+fn render_at(src: &str, key_hint: &impl Fn(&str) -> String, global_capture: &str, mcp_command: &str, today: chrono::NaiveDate) -> String {
     let mut out = String::with_capacity(src.len());
     let mut rest = src;
     while let Some(start) = rest.find("{{") {
@@ -53,10 +53,11 @@ fn render_with_key_hint_and_capture(src: &str, key_hint: &impl Fn(&str) -> Strin
         let value = match inner.split_once(':') {
             Some(("key", id)) => Some(key_hint(id)),
             Some(("mod", m)) => Some(platform::modifier_name(m).to_string()),
+            Some(("day", "today")) => Some(today.to_string()),
+            Some(("day", "tomorrow")) => today.succ_opt().map(|day| day.to_string()),
             _ => match inner {
                 "global-capture" => Some(global_capture.to_string()),
                 "mcp-command" => Some(mcp_command.to_string()),
-                "today" => Some(flowie_core::search::today()),
                 _ => None,
             },
         };
@@ -114,7 +115,7 @@ pub fn append_and_commit_tutorial(session: &mut DocumentSession, config: &AppCon
 #[cfg(test)]
 mod tests {
     use super::TUTORIALS;
-    use flowie_ui::config::AppConfig;
+    use crate::config::AppConfig;
 
     #[test]
     fn tutorials_are_well_formed() {
@@ -162,10 +163,24 @@ mod tests {
                 rest = &rest[at + 6..];
             }
             let text = super::render(md, &cfg, "claude mcp add flowie -- flowie mcp");
-            for leftover in ["{{key:", "{{mod:", "{{global-capture}}", "{{mcp-command}}", "{{today}}"] {
+            for leftover in ["{{key:", "{{mod:", "{{global-capture}}", "{{mcp-command}}", "{{day:"] {
                 assert!(!text.contains(leftover), "{code}: {leftover} left unfilled");
             }
             assert!(!text.contains("Mac") && !text.contains("/Applications"), "{code}: macOS-only wording");
+        }
+    }
+
+    #[test]
+    fn live_tutorial_days_do_not_expand_the_template_lesson() {
+        let today = chrono::NaiveDate::from_ymd_opt(2028, 2, 28).unwrap();
+        for (code, md) in TUTORIALS {
+            let text = super::render_at(md, &|id| id.to_string(), "capture", "", today);
+            assert_eq!(text.matches("2028-02-28").count(), 2, "{code}: coffee task and meeting");
+            assert!(text.contains("2028-02-29  [id:task]"), "{code}: project deadline");
+            assert!(text.contains("{{query is:todo is:open}}"), "{code}: live query");
+            assert!(text.contains("`{{today}}`"), "{code}: literal date reference");
+            assert!(text.contains("`{{tomorrow}}`"), "{code}: literal next day");
+            assert!(text.lines().any(|line| line.contains("{{date}}") && line.ends_with("{{tomorrow}}")), "{code}: template");
         }
     }
 

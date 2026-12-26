@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1.98.1-bookworm AS builder
+ARG RUST_VERSION=1.100.0
+FROM rust:${RUST_VERSION}-bookworm AS builder
+ARG TARGETARCH
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock ./
@@ -8,7 +10,11 @@ COPY crates ./crates
 COPY third_party ./third_party
 COPY xtask ./xtask
 
-RUN cargo build --release --locked -p flowie-server
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=flowie-target-${TARGETARCH},target=/src/target,sharing=locked \
+    cargo build --release --locked -p flowie-server \
+    && cp /src/target/release/flowie-server /usr/local/bin/flowie-server
 
 FROM debian:bookworm-slim AS runtime
 LABEL org.opencontainers.image.title="flowie-server" \
@@ -21,7 +27,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home --home-dir /data flowie
 
-COPY --from=builder /src/target/release/flowie-server /usr/local/bin/flowie-server
+COPY --from=builder /usr/local/bin/flowie-server /usr/local/bin/flowie-server
 
 USER flowie
 WORKDIR /data

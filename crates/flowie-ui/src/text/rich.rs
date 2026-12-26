@@ -1,16 +1,17 @@
-//! Turns a bullet's raw text into styled runs. Display mode hides markup
-//! characters and renders math; edit mode shows only the markup around the
-//! caret/selection (internal `flowie:` links always stay folded).
+//! Turns a bullet's raw text into styled runs. Display and edit mode both keep
+//! inline markup hidden and rich styling rendered in place (with internal
+//! `flowie:` links treated as atomic pills and active math formulas feeding the
+//! formula preview strip).
 
 use std::ops::Range;
 use std::sync::Arc;
 
-use flowie_core::markup::{self, Kind};
-use flowie_core::search::find_highlights;
 use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
 use mathglyph::MathLayout;
+use outlinemd::markup::{self, find_highlights, Kind};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::text::editor::PillIcon;
 use crate::ui::theme::Theme;
 
 pub const MATH_SCALE: f32 = 1.1;
@@ -32,27 +33,16 @@ pub fn layout_math(src: &str, display: bool) -> Result<Arc<MathLayout>, String> 
 /// Visual character cap for internal `flowie:` link pills in non-editing display mode.
 pub const DISPLAY_LINK_MAX_CHARS: usize = 28;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Click {
     Tag(String),
     Link(String),
-    Node(flowie_core::NodeId),
+    /// Opaque internal node link identifier (the segment after `flowie:`).
+    Node(String),
     Date(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct PillSpan {
-    pub disp_range: Range<usize>,
-    pub bg: Hsla,
-    pub cap_left: bool,
-    pub cap_right: bool,
-}
-
-impl PillSpan {
-    pub fn new(disp_range: Range<usize>, bg: Hsla) -> Self {
-        Self { disp_range, bg, cap_left: true, cap_right: true }
-    }
-}
+pub use crate::text::editor::PillSpan;
 
 /// A piece of displayed content.
 pub enum Piece {
@@ -71,6 +61,15 @@ pub enum Piece {
         layout: Option<Arc<MathLayout>>,
         diagnostics: Arc<[mathglyph::RepairDiagnostic]>,
     },
+}
+
+/// Live formula preview injected in edit mode while the bottom math bar is open.
+#[derive(Clone, Debug)]
+pub struct LiveMathPreview {
+    pub raw_range: Range<usize>,
+    pub source: SharedString,
+    pub display: bool,
+    pub layout: Option<Arc<MathLayout>>,
 }
 
 pub struct Style<'a> {
@@ -111,19 +110,32 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn push_pill(&mut self, range: Range<usize>, bg: Hsla) {
+    fn push_pill(&mut self, range: Range<usize>, bg: Hsla, icon: Option<(PillIcon, Hsla)>) {
         if range.is_empty() {
             return;
         }
-        if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg) {
-            prev.disp_range.end = range.end;
-        } else {
-            self.pills.push(PillSpan::new(range, bg));
+        if icon.is_none() {
+            if let Some(prev) = self.pills.iter_mut().rev().find(|p| p.disp_range.end == range.start && p.bg == bg && p.icon.is_none()) {
+                prev.disp_range.end = range.end;
+                return;
+            }
         }
+        let mut pill = PillSpan::new(range, bg);
+        if let Some((icon, color)) = icon {
+            pill = pill.with_icon(icon, color);
+        }
+        self.pills.push(pill);
     }
 
     /// Append raw[range] with the given run template, split at search hits.
-    fn push(&mut self, range: Range<usize>, template: &TextRun, click: Option<Click>, pill_bg: Option<Hsla>) {
+    fn push(
+        &mut self,
+        range: Range<usize>,
+        template: &TextRun,
+        click: Option<Click>,
+        pill_bg: Option<Hsla>,
+        pill_icon: Option<(PillIcon, Hsla)>,
+    ) {
         if range.is_empty() {
             return;
         }
@@ -148,15 +160,15 @@ impl<'a> Builder<'a> {
         if let Some(bg) = pill_bg {
             let all_hit = cuts.windows(2).all(|w| self.hits.iter().any(|h| h.start <= w[0] && w[1] <= h.end));
             if all_hit {
-                self.push_pill(disp_start..disp_end, search_hit);
+                self.push_pill(disp_start..disp_end, search_hit, pill_icon);
             } else {
-                self.push_pill(disp_start..disp_end, bg);
+                self.push_pill(disp_start..disp_end, bg, pill_icon);
                 for w in cuts.windows(2) {
                     let (s, e) = (w[0], w[1]);
                     if self.hits.iter().any(|h| h.start <= s && e <= h.end) {
                         let ds = disp_start + (s - range.start);
                         let de = disp_start + (e - range.start);
-                        self.push_pill(ds..de, search_hit);
+                        self.push_pill(ds..de, search_hit, None);
                     }
                 }
             }
@@ -179,14 +191,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push_truncated_internal_link(
-        &mut self,
-        full_range: Range<usize>,
-        keep_end: usize,
-        template: &TextRun,
-        id: flowie_core::NodeId,
-        bg: Hsla,
-    ) {
+    fn push_truncated_internal_link(&mut self, full_range: Range<usize>, keep_end: usize, template: &TextRun, id: String, bg: Hsla) {
         let disp_start = self.text.len();
         self.text.push_str(&self.raw[full_range.start..keep_end]);
         let ell_disp_start = self.text.len();
@@ -220,14 +225,14 @@ impl<'a> Builder<'a> {
             .collect();
         let all_hit = sub_hits.len() == cuts.windows(2).len() && tail_has_hit;
         if all_hit {
-            self.push_pill(disp_start..disp_end, search_hit);
+            self.push_pill(disp_start..disp_end, search_hit, None);
         } else {
-            self.push_pill(disp_start..disp_end, bg);
+            self.push_pill(disp_start..disp_end, bg, None);
             for r in sub_hits {
-                self.push_pill(r, search_hit);
+                self.push_pill(r, search_hit, None);
             }
             if tail_has_hit {
-                self.push_pill(ell_disp_start..disp_end, search_hit);
+                self.push_pill(ell_disp_start..disp_end, search_hit, None);
             }
         }
         for w in cuts.windows(2) {
@@ -270,29 +275,31 @@ fn template(style: &Style, run: &markup::Run) -> TextRun {
         len: 0,
         font,
         color,
-        background_color: run.highlight.then_some(style.theme.colors.mark),
+        background_color: None,
         underline: None,
         strikethrough: (strike || style.completed).then(|| StrikethroughStyle { thickness: gpui::px(1.), color: Some(style.color) }),
     }
 }
 
-/// Whether a span shows its syntax for the caret/selection `sel`: the caret
-/// touching it (either outer edge included) or a selection meeting it.
-fn span_active(range: &Range<usize>, sel: &Range<usize>) -> bool {
-    sel.start <= range.end && range.start <= sel.end
-}
-
+/// Whether `raw` at `sel` (used for display vs edit selection) is tracked.
 #[derive(Clone, Copy)]
-enum FoldMode<'a> {
+enum FoldMode {
     ExpandAll,
     FoldAll,
-    AtSelection(&'a Range<usize>),
+    AtSelection,
 }
 
 /// Which syntax an edit-mode view hides, from one parse.
 struct Folding {
     /// Hidden raw ranges, sorted and disjoint (markers and folded math formulas).
     hidden: Vec<Range<usize>>,
+    /// Hidden non-atomic syntax marker ranges (sorted, adjacent merged; excludes internal links and math).
+    hidden_markers: Vec<Range<usize>>,
+    /// Hidden backslash ranges of folded `SpanKind::Escape` spans (`\` in `\$`, `\*`, …).
+    escape_opens: Vec<Range<usize>>,
+    /// Closing marker ranges of folded non-internal capsules (external links, inline code, `==highlight==`)
+    /// where a display click/cursor at the right edge should land outside the capsule.
+    capsule_closes: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's raw range.
     internal_links: Vec<(Range<usize>, Range<usize>)>,
     /// External links and math formulas currently folded (raw ranges), skipped by word motion.
@@ -308,9 +315,16 @@ struct Folding {
 }
 
 impl Folding {
-    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode<'_>) -> Folding {
+    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode) -> Folding {
+        Self::new_with_live(raw, spans, mode, None)
+    }
+
+    fn new_with_live(raw: &str, spans: &[markup::Span], mode: FoldMode, live: Option<&LiveMathPreview>) -> Folding {
         let mut f = Folding {
             hidden: Vec::new(),
+            hidden_markers: Vec::new(),
+            escape_opens: Vec::new(),
+            capsule_closes: Vec::new(),
             internal_links: Vec::new(),
             folded_links: Vec::new(),
             folded_math: Vec::new(),
@@ -318,64 +332,79 @@ impl Folding {
             tokens: Vec::new(),
             active_math: Vec::new(),
         };
+        let expand_all = matches!(mode, FoldMode::ExpandAll);
         for span in spans {
             if span.kind == markup::SpanKind::Style {
                 f.tokens.extend(span.markers().filter(|m| m.len() > 1));
             }
             if let markup::SpanKind::Link { label, internal: true } = &span.kind {
-                // Internal links always fold, whatever the caret does.
+                // Internal links always fold as indivisible capsule atoms.
                 f.internal_links.push((span.range.clone(), label.clone()));
                 f.hidden.extend(span.markers());
                 continue;
             }
-            let active = match mode {
-                FoldMode::ExpandAll => true,
-                FoldMode::FoldAll => false,
-                FoldMode::AtSelection(sel) => span_active(&span.range, sel),
-            };
             if let markup::SpanKind::Math { source, display } = &span.kind {
                 let src = &raw[source.clone()];
-                if active {
-                    if !src.trim().is_empty() {
-                        f.active_math.push((src.to_string(), *display));
-                    }
+                if expand_all || src.trim().is_empty() {
                     continue;
                 }
-                if src.trim().is_empty() {
-                    continue;
+                if let Ok(tol) = layout_math_tolerant(src, *display) {
+                    f.math_layouts.push((span.range.start, tol));
                 }
-                match (mode, layout_math_tolerant(src, *display)) {
-                    (_, Ok(tol)) => {
-                        f.math_layouts.push((span.range.start, tol));
-                        f.hidden.push(span.range.clone());
-                        f.folded_links.push(span.range.clone());
-                        f.folded_math.push(span.range.clone());
-                    }
-                    // Only hard resource limits land here. Display mode still emits Piece::Math so
-                    // MathElement shows the error in red; edit mode leaves such LaTeX expanded so the
-                    // user can edit the raw source.
-                    (FoldMode::FoldAll, Err(_)) => {
-                        f.hidden.push(span.range.clone());
-                        f.folded_links.push(span.range.clone());
-                        f.folded_math.push(span.range.clone());
-                    }
-                    _ => {}
-                }
+                // Closed non-empty math formulas always stay rendered as atomic units in both
+                // display and edit mode (hard resource-limit errors render via fallback).
+                f.hidden.push(span.range.clone());
+                f.folded_links.push(span.range.clone());
+                f.folded_math.push(span.range.clone());
                 continue;
             }
             // A span with nothing inside (`****`, `{red}{/}`) would vanish: keep it shown.
-            if active || span.is_empty() {
+            // All non-empty inline markup stays folded in both display and edit modes.
+            if expand_all || span.is_empty() {
                 continue;
             }
             f.hidden.extend(span.markers());
+            f.hidden_markers.extend(span.markers());
+            if span.kind == markup::SpanKind::Escape {
+                f.escape_opens.push(span.open.clone());
+            }
+            let is_capsule = matches!(span.kind, markup::SpanKind::Link { .. } | markup::SpanKind::Code)
+                || (span.kind == markup::SpanKind::Style && raw.get(span.open.clone()) == Some("=="));
+            if is_capsule {
+                if let Some(close) = &span.close {
+                    f.capsule_closes.push(close.clone());
+                }
+            }
             if matches!(span.kind, markup::SpanKind::Link { .. }) {
                 f.folded_links.push(span.range.clone());
             }
         }
         f.hidden.sort_unstable_by_key(|r| r.start);
+        f.hidden_markers.sort_unstable_by_key(|r| r.start);
+        let mut merged_markers: Vec<Range<usize>> = Vec::with_capacity(f.hidden_markers.len());
+        for m in f.hidden_markers {
+            if let Some(last) = merged_markers.last_mut().filter(|l| m.start < l.end) {
+                last.end = last.end.max(m.end);
+            } else {
+                merged_markers.push(m);
+            }
+        }
+        f.hidden_markers = merged_markers;
+        f.escape_opens.sort_unstable_by_key(|r| r.start);
+        f.capsule_closes.sort_unstable_by_key(|r| r.start);
         f.folded_math.sort_unstable_by_key(|r| r.start);
         f.math_layouts.sort_unstable_by_key(|(s, _)| *s);
         f.tokens.sort_unstable_by_key(|r| r.start);
+        if let Some(live) = live {
+            if !live.raw_range.is_empty() && !f.folded_math.iter().any(|r| r == &live.raw_range) {
+                f.hidden.push(live.raw_range.clone());
+                f.hidden.sort_unstable_by_key(|r| r.start);
+                f.folded_links.push(live.raw_range.clone());
+                f.folded_links.sort_unstable_by_key(|r| r.start);
+                f.folded_math.push(live.raw_range.clone());
+                f.folded_math.sort_unstable_by_key(|r| r.start);
+            }
+        }
         f
     }
 }
@@ -386,14 +415,19 @@ fn hides(hidden: &[Range<usize>], run: &Range<usize>) -> bool {
     hidden.get(i).is_some_and(|h| h.start <= run.start && run.end <= h.end)
 }
 
-/// How the editor's raw text maps to what it shows. Markers outside the
-/// caret/selection are folded, and internal `flowie:` links always stay folded
-/// with the caret treating each as one character.
+/// How the editor's raw text maps to what it shows. Inline syntax markers stay
+/// hidden while editing, and internal `flowie:` links act as indivisible atoms.
 #[derive(Clone, Debug, Default)]
 pub struct EditMap {
     raw_len: usize,
     /// Visible raw ranges as (display offset, raw offset, len).
     segs: Vec<(usize, usize, usize)>,
+    /// Hidden non-atomic syntax marker ranges (sorted and merged).
+    hidden_markers: Vec<Range<usize>>,
+    /// Hidden backslash ranges of folded `SpanKind::Escape` spans.
+    escape_opens: Vec<Range<usize>>,
+    /// Closing marker ranges of folded capsules (`[…](url)`, `` `code` ``, `==…==`).
+    capsule_closes: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's display range.
     atoms: Vec<(Range<usize>, Range<usize>)>,
     /// External links and math formulas currently folded (raw ranges), treated as units by word motion.
@@ -479,12 +513,12 @@ impl EditMap {
         Self::with_mode(raw, code, FoldMode::FoldAll)
     }
 
-    /// Build an `EditMap` expanding only the markers touched by `sel`.
-    pub fn for_selection(raw: &str, code: bool, sel: &Range<usize>) -> EditMap {
-        Self::with_mode(raw, code, FoldMode::AtSelection(sel))
+    /// Build an `EditMap` for an edited row at `sel` (all inline markers and math stay folded).
+    pub fn for_selection(raw: &str, code: bool, _sel: &Range<usize>) -> EditMap {
+        Self::with_mode(raw, code, FoldMode::AtSelection)
     }
 
-    fn with_mode(raw: &str, code: bool, mode: FoldMode<'_>) -> EditMap {
+    fn with_mode(raw: &str, code: bool, mode: FoldMode) -> EditMap {
         if code {
             return EditMap { raw_len: raw.len(), segs: vec![(0, 0, raw.len())], ..EditMap::default() };
         }
@@ -492,7 +526,8 @@ impl EditMap {
     }
 
     fn from_folding(raw: &str, folding: Folding) -> EditMap {
-        let Folding { hidden, internal_links, folded_links, folded_math, tokens, .. } = folding;
+        let Folding { hidden, hidden_markers, escape_opens, capsule_closes, internal_links, folded_links, folded_math, tokens, .. } =
+            folding;
         let mut segs = Vec::new();
         let (mut at, mut disp) = (0, 0);
         for m in hidden {
@@ -500,7 +535,7 @@ impl EditMap {
                 segs.push((disp, at, m.start - at));
                 disp += m.start - at;
             }
-            at = m.end;
+            at = at.max(m.end);
         }
         if at < raw.len() {
             segs.push((disp, at, raw.len() - at));
@@ -515,7 +550,7 @@ impl EditMap {
                 (link, d0..d0 + label.len())
             })
             .collect();
-        EditMap { raw_len: raw.len(), segs, atoms, folded_links, folded_math, tokens }
+        EditMap { raw_len: raw.len(), segs, hidden_markers, escape_opens, capsule_closes, atoms, folded_links, folded_math, tokens }
     }
 
     /// Where the shown text ends.
@@ -537,8 +572,9 @@ impl EditMap {
         Self::raw_to_display_in(&self.segs, raw)
     }
 
-    /// The raw offset for display offset `disp`, never inside an internal link:
-    /// a point on an internal link's label goes to whichever end is nearer.
+    /// The raw offset for display offset `disp`, never inside an internal link or hidden marker:
+    /// a point on an internal link's label goes to whichever end is nearer, and the trailing edge
+    /// of a capsule (`[label](url)`, `` `code` ``, `==highlight==`) lands outside its closing marker.
     pub fn to_raw(&self, disp: usize) -> usize {
         if disp == 0 {
             return 0;
@@ -549,7 +585,11 @@ impl EditMap {
         if let Some((link, label)) = self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end) {
             return if disp - label.start <= label.end - disp { link.start } else { link.end };
         }
-        self.segs.iter().find(|&&(d, _, len)| d <= disp && disp <= d + len).map_or(self.raw_len, |&(d, r, _)| r + (disp - d))
+        let mut raw = self.segs.iter().find(|&&(d, _, len)| d <= disp && disp <= d + len).map_or(self.raw_len, |&(d, r, _)| r + (disp - d));
+        while let Some(close) = self.capsule_closes.iter().find(|c| c.start == raw) {
+            raw = close.end;
+        }
+        raw
     }
 
     /// The link whose label shows at display offset `disp` (strictly inside it).
@@ -557,9 +597,9 @@ impl EditMap {
         self.atoms.iter().find(|(_, d)| d.start < disp && disp < d.end).map(|(l, _)| l.clone())
     }
 
-    /// The link whose label includes or touches display offset `disp`.
-    pub fn atom_for_edge(&self, disp: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(_, d)| d.start <= disp && disp <= d.end).map(|(l, _)| l.clone())
+    /// Whether any internal link's visible label touches `disp` (inclusive of both edges).
+    pub fn has_atom_at_display(&self, disp: usize) -> bool {
+        self.atoms.iter().any(|(_, d)| d.start <= disp && disp <= d.end)
     }
 
     /// Internal link whose visible label opens inside `disp_range`, so the segment starting that
@@ -580,29 +620,45 @@ impl EditMap {
         self.segs.iter().find(|&&(d, _, len)| d <= disp && disp < d + len).map(|&(d, r, _)| r + (disp - d))
     }
 
-    /// Internal link atom ending exactly at `raw_end` (used by two-stage Backspace).
+    /// Internal link or folded math atom ending exactly at `raw_end` (used by two-stage Backspace).
     pub fn atom_ending_at(&self, raw_end: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(l, _)| l.end == raw_end).map(|(l, _)| l.clone())
+        self.atoms.iter().map(|(l, _)| l).chain(&self.folded_math).find(|l| l.end == raw_end).cloned()
     }
 
-    /// Internal link atom starting exactly at `raw_start` (used by two-stage Delete).
+    /// Internal link or folded math atom starting exactly at `raw_start` (used by two-stage Delete).
     pub fn atom_starting_at(&self, raw_start: usize) -> Option<Range<usize>> {
-        self.atoms.iter().find(|(l, _)| l.start == raw_start).map(|(l, _)| l.clone())
+        self.atoms.iter().map(|(l, _)| l).chain(&self.folded_math).find(|l| l.start == raw_start).cloned()
     }
 
-    /// Move a raw offset out of any internal link: to its start (`forward` false) or end.
+    /// Move a raw offset out of any internal link, folded math formula, or hidden syntax marker:
+    /// to its start (`forward` false) or end.
     pub fn snap(&self, raw: usize, forward: bool) -> usize {
-        match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
+        let raw = match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
             Some((l, _)) if forward => l.end,
             Some((l, _)) => l.start,
             None => raw,
+        };
+        let raw = match self.folded_math.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) if forward => m.end,
+            Some(m) => m.start,
+            None => raw,
+        };
+        let raw = match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) if forward => m.end,
+            Some(m) => m.start,
+            None => raw,
+        };
+        if let Some(esc) = self.escape_opens.iter().find(|e| e.end == raw) {
+            return esc.start;
         }
+        raw
     }
 
-    /// Move a raw offset out of an internal link to its nearer side: a point in
-    /// the `[` or label start goes before it, one in the label end or `](…)` after.
+    /// Move a raw offset out of an internal link, folded math formula, or hidden syntax marker to
+    /// its nearer side: a point in the `[` or label start goes before it, one in the label end or
+    /// `](…)` after.
     pub fn snap_nearest(&self, raw: usize) -> usize {
-        match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
+        let raw = match self.atoms.iter().find(|(l, _)| l.start < raw && raw < l.end) {
             Some((l, label)) => {
                 let (lo, hi) = (l.start + 1, l.start + 1 + label.len());
                 if raw >= hi || (raw > lo && hi - raw < raw - lo) {
@@ -612,7 +668,146 @@ impl EditMap {
                 }
             }
             None => raw,
+        };
+        let raw = match self.folded_math.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) => {
+                if raw - m.start <= m.end - raw {
+                    m.start
+                } else {
+                    m.end
+                }
+            }
+            None => raw,
+        };
+        let raw = match self.hidden_markers.iter().find(|m| m.start < raw && raw < m.end) {
+            Some(m) => {
+                if raw - m.start <= m.end - raw {
+                    m.start
+                } else {
+                    m.end
+                }
+            }
+            None => raw,
+        };
+        if let Some(esc) = self.escape_opens.iter().find(|e| e.end == raw) {
+            return esc.start;
         }
+        raw
+    }
+
+    /// Step left over any adjacent hidden non-atomic syntax markers ending at (or containing) `raw`.
+    pub fn skip_hidden_left(&self, mut raw: usize) -> usize {
+        while let Some(m) = self.hidden_markers.iter().find(|m| m.start < raw && raw <= m.end) {
+            raw = m.start;
+        }
+        raw
+    }
+
+    /// Step right over any adjacent hidden non-atomic syntax markers starting at (or containing) `raw`.
+    pub fn skip_hidden_right(&self, mut raw: usize) -> usize {
+        while let Some(m) = self.hidden_markers.iter().find(|m| m.start <= raw && raw < m.end) {
+            raw = m.end;
+        }
+        raw
+    }
+
+    /// Whether `raw` sits at the visual start of the line (no visible glyphs or folded math before it).
+    pub fn is_at_visual_start(&self, raw: usize) -> bool {
+        let raw = raw.min(self.raw_len);
+        self.to_display(raw) == 0 && !self.folded_math.iter().any(|m| m.start < raw)
+    }
+
+    /// Whether `raw` sits at the visual end of the line (no visible glyphs or folded math after it).
+    pub fn is_at_visual_end(&self, raw: usize) -> bool {
+        let raw = raw.min(self.raw_len);
+        self.to_display(raw) >= self.display_len() && !self.folded_math.iter().any(|m| m.end > raw)
+    }
+
+    fn visual_key(&self, raw: usize) -> (usize, usize) {
+        let raw = raw.min(self.raw_len);
+        let disp = self.to_display(raw);
+        let math_ended = self.folded_math.iter().filter(|m| m.end <= raw).count();
+        (disp, math_ended)
+    }
+
+    /// Previous distinct visual cursor boundary before `offset`, stepping across hidden markers in
+    /// one keypress without getting stuck inside hidden syntax.
+    pub fn prev_cursor(&self, raw: &str, offset: usize) -> usize {
+        let mut pos = raw.floor_char_boundary(offset.min(raw.len()));
+        if self.hidden_markers.is_empty() && self.atoms.is_empty() && self.folded_math.is_empty() {
+            return raw[..pos].graphemes(true).next_back().map_or(0, |g| pos - g.len());
+        }
+        if self.is_at_visual_start(pos) {
+            return 0;
+        }
+        let start_key = self.visual_key(pos);
+        while pos > 0 {
+            if let Some(m) = self.folded_math.iter().find(|m| m.start < pos && pos <= m.end) {
+                pos = m.start;
+            } else if let Some((l, _)) = self.atoms.iter().find(|(l, _)| l.start < pos && pos <= l.end) {
+                pos = l.start;
+            } else if let Some(h) = self.hidden_markers.iter().find(|h| h.start < pos && pos <= h.end) {
+                pos = h.start;
+            } else if let Some(g) = raw[..pos].graphemes(true).next_back() {
+                pos -= g.len();
+            } else {
+                pos = 0;
+            }
+            if self.visual_key(pos) < start_key {
+                break;
+            }
+        }
+        while let Some(esc) = self.escape_opens.iter().find(|e| e.end == pos) {
+            pos = esc.start;
+        }
+        let skipped = self.skip_hidden_left(pos);
+        if self.folded_math.iter().any(|m| m.end == skipped) {
+            return skipped;
+        }
+        if self.is_at_visual_start(pos) {
+            return 0;
+        }
+        pos
+    }
+
+    /// Next distinct visual cursor boundary after `offset`, stepping across hidden markers in
+    /// one keypress without getting stuck inside hidden syntax.
+    pub fn next_cursor(&self, raw: &str, offset: usize) -> usize {
+        let mut pos = raw.floor_char_boundary(offset.min(raw.len()));
+        if self.hidden_markers.is_empty() && self.atoms.is_empty() && self.folded_math.is_empty() {
+            return raw[pos..].graphemes(true).next().map_or(raw.len(), |g| pos + g.len());
+        }
+        if self.is_at_visual_end(pos) {
+            return raw.len();
+        }
+        let start_key = self.visual_key(pos);
+        while pos < raw.len() {
+            if let Some(m) = self.folded_math.iter().find(|m| m.start <= pos && pos < m.end) {
+                pos = m.end;
+            } else if let Some((l, _)) = self.atoms.iter().find(|(l, _)| l.start <= pos && pos < l.end) {
+                pos = l.end;
+            } else if let Some(h) = self.hidden_markers.iter().find(|h| h.start <= pos && pos < h.end) {
+                pos = h.end;
+            } else if let Some(g) = raw[pos..].graphemes(true).next() {
+                pos += g.len();
+            } else {
+                pos = raw.len();
+            }
+            if self.visual_key(pos) > start_key {
+                break;
+            }
+        }
+        while let Some(close) = self.capsule_closes.iter().find(|c| c.start == pos) {
+            pos = close.end;
+        }
+        let skipped = self.skip_hidden_right(pos);
+        if self.folded_math.iter().any(|m| m.start == skipped) {
+            return skipped;
+        }
+        if self.is_at_visual_end(pos) {
+            return raw.len();
+        }
+        pos
     }
 
     /// Move a raw offset out of any internal link, currently-folded external link
@@ -645,11 +840,11 @@ pub fn build(raw: &str, edit: bool, style: &Style) -> Vec<Piece> {
 /// Build the display-mode pieces and folded `EditMap` for `raw` from one parse.
 pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
     if style.code {
-        return (build_runs(raw, false, true, None, Vec::new(), &[], &[], style), EditMap::new(raw, true));
+        return (build_runs(raw, false, true, None, Vec::new(), &[], &[], None, style), EditMap::new(raw, true));
     }
     let parsed = markup::parse_markup(raw);
     let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll);
-    let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, None, style);
     let map = EditMap::from_folding(raw, folding);
     (pieces, map)
 }
@@ -664,12 +859,41 @@ pub struct EditView {
     pub preview: Vec<(String, bool)>,
 }
 
-/// Build the edit-mode view of `raw`, expanding only the markup (and formulas) the caret
-/// or selection `sel` touches (internal `flowie:` links always stay folded).
+/// Build the edit-mode view of `raw`, keeping all inline markup folded as rich text.
 pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
+    build_edit_with_math(raw, sel, style, None)
+}
+
+/// Build the edit-mode view of `raw`, optionally overlaying an unsaved `LiveMathPreview`
+/// from the bottom math bar without mutating the bullet text.
+pub fn build_edit_with_math(raw: &str, sel: &Range<usize>, style: &Style, live: Option<&LiveMathPreview>) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
-    let folding = Folding::new(raw, &parsed.spans, FoldMode::AtSelection(sel));
-    let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, style);
+    let folding = Folding::new_with_live(raw, &parsed.spans, FoldMode::AtSelection, (!style.code).then_some(live).flatten());
+    let mut pieces = build_runs(
+        raw,
+        true,
+        false,
+        Some(sel),
+        parsed.runs,
+        &folding.hidden,
+        &folding.math_layouts,
+        (!style.code).then_some(live).flatten(),
+        style,
+    );
+    if !style.code {
+        if let Some(live) = live {
+            for piece in &mut pieces {
+                if let Piece::Math { raw_range, source, display, layout, diagnostics } = piece {
+                    if raw_range == &live.raw_range {
+                        *source = live.source.clone();
+                        *display = live.display;
+                        *layout = live.layout.clone();
+                        *diagnostics = Arc::from([]);
+                    }
+                }
+            }
+        }
+    }
     let preview = folding.active_math.clone();
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
     let shown_text_len: usize = pieces
@@ -683,11 +907,50 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, style: &Style) -> EditView {
     EditView { pieces, map, preview }
 }
 
-fn build_with(raw: &str, edit: bool, mode: FoldMode<'_>, style: &Style) -> Vec<Piece> {
+fn build_with(raw: &str, edit: bool, mode: FoldMode, style: &Style) -> Vec<Piece> {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     // Display mode folds like an editor with no caret, so a click maps through `EditMap::folded`.
     let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll });
-    build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, style)
+    build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, None, style)
+}
+
+fn prepare_runs_for_live_math(runs: Vec<markup::Run>, target: &Range<usize>, replace_existing_math: bool) -> Vec<markup::Run> {
+    let mut out = Vec::with_capacity(runs.len() + 1);
+    for run in runs {
+        if replace_existing_math && &run.range == target && matches!(run.kind, Kind::Math { .. }) {
+            out.push(run);
+            continue;
+        }
+        if target.is_empty() {
+            let pos = target.start;
+            if run.range.start < pos && pos < run.range.end && matches!(run.kind, Kind::Text) {
+                let mut left = run.clone();
+                left.range = run.range.start..pos;
+                let mut right = run;
+                right.range = pos..right.range.end;
+                out.push(left);
+                out.push(right);
+            } else {
+                out.push(run);
+            }
+            continue;
+        }
+        if run.range.end <= target.start || run.range.start >= target.end {
+            out.push(run);
+            continue;
+        }
+        if run.range.start < target.start {
+            let mut left = run.clone();
+            left.range = run.range.start..target.start;
+            out.push(left);
+        }
+        if run.range.end > target.end {
+            let mut right = run;
+            right.range = target.end..right.range.end;
+            out.push(right);
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -699,6 +962,7 @@ fn build_runs(
     runs: Vec<markup::Run>,
     hidden: &[Range<usize>],
     math_layouts: &[(usize, mathglyph::TolerantLayout)],
+    live: Option<&LiveMathPreview>,
     style: &Style,
 ) -> Vec<Piece> {
     let theme = style.theme;
@@ -727,29 +991,50 @@ fn build_runs(
             },
         );
         t.font = code_font(style.theme);
-        b.push(0..raw.len(), &t, None, None);
+        b.push(0..raw.len(), &t, None, None, None);
         b.flush_text();
         if b.pieces.is_empty() && edit {
             b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
         }
         return b.pieces;
     }
+    let existing_math =
+        live.is_some_and(|l| !l.raw_range.is_empty() && runs.iter().any(|r| matches!(r.kind, Kind::Math { .. }) && r.range == l.raw_range));
+    let runs = match live {
+        Some(l) if !existing_math => prepare_runs_for_live_math(runs, &l.raw_range, false),
+        _ => runs,
+    };
+    let mut emitted_live = existing_math;
     for run in runs {
+        if let Some(l) = live.filter(|_| !emitted_live) {
+            if run.range.start >= l.raw_range.start {
+                b.flush_text();
+                b.pieces.push(Piece::Math {
+                    source: l.source.clone(),
+                    display: l.display,
+                    raw_range: l.raw_range.clone(),
+                    layout: l.layout.clone(),
+                    diagnostics: Arc::from([]),
+                });
+                emitted_live = true;
+            }
+        }
         let mut t = template(style, &run);
+        let mark_bg = run.highlight.then_some(theme.colors.mark);
         match &run.kind {
-            Kind::Text => b.push(run.range, &t, None, None),
+            Kind::Text => b.push(run.range, &t, None, mark_bg, None),
             Kind::Marker => {
                 if !hides(hidden, &run.range) {
                     if edit {
                         t.color = theme.colors.marker;
                     }
-                    b.push(run.range, &t, None, None);
+                    b.push(run.range, &t, None, None, None);
                 }
             }
             Kind::Code => {
                 t.font = inline_code_font(style.theme);
                 t.background_color = None;
-                b.push(run.range, &t, None, Some(theme.colors.code_bg));
+                b.push(run.range, &t, None, Some(theme.colors.code_bg), None);
             }
             Kind::Math { source, display } => {
                 if hides(hidden, &run.range) {
@@ -767,57 +1052,98 @@ fn build_runs(
                         t.font = code_font(style.theme);
                         t.color = theme.colors.accent;
                     }
-                    b.push(run.range.clone(), &t, None, None);
+                    b.push(run.range.clone(), &t, None, mark_bg, None);
                 }
             }
             Kind::Link { url } => {
                 t.color = theme.colors.link;
-                let internal = url.strip_prefix("flowie:").and_then(|id| id.parse::<flowie_core::NodeId>().ok());
-                t.underline = Some(UnderlineStyle {
+                let internal = markup::internal_link_id(url);
+                // Internal references carry a wash. Only outward links
+                // need the separate typographic cue of a hairline.
+                t.underline = internal.is_none().then(|| UnderlineStyle {
                     thickness: gpui::px(1.),
-                    color: Some(theme.colors.link.opacity(if internal.is_some() { 0.0 } else { 0.4 })),
+                    color: Some(theme.colors.link.opacity(0.65)),
                     wavy: false,
                 });
-                let pill_bg = internal.map(|_| {
-                    t.background_color = None;
-                    let link_end = run.range.end + 2 + url.len() + 1;
-                    let selected = active_sel.is_some_and(|s| !s.is_empty() && s.start < run.range.start && s.end >= link_end);
-                    theme.colors.link.opacity(if selected { 0.22 } else { 0.10 })
-                });
+                let pill_bg = internal
+                    .map(|_| {
+                        t.background_color = None;
+                        let link_end = run.range.end + 2 + url.len() + 1;
+                        let selected = active_sel.is_some_and(|s| !s.is_empty() && s.start < run.range.start && s.end >= link_end);
+                        if selected {
+                            theme.colors.link.opacity(0.22)
+                        } else {
+                            theme.colors.link_bg
+                        }
+                    })
+                    .or(mark_bg);
                 if let (true, Some(id), Some(bg)) = (trunc_display_links, internal, pill_bg) {
                     if let Some((keep_offset, _)) = raw[run.range.clone()].char_indices().nth(DISPLAY_LINK_MAX_CHARS) {
                         let keep_end = run.range.start + keep_offset;
-                        b.push_truncated_internal_link(run.range, keep_end, &t, id, bg);
+                        b.push_truncated_internal_link(run.range, keep_end, &t, id.to_string(), bg);
                         continue;
                     }
                 }
                 let click = match internal {
-                    Some(id) => Click::Node(id),
+                    Some(id) => Click::Node(id.to_string()),
                     None => Click::Link(url.clone()),
                 };
-                b.push(run.range, &t, Some(click), pill_bg);
+                b.push(run.range, &t, Some(click), pill_bg, None);
             }
             Kind::Date => {
                 let d = &raw[run.range.clone()];
-                let overdue = style.overdue_before.is_some_and(|today| d < today);
+                let overdue = !style.completed && style.overdue_before.is_some_and(|today| d < today);
                 t.color = if overdue { theme.colors.danger } else { theme.colors.date };
                 t.background_color = None;
                 let bg = if overdue { theme.colors.date_overdue_bg } else { theme.colors.date_bg };
-                b.push(run.range.clone(), &t, Some(Click::Date(d.to_string())), Some(bg));
+                let icon = if overdue { PillIcon::Clock } else { PillIcon::Calendar };
+                b.push(run.range.clone(), &t, Some(Click::Date(d.to_string())), Some(bg), Some((icon, t.color)));
             }
-            Kind::Tag | Kind::Mention => {
+            Kind::Mention => {
+                t.color = theme.colors.mention;
+                t.background_color = None;
+                let mention = raw[run.range.clone()].to_string();
+                b.push(run.range, &t, Some(Click::Tag(mention)), Some(theme.colors.mention_bg), None);
+            }
+            Kind::Tag => {
+                // Tags sit on a tinted surface. Lift only the default
+                // secondary ink, leaving a theme's own tag colour intact.
                 t.color = theme.colors.tag;
+                if t.color == theme.colors.muted {
+                    t.color.a += (theme.colors.text.a - t.color.a).max(0.) * 0.25;
+                }
                 t.background_color = None;
                 let tag = raw[run.range.clone()].to_string();
-                b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg));
+                b.push(run.range, &t, Some(Click::Tag(tag)), Some(theme.colors.tag_bg), None);
             }
         }
+    }
+    if let Some(l) = live.filter(|_| !emitted_live) {
+        b.flush_text();
+        b.pieces.push(Piece::Math {
+            source: l.source.clone(),
+            display: l.display,
+            raw_range: l.raw_range.clone(),
+            layout: l.layout.clone(),
+            diagnostics: Arc::from([]),
+        });
     }
     b.flush_text();
     if edit && b.pieces.is_empty() {
         b.pieces.push(Piece::Text { text: String::new(), runs: Vec::new(), map: Vec::new(), clicks: Vec::new(), pills: Vec::new() });
     }
     b.pieces
+}
+
+/// Hit a visible glyph, not the insertion point before it. Adjacent
+/// labels share a display boundary but have hidden syntax between them:
+/// the first byte of the second label belongs to the second raw run.
+/// The right edge of a piece has no glyph and must not activate a link.
+pub fn glyph_to_raw(map: &[(usize, usize, usize)], disp: usize) -> Option<usize> {
+    let count = map.partition_point(|&(start, _, _)| start <= disp);
+    let &(start, raw, len) = map[..count].last()?;
+    let offset = disp - start;
+    (offset < len).then(|| raw + offset)
 }
 
 /// Map a display offset inside a text piece back to a raw offset.
@@ -881,22 +1207,66 @@ pub fn slice_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
 /// when interleaving text beside inline math; longer pills still split to allow soft wrapping.
 const ATOMIC_PILL_MAX_BYTES: usize = 64;
 
+/// A break suppressed for Chinese punctuation is still a caret boundary.
+/// A multi-glyph prefix may consist of nested opening marks.
+pub(super) fn chinese_punctuation_seam(text: &str, at: usize) -> bool {
+    let Some((left, right)) = text.split_at_checked(at) else { return false };
+    let (Some(a), Some(b)) = (left.chars().next_back(), right.chars().next()) else {
+        return false;
+    };
+    let han = |c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}');
+    if han(a) && han(b) {
+        return false;
+    }
+    let opens = |c: char| "（《〈【「『〔［｛“‘".contains(c);
+    let closes = |c: char| "。，、？！；：）》〉】」』〕］｝”’".contains(c);
+    (closes(b) && (han(a) || closes(a))) || (opens(a) && (han(b) || opens(b)) && left.chars().all(opens))
+}
+
+/// The flex renderer and segmented editor must agree on soft breaks. Only
+/// join short Chinese punctuation groups *inside* a text slice: never absorb
+/// pill padding, a formula, a Latin word or an explicit line break.
+fn wrap_tokens(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = tokens(text);
+    ranges.dedup_by(|right, left| {
+        // Keep an escape hatch for repeated punctuation in very narrow rows.
+        if left.len() + right.len() > 16 || text[right.clone()].chars().nth(1).is_some() {
+            return false;
+        }
+        let keep = chinese_punctuation_seam(&text[left.start..right.end], left.len());
+        if keep {
+            left.end = right.end;
+        }
+        keep
+    });
+    ranges
+}
+
 /// Tokenize `text` like `tokens`, keeping `PillSpan` ranges up to 64 bytes unbroken so spaces or
-/// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads.
+/// CJK characters inside links, tags, mentions, or inline code never split into overlapping quads,
+/// while always isolating outer pill boundaries so padding never merges with neighboring text.
 pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usize>> {
     if pills.is_empty() {
-        return tokens(text);
+        return wrap_tokens(text);
     }
-    let mut atomic: Vec<Range<usize>> = pills
-        .iter()
-        .filter_map(|p| {
-            let s = p.disp_range.start.min(text.len());
-            let e = p.disp_range.end.min(text.len());
-            (s < e && e - s <= ATOMIC_PILL_MAX_BYTES && text.is_char_boundary(s) && text.is_char_boundary(e)).then_some(s..e)
-        })
-        .collect();
-    if atomic.is_empty() {
-        return tokens(text);
+    let mut atomic: Vec<Range<usize>> = Vec::new();
+    let mut cuts: Vec<usize> = Vec::new();
+    for p in pills {
+        let s = p.disp_range.start.min(text.len());
+        let e = p.disp_range.end.min(text.len());
+        if s >= e || !text.is_char_boundary(s) || !text.is_char_boundary(e) {
+            continue;
+        }
+        if e - s <= ATOMIC_PILL_MAX_BYTES {
+            atomic.push(s..e);
+        } else {
+            if p.cap_left {
+                cuts.push(s);
+            }
+            if p.cap_right {
+                cuts.push(e);
+            }
+        }
     }
     atomic.sort_unstable_by_key(|r| (r.start, r.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(atomic.len());
@@ -919,22 +1289,33 @@ pub fn tokens_preserving_pills(text: &str, pills: &[PillSpan]) -> Vec<Range<usiz
             merged.push(span);
         }
     }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let push_tokenized = |out: &mut Vec<Range<usize>>, from: usize, to: usize| {
+        if from >= to {
+            return;
+        }
+        let mut cur = from;
+        for &cut in &cuts {
+            if cut > cur && cut < to {
+                for r in wrap_tokens(&text[cur..cut]) {
+                    out.push((cur + r.start)..(cur + r.end));
+                }
+                cur = cut;
+            }
+        }
+        for r in wrap_tokens(&text[cur..to]) {
+            out.push((cur + r.start)..(cur + r.end));
+        }
+    };
     let mut out = Vec::new();
     let mut pos = 0usize;
     for span in merged {
-        if pos < span.start {
-            for r in tokens(&text[pos..span.start]) {
-                out.push((pos + r.start)..(pos + r.end));
-            }
-        }
+        push_tokenized(&mut out, pos, span.start);
         out.push(span.clone());
         pos = span.end;
     }
-    if pos < text.len() {
-        for r in tokens(&text[pos..]) {
-            out.push((pos + r.start)..(pos + r.end));
-        }
-    }
+    push_tokenized(&mut out, pos, text.len());
     out
 }
 
@@ -946,11 +1327,15 @@ pub fn slice_pills(pills: &[PillSpan], range: Range<usize>) -> Vec<PillSpan> {
         .filter_map(|p| {
             let a = p.disp_range.start.max(range.start);
             let b = p.disp_range.end.min(range.end);
-            (a < b).then(|| PillSpan {
-                disp_range: (a - range.start)..(b - range.start),
-                bg: p.bg,
-                cap_left: p.cap_left && a == p.disp_range.start,
-                cap_right: p.cap_right && b == p.disp_range.end,
+            (a < b).then(|| {
+                let cap_left = p.cap_left && a == p.disp_range.start;
+                PillSpan {
+                    disp_range: (a - range.start)..(b - range.start),
+                    bg: p.bg,
+                    cap_left,
+                    cap_right: p.cap_right && b == p.disp_range.end,
+                    icon: if cap_left { p.icon } else { None },
+                }
             })
         })
         .collect()
@@ -1047,13 +1432,12 @@ mod tests {
     }
 
     #[test]
-    fn edit_preview_lists_only_formulas_the_caret_touches() {
+    fn edit_keeps_formulas_rendered_without_inline_preview_strip() {
         let raw = "a $x^2$ b $$\\frac{1$$ c $ $";
-        // "$x^2$" = 2..7, "$$\frac{1$$" = 10..21; the blank `$ $` never previews.
         assert!(edit_preview(raw, 0..0).is_empty());
-        assert_eq!(edit_preview(raw, 4..4), [("x^2".to_string(), false)]);
-        assert_eq!(edit_preview(raw, 15..15), [("\\frac{1".to_string(), true)]);
-        assert_eq!(edit_preview(raw, 4..15).len(), 2);
+        assert!(edit_preview(raw, 4..4).is_empty());
+        assert!(edit_preview(raw, 15..15).is_empty());
+        assert!(edit_preview(raw, 4..15).is_empty());
         assert!(edit_preview(raw, 26..26).is_empty());
     }
 
@@ -1091,97 +1475,104 @@ mod tests {
     }
 
     #[test]
-    fn edit_expands_only_the_markup_around_the_caret_and_folds_external_links() {
+    fn edit_keeps_all_inline_markup_folded_across_caret_and_selection_positions() {
         let raw = format!("see **bold** *it* _un_ ~~del~~ `cd` ==hi== {{red}}co{{/}} \\* [web](https://example.com) [in](flowie:{ID}) end");
-        // Caret outside all spans: every marker and external/internal link URL is folded.
         let folded = "see bold it un del cd hi co * web in end";
-        assert_eq!(edit_shown(&raw, 0..0), folded);
-        assert_eq!(EditMap::for_selection(&raw, false, &(0..0)).to_display(raw.len()), folded.len());
 
-        // Caret strictly inside **bold**: only ** expands.
+        // Every valid UTF-8 caret position keeps all non-math markers and URLs folded.
+        for ix in 0..=raw.len() {
+            if !raw.is_char_boundary(ix) {
+                continue;
+            }
+            assert_eq!(edit_shown(&raw, ix..ix), folded, "caret at raw byte {ix}");
+            assert_eq!(EditMap::for_selection(&raw, false, &(ix..ix)).to_display(raw.len()), folded.len());
+        }
+
+        // Selections inside, touching, or spanning across multiple formatted spans keep markers hidden too.
         let bold_in = raw.find("bold").unwrap() + 2;
-        assert_eq!(edit_shown(&raw, bold_in..bold_in), "see **bold** it un del cd hi co * web in end");
-
-        // Caret strictly inside {red}co{/}: only {red}...{/} expands.
         let color_in = raw.find("co{").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, color_in..color_in), "see bold it un del cd hi {red}co{/} * web in end");
-
-        // Caret strictly inside `\\*`: only `\\` expands.
-        let esc_in = raw.find("\\*").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, esc_in..esc_in), "see bold it un del cd hi co \\* web in end");
-
-        // Caret strictly inside the external link's label or URL: only that external link expands.
-        let with_web = "see bold it un del cd hi co * [web](https://example.com) in end";
-        let web_in = raw.find("web").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, web_in..web_in), with_web);
-        let url_in = raw.find("example.com").unwrap();
-        assert_eq!(edit_shown(&raw, url_in..url_in), with_web);
-
-        // A caret on either outer edge expands the span too, so what Backspace or
-        // Delete removes next is on screen.
         let web_start = raw.find("[web]").unwrap();
         let web_end = raw.find(") [in]").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, web_start..web_start), with_web);
-        assert_eq!(edit_shown(&raw, web_end..web_end), with_web);
-        let bold_end = raw.find("** ").unwrap() + 2;
-        assert_eq!(edit_shown(&raw, 4..4), "see **bold** it un del cd hi co * web in end");
-        assert_eq!(edit_shown(&raw, bold_end..bold_end), "see **bold** it un del cd hi co * web in end");
-        // One past the edge stays folded.
-        assert_eq!(edit_shown(&raw, 3..3), folded);
-        // A selection touching a span expands it.
-        // The space before `[web]` also touches the `\\*` escape, so both expand.
-        assert_eq!(edit_shown(&raw, web_start - 1..web_start), "see bold it un del cd hi co \\* [web](https://example.com) in end");
-        assert_eq!(edit_shown(&raw, web_start + 1..web_start + 4), with_web);
+        for sel in [bold_in..color_in, web_start..web_end, web_start + 1..web_start + 4, 0..raw.len()] {
+            assert_eq!(edit_shown(&raw, sel.clone()), folded, "selection {sel:?}");
+        }
     }
 
     #[test]
-    fn nested_markup_expands_from_outer_to_inner_while_internal_links_stay_folded() {
+    fn nested_markup_stays_folded_everywhere_while_preserving_styled_runs() {
         let raw = format!("**bold *it* [web](https://x.y) [in](flowie:{ID})**");
-        // The line start touches the outer bold.
-        assert_eq!(edit_shown(&raw, 0..0), "**bold it web in**");
-        let on_bold = raw.find("bold").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, on_bold..on_bold), "**bold it web in**");
-        let on_it = raw.find("it").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, on_it..on_it), "**bold *it* web in**");
-        let on_web = raw.find("web").unwrap() + 1;
-        assert_eq!(edit_shown(&raw, on_web..on_web), "**bold *it* [web](https://x.y) in**".replace("*it*", "it"));
+        for ix in 0..=raw.len() {
+            if raw.is_char_boundary(ix) {
+                assert_eq!(edit_shown(&raw, ix..ix), "bold it web in", "caret at {ix}");
+            }
+        }
     }
 
     #[test]
-    fn folded_map_handles_edges_columns_and_word_snapping() {
-        let raw = "**ab** [web](https://example.com/path) cd";
-        let map = EditMap::folded(raw, false);
-        // Display: "ab web cd"
+    fn folded_map_handles_edges_columns_capsule_affinity_cursor_steps_and_word_snapping() {
+        let raw = "**ab** [web](https://example.com/path) ==hi== `cd` ef";
+        let map = EditMap::for_selection(raw, false, &(0..0));
+        // Display: "ab web hi cd ef"
+        let display = "ab web hi cd ef";
+        assert_eq!(map.display_len(), display.len());
         assert_eq!(map.to_raw(0), 0);
-        assert_eq!(map.to_raw("ab web cd".len()), raw.len());
+        assert_eq!(map.to_raw(display.len()), raw.len());
         assert_eq!(map.offset_for_column(raw, 0), 0);
         assert_eq!(map.offset_for_column(raw, 1), 3); // **a|b**
         assert_eq!(map.offset_for_column(raw, 2), 6); // **ab**| [web](...)
-                                                      // Clicking inside a folded external link's label maps inside it so it can expand.
-        let in_web = map.to_raw(4); // "ab w|eb cd"
-        assert!(in_web > raw.find("[web]").unwrap() && in_web < raw.find(" cd").unwrap());
-        // Word motion snaps out of folded external links, but not once expanded.
+
+        // Trailing display edge of capsules (`[web](...)`, `==hi==`, `` `cd` ``) maps outside closing syntax.
+        let link_end = raw.find(" ==hi==").unwrap();
+        let hi_end = raw.find(" `cd`").unwrap();
+        let code_end = raw.find(" ef").unwrap();
+        assert_eq!(map.to_raw("ab web".len()), link_end);
+        assert_eq!(map.to_raw("ab web hi".len()), hi_end);
+        assert_eq!(map.to_raw("ab web hi cd".len()), code_end);
+
+        // Snap and word motion always eject offsets out of hidden URLs and delimiters.
         let link_start = raw.find("[web]").unwrap();
-        let link_end = raw.find(" cd").unwrap();
         let inside_url = raw.find("example").unwrap();
-        assert_eq!(map.snap(inside_url, false), inside_url);
+        assert_eq!(map.snap(inside_url, false), link_start + "[web".len());
+        assert_eq!(map.snap(inside_url, true), link_end);
         assert_eq!(map.snap_word(inside_url, false), link_start);
         assert_eq!(map.snap_word(inside_url, true), link_end);
 
-        let expanded = EditMap::for_selection(raw, false, &(inside_url..inside_url));
-        assert_eq!(expanded.snap_word(inside_url, false), inside_url);
+        // Visual start/end and single-keypress cursor stepping never stall inside hidden markers.
+        assert!(map.is_at_visual_start(0));
+        assert!(map.is_at_visual_start(2));
+        assert!(!map.is_at_visual_start(3));
+        let mut cur = 0;
+        let mut forward_steps = 0;
+        while cur < raw.len() {
+            let next = map.next_cursor(raw, cur);
+            assert!(next > cur, "next_cursor stalled at {cur}");
+            assert!(map.to_display(next) > map.to_display(cur), "next_cursor made zero visual progress {cur} -> {next}");
+            cur = next;
+            forward_steps += 1;
+        }
+        assert_eq!(forward_steps, display.chars().count());
+
+        let mut back_steps = 0;
+        while cur > 0 {
+            let prev = map.prev_cursor(raw, cur);
+            assert!(prev < cur, "prev_cursor stalled at {cur}");
+            assert!(map.to_display(prev) < map.to_display(cur), "prev_cursor made zero visual progress {cur} -> {prev}");
+            cur = prev;
+            back_steps += 1;
+        }
+        assert_eq!(back_steps, display.chars().count());
     }
 
     #[test]
-    fn markup_being_typed_stays_visible() {
-        // `**` typed before its closing pair is two plain stars, not an empty italic.
+    fn markup_being_typed_stays_visible_until_closed() {
+        // Unclosed `**` or `__` typed before its closing pair stays visible on screen.
         for raw in ["**", "**b", "see **bold end", "__x"] {
             assert_eq!(edit_shown(raw, 0..0), raw);
             assert_eq!(edit_shown(raw, raw.len()..raw.len()), raw);
         }
-        // Backspacing into a closing `**` leaves a literal `*` on screen, not a hidden one.
+        // In `see **bold* end`, `*bold*` folds to italic while the unmatched leading `*` stays visible.
         assert_eq!(edit_shown("see **bold* end", 0..0), "see *bold end");
-        assert_eq!(edit_shown("see **bold* end", 11..11), "see **bold* end");
+        assert_eq!(edit_shown("see **bold* end", 11..11), "see *bold end");
     }
 
     #[test]
@@ -1251,6 +1642,16 @@ mod tests {
         assert_eq!(m.snap_word(1, true), 5);
         assert_eq!(m.snap_word(9, false), 8);
         assert_eq!(m.snap_word(5, false), 5);
+
+        // Stepping left across `\$` or `**\$5**` never lands between `\` and `$`.
+        let esc_raw = "price \\$5";
+        let esc_map = EditMap::for_selection(esc_raw, false, &(0..0));
+        assert_eq!(esc_map.prev_cursor(esc_raw, 8), 6);
+        assert_eq!(esc_map.snap_nearest(7), 6);
+
+        let bold_esc = "a **\\$5**";
+        let bold_esc_map = EditMap::for_selection(bold_esc, false, &(0..0));
+        assert_eq!(bold_esc_map.prev_cursor(bold_esc, 6), 4);
     }
 
     #[test]
@@ -1274,11 +1675,11 @@ mod tests {
         assert_eq!(
             pills,
             vec![
-                PillSpan::new(4..14, theme.colors.date_overdue_bg),
-                PillSpan::new(21..31, theme.colors.date_bg),
-                PillSpan::new(38..48, theme.colors.date_bg),
+                PillSpan::new(4..14, theme.colors.date_overdue_bg).with_icon(PillIcon::Clock, theme.colors.danger),
+                PillSpan::new(21..31, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date),
+                PillSpan::new(38..48, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date),
                 PillSpan::new(49..54, theme.colors.tag_bg),
-                PillSpan::new(55..59, theme.colors.tag_bg),
+                PillSpan::new(55..59, theme.colors.mention_bg),
             ]
         );
         assert_eq!(runs[1].color, theme.colors.danger);
@@ -1291,30 +1692,157 @@ mod tests {
         let hit_style = Style { font: gpui::font(theme.fonts.content), highlights: &hit_terms, ..style };
         let edit = build_edit(raw, &(0..0), &hit_style);
         let Some(Piece::Text { runs: edit_runs, pills: edit_pills, .. }) = edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(edit_pills[0], PillSpan::new(4..14, theme.colors.search_hit));
-        assert_eq!(edit_pills[1], PillSpan::new(21..31, theme.colors.date_bg));
+        assert_eq!(edit_pills[0], PillSpan::new(4..14, theme.colors.search_hit).with_icon(PillIcon::Clock, theme.colors.danger));
+        assert_eq!(edit_pills[1], PillSpan::new(21..31, theme.colors.date_bg).with_icon(PillIcon::Calendar, theme.colors.date));
         assert!(edit_runs.iter().all(|r| r.background_color.is_none()));
 
         let partial_terms = vec!["12-06".to_string()];
         let partial_style = Style { font: gpui::font(theme.fonts.content), highlights: &partial_terms, ..style };
         let partial_edit = build_edit(raw, &(0..0), &partial_style);
         let Some(Piece::Text { runs: p_runs, pills: p_pills, .. }) = partial_edit.pieces.first() else { panic!("expected text") };
-        assert_eq!(p_pills[0], PillSpan::new(4..14, theme.colors.date_overdue_bg));
+        assert_eq!(p_pills[0], PillSpan::new(4..14, theme.colors.date_overdue_bg).with_icon(PillIcon::Clock, theme.colors.danger));
         assert_eq!(p_pills[1], PillSpan::new(9..14, theme.colors.search_hit));
         assert!(p_runs.iter().all(|r| r.background_color.is_none()));
 
-        // Inline code and internal links also route their chip backgrounds through PillSpan.
-        let chip_raw = format!("run `cargo test` on [Spec](flowie:{ID})");
+        // Inline code, internal links, and ==highlight== also route their chip backgrounds through PillSpan.
+        let chip_raw = format!("run `cargo test` on [Spec](flowie:{ID}) ==important==");
         let (chip_pieces, _) = build_display(&chip_raw, &style);
         let Some(Piece::Text { text: chip_text, runs: chip_runs, pills: chip_pills, .. }) = chip_pieces.into_iter().next() else {
             panic!("expected text");
         };
-        assert_eq!(chip_text, "run cargo test on Spec");
+        assert_eq!(chip_text, "run cargo test on Spec important");
         assert!(chip_runs.iter().all(|r| r.background_color.is_none()));
-        assert_eq!(chip_pills, vec![PillSpan::new(4..14, theme.colors.code_bg), PillSpan::new(18..22, theme.colors.link.opacity(0.10)),]);
+        assert_eq!(
+            chip_pills,
+            vec![
+                PillSpan::new(4..14, theme.colors.code_bg),
+                PillSpan::new(18..22, theme.colors.link_bg),
+                PillSpan::new(23..32, theme.colors.mark),
+            ]
+        );
 
         // Slicing pills to a token rebases offsets cleanly.
-        assert_eq!(slice_pills(&pills, 48..60), vec![PillSpan::new(1..6, theme.colors.tag_bg), PillSpan::new(7..11, theme.colors.tag_bg)]);
+        assert_eq!(
+            slice_pills(&pills, 48..60),
+            vec![PillSpan::new(1..6, theme.colors.tag_bg), PillSpan::new(7..11, theme.colors.mention_bg)]
+        );
+    }
+
+    #[test]
+    fn adjacent_link_glyphs_use_their_own_run_not_the_caret_boundary() {
+        let theme = Theme::light();
+        let style = Style {
+            theme: &theme,
+            font: gpui::font(theme.fonts.content),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        for prefix in ["", "前 $x$ "] {
+            for (left, right, tail) in [("A", "B", ""), ("甲", "乙😀", "尾")] {
+                let raw = format!("{prefix}[{left}](https://a.invalid)[{right}](https://b.invalid){tail}");
+                let (pieces, _) = build_display(&raw, &style);
+                assert_eq!(pieces.iter().any(|p| matches!(p, Piece::Math { .. })), !prefix.is_empty());
+                let Some(Piece::Text { text, map, clicks, .. }) = pieces.last() else { panic!("expected adjacent links") };
+                let [(a, _), (b, Click::Link(url))] = clicks.as_slice() else { panic!("expected two clickable labels") };
+                assert_eq!(url, "https://b.invalid");
+                assert_eq!(a.end, b.start);
+                assert_eq!(&text[b.clone()], right);
+                assert_eq!(glyph_to_raw(map, a.start), Some(prefix.len() + 1));
+                // Insertion retains its existing affinity at the same display byte.
+                assert_eq!(display_to_raw(map, b.start), raw.find(']').unwrap());
+                let label = raw.rfind('[').unwrap() + 1;
+                for (i, _) in right.char_indices() {
+                    assert_eq!(glyph_to_raw(map, b.start + i), Some(label + i));
+                }
+                if !tail.is_empty() {
+                    assert_eq!(glyph_to_raw(map, b.end), Some(raw.len() - tail.len()));
+                }
+                assert_eq!(glyph_to_raw(map, text.len()), None);
+            }
+        }
+    }
+
+    #[test]
+    fn annotations_distinguish_actions_and_late_tasks_without_adding_bytes() {
+        fn ink<'a>(text: &str, runs: &'a [TextRun], needle: &str) -> &'a TextRun {
+            let index = text.find(needle).unwrap();
+            let mut end = 0;
+            runs.iter()
+                .find(|run| {
+                    end += run.len;
+                    index < end
+                })
+                .unwrap()
+        }
+
+        let raw = format!("[A](flowie:{ID}) [B](https://example.invalid) #茶 @sam 2000-01-01 2000-01-02");
+        let hit = vec![String::from("2000-01-01")];
+        for theme in [Theme::light(), Theme::dark()] {
+            let mut style = Style {
+                theme: &theme,
+                font: gpui::font(theme.fonts.content),
+                color: theme.colors.text,
+                completed: false,
+                highlights: &hit,
+                code: false,
+                overdue_before: Some("2000-01-02"),
+            };
+            let (pieces, _) = build_display(&raw, &style);
+            let [Piece::Text { text, runs, clicks, pills, .. }] = pieces.as_slice() else { panic!("expected one line") };
+            assert_eq!(text, "A B #茶 @sam 2000-01-01 2000-01-02");
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+            assert_eq!(clicks[0].1, Click::Node(ID.to_string()));
+            assert!(matches!(clicks[1].1, Click::Link(_)));
+            assert!(ink(text, runs, "A").underline.is_none());
+            assert!(ink(text, runs, "B")
+                .underline
+                .as_ref()
+                .is_some_and(|line| !line.wavy && line.color == Some(theme.colors.link.opacity(0.65))));
+            assert_eq!(pills[0], PillSpan::new(0..1, theme.colors.link_bg));
+            let tag = ink(text, runs, "#茶").color;
+            if theme.colors.tag == theme.colors.muted && theme.colors.tag.a < theme.colors.text.a {
+                assert!(tag.a > theme.colors.tag.a && tag.a < theme.colors.text.a);
+            } else {
+                assert_eq!(tag, theme.colors.tag);
+            }
+            assert_eq!(ink(text, runs, "@sam").color, theme.colors.mention);
+            let late = text.find("2000-01-01").unwrap();
+            assert!(
+                pills.contains(&PillSpan::new(late..late + 10, theme.colors.search_hit).with_icon(PillIcon::Clock, theme.colors.danger))
+            );
+            assert!(ink(text, runs, "2000-01-01").underline.is_none());
+            assert!(ink(text, runs, "2000-01-02").underline.is_none());
+
+            style.completed = true;
+            let edit = build_edit(&raw, &(raw.len()..raw.len()), &style);
+            let Some(Piece::Text { text, runs, pills, .. }) = edit.pieces.first() else { panic!("expected editable line") };
+            let done = ink(text, runs, "2000-01-01");
+            assert!(done.underline.is_none() && done.strikethrough.is_some());
+            assert!(pills.iter().any(|p| p.disp_range == (late..late + 10) && p.icon == Some((PillIcon::Calendar, theme.colors.date))));
+        }
+    }
+
+    #[test]
+    fn cjk_punctuation_keeps_its_neighbor_without_absorbing_pills_or_hard_breaks() {
+        fn chunks<'a>(s: &'a str, pills: &[PillSpan]) -> Vec<&'a str> {
+            tokens_preserving_pills(s, pills).into_iter().map(|r| &s[r]).collect()
+        }
+        assert_eq!(chunks("后边标点！甲，乙。《丙丁》？", &[]), ["后", "边", "标", "点！", "甲，", "乙。", "《丙", "丁》？"]);
+        assert_eq!(chunks("甲\n。乙（丙）丁", &[]), ["甲", "\n", "。", "乙", "（丙）", "丁"]);
+        assert_eq!(chunks("《「甲」》乙“丙”丁", &[]), ["《「甲」》", "乙", "“丙”", "丁"]);
+        let repeated = "啊".to_owned() + &"！".repeat(256);
+        let groups = chunks(&repeated, &[]);
+        assert!(groups.iter().all(|g| g.len() <= 16));
+        assert_eq!(groups.concat(), repeated);
+        let text = "《标签》尾。";
+        let pill = PillSpan::new("《".len().."《标签".len(), gpui::black());
+        assert_eq!(chunks(text, &[pill]), ["《", "标签", "》", "尾。"]);
+        for s in ["API v2.4.7 (draft)!", "中文正常换行", "🐦🇨🇳 emoji", "한글 かな", "甲 ！乙", "甲\n。"] {
+            assert_eq!(tokens_preserving_pills(s, &[]), tokens(s), "{s}");
+        }
     }
 
     #[test]
@@ -1354,41 +1882,44 @@ mod tests {
         let edit_toks: Vec<&str> = tokens_preserving_pills(edit_text, edit_pills).into_iter().map(|r| &edit_text[r]).collect();
         assert!(edit_toks.contains(&"Reading List"), "edit mode keeps spaced internal link whole: {edit_toks:?}");
 
-        // Over-long (>64 byte) pill splits cleanly with asymmetric outer caps only.
+        // Over-long (>64 byte) pill splits cleanly with asymmetric outer caps only,
+        // and still isolates adjacent prefix/suffix characters so padding stays separated.
         let long_pill = vec![PillSpan::new(0..70, theme.colors.tag_bg)];
         let left = slice_pills(&long_pill, 0..35);
         let right = slice_pills(&long_pill, 35..70);
         assert!((left[0].cap_left, left[0].cap_right) == (true, false));
         assert!((right[0].cap_left, right[0].cap_right) == (false, true));
+
+        let prefixed = format!("!!{}after", "word ".repeat(15));
+        let pre_end = prefixed.len() - "after".len();
+        let pre_toks: Vec<&str> = tokens_preserving_pills(&prefixed, &[PillSpan::new(2..pre_end, theme.colors.tag_bg)])
+            .into_iter()
+            .map(|r| &prefixed[r])
+            .collect();
+        assert_eq!(pre_toks.first().copied(), Some("!!"));
+        assert_eq!(pre_toks.last().copied(), Some("after"));
     }
 
     #[test]
-    fn math_folds_outside_selection_and_expands_on_outer_edges_or_unrenderable_latex() {
+    fn math_stays_rendered_across_caret_and_selection_while_unclosed_or_empty_stays_plain() {
         let raw = "前😀$x^2$中$$\\frac{1}{2}$$后";
-        // "前" = 0..3, "😀" = 3..7, "$x^2$" = 7..12, "中" = 12..15, "$$\\frac{1}{2}$$" = 15..30, "后" = 30..33
-        assert_eq!(edit_shown(raw, 0..0), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-        assert_eq!(edit_shown(raw, 3..3), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-        assert_eq!(edit_shown(raw, 33..33), "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后");
-
-        // Touching either outer edge or strictly inside unfolds only that formula.
-        for ix in 7..=12 {
-            assert_eq!(edit_shown(raw, ix..ix), "前😀$x^2$中[math:$$\\frac{1}{2}$$]后", "at {ix}");
+        let expected = "前😀[math:$x^2$]中[math:$$\\frac{1}{2}$$]后";
+        for ix in 0..=raw.len() {
+            if raw.is_char_boundary(ix) {
+                assert_eq!(edit_shown(raw, ix..ix), expected, "at {ix}");
+            }
         }
-        for ix in 15..=30 {
-            assert_eq!(edit_shown(raw, ix..ix), "前😀[math:$x^2$]中$$\\frac{1}{2}$$后", "at {ix}");
-        }
+        assert_eq!(edit_shown(raw, 0..raw.len()), expected);
+        assert_eq!(edit_shown(raw, 7..15), expected);
 
-        // Select-all or partial Shift-selection across both unfolds every touched formula.
-        assert_eq!(edit_shown(raw, 0..raw.len()), raw);
-        assert_eq!(edit_shown(raw, 7..15), raw);
-
-        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, and LaTeX that cannot be laid out at all
-        // (nesting beyond the hard limit) stay expanded in edit mode, and escaped `\$y$` folds only
-        // the `\` escape marker (never folding as math).
-        let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
-        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", too_deep.as_str()] {
+        // Empty `$$` / `$$$$`, whitespace-only `$$   $$`, unclosed `$x^2`, and escaped `\$y$`
+        // never fold into math capsules.
+        for stay_raw in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x $unclosed y"] {
             assert_eq!(edit_shown(stay_raw, 0..0), stay_raw, "{stay_raw:?}");
         }
+        // Hard-limit nesting still folds as Piece::Math so it never unfolds to raw syntax.
+        let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
+        assert!(edit_shown(&too_deep, 0..0).starts_with("x [math:$"));
         // Malformed but recoverable LaTeX folds like any other formula and renders with red fragments.
         assert_eq!(edit_shown("x $\\frac{1$ y", 0..0), "x [math:$\\frac{1$] y");
         assert_eq!(edit_shown("x \\$y$ z", 0..0), "x $y$ z");
@@ -1409,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn math_pieces_carry_repair_diagnostics_and_edit_preview() {
+    fn math_pieces_carry_repair_diagnostics_while_editing() {
         let theme = Theme::light();
         let style = Style {
             theme: &theme,
@@ -1444,19 +1975,23 @@ mod tests {
 
         let raw = r"a $x^2$ b $$\frac{a}{b$$";
         let view = build_edit(raw, &(4..15), &style);
-        assert_eq!(view.preview.len(), 2);
-        assert_eq!(view.preview[0], ("x^2".to_string(), false));
-        assert_eq!(view.preview[1], (r"\frac{a}{b".to_string(), true));
+        assert!(view.preview.is_empty());
+        assert_eq!(view.pieces.iter().filter(|p| matches!(p, Piece::Math { .. })).count(), 2);
     }
 
     #[test]
     fn math_columns_and_word_snapping_handle_utf8_cjk_and_emoji() {
         let raw = "前😀$x^2$后";
         let map = EditMap::for_selection(raw, false, &(0..0));
-        // Folded math is NOT in `atoms` (so Left/Right step onto 7 and 12), but IS in `folded_links` for word motion.
-        assert_eq!(map.snap(9, false), 9);
+        // Folded math is atomic in `snap`, `snap_nearest`, and `snap_word`.
+        assert_eq!(map.snap(9, false), 7);
+        assert_eq!(map.snap(9, true), 12);
+        assert_eq!(map.snap_nearest(8), 7);
+        assert_eq!(map.snap_nearest(11), 12);
         assert_eq!(map.snap_word(9, false), 7);
         assert_eq!(map.snap_word(9, true), 12);
+        assert_eq!(map.atom_ending_at(12), Some(7..12));
+        assert_eq!(map.atom_starting_at(7), Some(7..12));
 
         // Column mapping treats folded math as 1 column and never panics on non-char boundaries.
         let expected = [(0, 0), (3, 1), (7, 2), (12, 3), (15, 4)];
@@ -1510,7 +2045,7 @@ mod tests {
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
         let ell_disp = "前".len() + expected_kept.len();
         assert_eq!(disp_map.snap_nearest(display_to_raw(&map, ell_disp)), link.end);
-        assert!(clicks.iter().any(|(r, c)| r.contains(&ell_disp) && matches!(c, Click::Node(_))));
+        assert!(clicks.iter().any(|(r, c)| r.contains(&ell_disp) && *c == Click::Node(ID.to_string())));
         assert!(pills.iter().any(|p| p.disp_range.contains(&ell_disp) && p.bg == theme.colors.search_hit));
 
         // Edit mode preserves the full 30-char label (`build_edit` display_len invariant holds)
@@ -1520,7 +2055,7 @@ mod tests {
             panic!("expected edit text");
         };
         assert_eq!(edit_txt, format!("前{long_label}后"));
-        assert!(unsel_pills.iter().any(|p| p.bg == theme.colors.link.opacity(0.10)));
+        assert!(unsel_pills.iter().any(|p| p.bg == theme.colors.link_bg));
 
         let selected = build_edit(&raw, &link, &style);
         let Some(Piece::Text { pills: sel_pills, .. }) = selected.pieces.into_iter().next() else {

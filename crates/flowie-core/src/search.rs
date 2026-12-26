@@ -597,6 +597,11 @@ impl Query {
         Query { terms, raw: input.to_string(), new: Default::default(), templates: Default::default() }
     }
 
+    /// Whether a positive or negated `changed:` term can change matches as time passes.
+    pub fn has_changed_filter(&self) -> bool {
+        self.terms.iter().any(|(_, term)| matches!(term, Term::Changed(_)))
+    }
+
     /// Whether any positive or negated term tests `is:new`.
     pub fn needs_new(&self) -> bool {
         self.terms.iter().any(|(_, t)| matches!(t, Term::New))
@@ -648,6 +653,11 @@ impl Query {
     /// the whole tree).
     pub fn is_refinement_of(&self, prev: &Query, hide_completed: bool) -> bool {
         if prev.terms.is_empty() || self.terms.is_empty() {
+            return false;
+        }
+        // Time can change membership without a tree edit: changed: loses rows,
+        // while -changed: gains rows that the previous results never contained.
+        if prev.has_changed_filter() {
             return false;
         }
         let prev_hide = hide_completed && !prev.wants_completed();
@@ -781,6 +791,7 @@ fn term_implies(stronger: (bool, &Term), weaker: (bool, &Term)) -> bool {
     }
     match (stronger.1, weaker.1) {
         (Term::Text(sm), Term::Text(wm)) => sm.as_str().contains(wm.as_str()),
+        (Term::Tag(sm), Term::Tag(wm)) => crate::markup::tag_matches_hierarchy(sm.as_str(), wm.as_str()),
         (Term::DatePrefix(sp), Term::DatePrefix(wp)) => sp.starts_with(wp.as_str()),
         (Term::Changed(sms), Term::Changed(wms)) => sms <= wms,
         _ => false,
@@ -837,12 +848,23 @@ fn has_tag_in(haystack: &str, m: &TextMatcher, scratch: &mut String, folded: &mu
 }
 
 fn has_tag(haystack: &str, tag: &str) -> bool {
+    let is_hash = tag.starts_with('#');
+    let trailing_slash = is_hash && tag.ends_with('/');
     let mut start = 0;
     while let Some(pos) = haystack[start..].find(tag) {
         let begin = start + pos;
         let end = begin + tag.len();
         let before_ok = haystack[..begin].chars().next_back().is_none_or(|c| !crate::markup::is_tag_char(c));
-        let after_ok = haystack[end..].chars().next().is_none_or(|c| !crate::markup::is_tag_char(c));
+        let after_ok = if trailing_slash {
+            haystack[end..].chars().next().is_some_and(|c| crate::markup::is_tag_char(c) && c != '/')
+        } else {
+            match haystack[end..].chars().next() {
+                None => true,
+                Some(c) if !crate::markup::is_tag_char(c) => true,
+                Some('/') if is_hash => haystack[end + 1..].chars().next().is_some_and(|c| crate::markup::is_tag_char(c) && c != '/'),
+                Some(_) => false,
+            }
+        };
         if before_ok && after_ok {
             return true;
         }
@@ -851,38 +873,7 @@ fn has_tag(haystack: &str, tag: &str) -> bool {
     false
 }
 
-/// Byte ranges of `terms` inside `text` (case-insensitive), sorted, non-overlapping.
-pub fn find_highlights(text: &str, terms: &[String]) -> Vec<std::ops::Range<usize>> {
-    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
-    if terms.is_empty() {
-        return out;
-    }
-    // Lowercasing may change byte lengths for some scripts; map via char boundaries.
-    let lower = fold(text);
-    if lower.len() != text.len() {
-        return out;
-    }
-    for term in terms {
-        let mut start = 0;
-        while let Some(pos) = lower[start..].find(term.as_str()) {
-            let s = start + pos;
-            out.push(s..s + term.len());
-            start = s + term.len().max(1);
-        }
-    }
-    out.sort_by_key(|r| r.start);
-    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
-    for r in out {
-        if let Some(last) = merged.last_mut() {
-            if r.start <= last.end {
-                last.end = last.end.max(r.end);
-                continue;
-            }
-        }
-        merged.push(r);
-    }
-    merged
-}
+pub use outlinemd::markup::find_highlights;
 
 #[cfg(test)]
 mod tests {
@@ -1040,6 +1031,44 @@ mod tests {
     }
 
     #[test]
+    fn changed_filter_recognizes_both_signs_but_not_literal_text() {
+        assert!(Query::parse("计划 changed:1m").has_changed_filter());
+        assert!(Query::parse("计划 -changed:1w").has_changed_filter());
+        assert!(!Query::parse("计划 changed:soon").has_changed_filter());
+        assert!(!Query::parse("is:new is:template").has_changed_filter());
+    }
+
+    #[test]
+    fn changed_window_refinement_rechecks_expiry_and_entry_after_boundary() {
+        let mut node = Node::new(NodeId(1), crate::tree::ROOT, "a".into());
+        node.text = "复习计划".into();
+        node.modified = 1_000;
+        let at_limit = node.modified + 60_000;
+        let later = at_limit + 1;
+
+        // No outline mutation between searches. Reusing the old rows can both
+        // retain an expired match and miss one that just entered a negated window.
+        let hits = ["changed:1m", "-changed:1m"].map(|filter| {
+            let prev = Query::parse(filter);
+            let next = Query::parse(&format!("{filter} 复习"));
+            assert_eq!(prev.matches_at(&node, at_limit), filter == "changed:1m");
+            assert_eq!(next.matches_at(&node, later), filter == "-changed:1m");
+            if next.is_refinement_of(&prev, true) {
+                prev.matches_at(&node, at_limit) && next.delta_against(&prev).matches_at(&node, later)
+            } else {
+                next.matches_at(&node, later)
+            }
+        });
+        assert_eq!(hits, [false, true]);
+
+        // A newly added time filter on stable results *can* be evaluated as a delta.
+        let stable = Query::parse("复习");
+        let next = Query::parse("复习 changed:1m");
+        assert!(next.is_refinement_of(&stable, true));
+        assert!(!next.delta_against(&stable).matches_at(&node, later));
+    }
+
+    #[test]
     fn query_refinement_and_delta_matching_cover_monotonic_and_non_monotonic_cases() {
         let mut tree = crate::tree::Tree::new();
         let a = tree.create_at(crate::tree::ROOT, 0, "whale ocean outline");
@@ -1055,6 +1084,10 @@ mod tests {
         assert!(Query::parse("另外").is_refinement_of(&Query::parse("另"), true));
         assert!(Query::parse("date:2026-11").is_refinement_of(&Query::parse("date:2026"), true));
         assert!(Query::parse("#rust whale").is_refinement_of(&Query::parse("#rust"), true));
+        assert!(Query::parse("#work/api").is_refinement_of(&Query::parse("#work"), true));
+        assert!(Query::parse("#父/子").is_refinement_of(&Query::parse("#父"), true));
+        assert!(!Query::parse("#workday").is_refinement_of(&Query::parse("#work"), true));
+        assert!(!Query::parse("#父亲").is_refinement_of(&Query::parse("#父"), true));
 
         // Negative / non-monotonic cases
         assert!(!Query::parse("is:done").is_refinement_of(&Query::parse("is:d"), true));
@@ -1083,5 +1116,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hierarchical_tag_search_matches_descendants_preserves_boundaries_and_cjk() {
+        let mut tree = crate::tree::Tree::new();
+        let parent = tree.create_at(crate::tree::ROOT, 0, "Top task #work #父");
+        let child = tree.create_at(crate::tree::ROOT, 1, "API design #Work/Backend/API #父/子");
+        let grandchild = tree.create_at(crate::tree::ROOT, 2, "Nested #父/子/孙");
+        let sibling_prefix = tree.create_at(crate::tree::ROOT, 3, "Unrelated #workday #父亲 @team/alice");
+        let mention = tree.create_at(crate::tree::ROOT, 4, "Ping @team");
+
+        let q_work = Query::parse("#work");
+        assert!(q_work.matches(tree.node(parent)));
+        assert!(q_work.matches(tree.node(child)));
+        assert!(!q_work.matches(tree.node(sibling_prefix)), "#work must not match #workday");
+
+        let q_backend = Query::parse("#work/backend");
+        assert!(!q_backend.matches(tree.node(parent)));
+        assert!(q_backend.matches(tree.node(child)));
+
+        let q_cjk = Query::parse("#父");
+        assert!(q_cjk.matches(tree.node(parent)));
+        assert!(q_cjk.matches(tree.node(child)));
+        assert!(q_cjk.matches(tree.node(grandchild)));
+        assert!(!q_cjk.matches(tree.node(sibling_prefix)), "#父 must not match #父亲");
+
+        // Trailing slash selects strict descendants only; combining with `-` selects bare parent only.
+        let q_children_only = Query::parse("#父/");
+        assert!(!q_children_only.matches(tree.node(parent)));
+        assert!(q_children_only.matches(tree.node(child)));
+        assert!(q_children_only.matches(tree.node(grandchild)));
+
+        let q_bare_parent = Query::parse("#父 -#父/");
+        assert!(q_bare_parent.matches(tree.node(parent)));
+        assert!(!q_bare_parent.matches(tree.node(child)));
+        assert!(!q_bare_parent.matches(tree.node(grandchild)));
+
+        let q_sub_exclude = Query::parse("#父 -#父/子");
+        assert!(q_sub_exclude.matches(tree.node(parent)));
+        assert!(!q_sub_exclude.matches(tree.node(child)));
+        assert!(!q_sub_exclude.matches(tree.node(grandchild)));
+
+        // @mention stays exact-match only.
+        let q_mention = Query::parse("@team");
+        assert!(q_mention.matches(tree.node(mention)));
+        assert!(!q_mention.matches(tree.node(sibling_prefix)));
     }
 }

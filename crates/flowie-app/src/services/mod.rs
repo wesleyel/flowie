@@ -1,4 +1,15 @@
+pub mod config_store;
 pub mod file_service;
+#[cfg(not(target_family = "wasm"))]
+pub mod folder_access;
 pub mod session;
+#[cfg(not(target_family = "wasm"))]
+#[path = "session_images/native.rs"]
+pub mod session_images;
+#[cfg(target_family = "wasm")]
+#[path = "session_images/web.rs"]
+pub mod session_images;
 pub mod sync;
 pub mod updater;
+#[cfg(target_family = "wasm")]
+pub mod web_opfs;

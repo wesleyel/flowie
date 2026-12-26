@@ -33,6 +33,8 @@ Homebrew cask follows the newest version, including candidates.
 - **Editor**
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+- **iOS & Browser**
+  - **Deleting a mirror**: Deleting a mirror now removes only that mirror; the original bullet and everything under it stay.
 - **Quick Capture**
   - **Floating window border**: Fixed doubled outlines at rounded corners, the footer background extending beyond the rounded corners, and a dark rectangular frame remaining on Windows 10.
   - **Floating window appearance**: Unified rounded corners and shadows for the Quick Capture window on Windows and Linux.

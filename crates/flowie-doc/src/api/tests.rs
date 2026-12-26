@@ -682,6 +682,37 @@ fn rows_inside_a_mirror_show_and_edit_their_source() {
     assert_eq!(outline.rows(std::slice::from_ref(&inside), None).unwrap()[0].text, "child, edited in the mirror");
 }
 
+#[test]
+fn deleting_a_mirror_keeps_its_source() {
+    let mut outline = Outline::in_memory();
+    let source = add(&mut outline, None, 0, "source");
+    let child = add(&mut outline, Some(&source), 0, "child");
+    let mirror = {
+        let mirror = outline.ws.tree.create_mirror(source.parse().unwrap(), ROOT, 1).unwrap();
+        outline.ws.commit_with_imports(None, None, None);
+        mirror.to_string()
+    };
+    let ids = |outline: &mut Outline| outline.page(None).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+    let before = ids(&mut outline);
+    assert_eq!(before.len(), 4);
+
+    assert!(outline.delete(&mirror).unwrap().structure_changed);
+    assert_eq!(ids(&mut outline), [source.clone(), child.clone()], "only the mirror goes");
+    assert!(outline.undo().structure_changed);
+    assert_eq!(ids(&mut outline), before, "one undo brings the mirror back");
+
+    // A row inside a mirror is its source's own child: it goes from both places.
+    outline.delete(&before[3]).unwrap();
+    assert_eq!(ids(&mut outline), [source.clone(), mirror]);
+    outline.undo();
+    assert_eq!(ids(&mut outline), before);
+
+    outline.delete(&source).unwrap();
+    assert!(!outline.ws.tree.contains(source.parse().unwrap()), "deleting the source itself still does");
+    outline.undo();
+    assert_eq!(ids(&mut outline), before);
+}
+
 /// How long reading a page takes on a big outline (20 000 rows), for deciding whether rows
 /// should be read lazily. Run with `cargo test --release -p
 /// flowie-ffi -- --ignored --nocapture page_timing`.

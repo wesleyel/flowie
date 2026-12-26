@@ -425,3 +425,5 @@ x xtask 用轻量解析库替换手写解析 +agent @added(2026-12-11) @done(202
   2026-12-12 Why: 现在 initialize 的 instructions 与工具描述全是硬编码（mcp.rs:254），用户没法告诉 Agent「先读哪页、用什么命名、哪些子树别动、写入前要不要确认」这类自家规则，只能每次在对话里重复。需要一个用户可编辑的多行文本，存在 AppConfig（随 settings.json 持久化，同 agent_image_folder 的位置），在 MCP 初始化与实际写入前提供给 Agent。
   2026-12-12 落地要点：Settings → Agent 加一个多行编辑框（空则完全不出现，行为与今天一致）；内容追加到 initialize 的 instructions 尾部，并让 current 回一次（或在首个写调用返回里带上），确保 Agent 在动手前能看到；文案走 t!()（en/zh-CN），docs/guide/mcp.md 双语版同步；长度设上限并裁剪，避免撑爆 tools/list 与 instructions。
   2026-12-12 验收：只读模式下也能读到；Off 模式不暴露；内容改动后新会话立即生效；纯文本（不做 Markdown 渲染以外的解析），不参与 Outline MD 语法。
+x 修复 iOS 与网页端删除镜像时误删源条目 +editor #ios #web @now @added(2026-12-26) @done(2026-12-26) @id(350)
+  2026-12-26 单条删除沿用了改正文时「镜像改到源节点」的规则，删镜像会把原条目整棵移进回收站；删除应像移动、缩进一样只作用于该行本身，与桌面端及多选删除一致。

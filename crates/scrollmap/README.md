@@ -2,7 +2,7 @@
 
 Fenwick variable-height virtual list map and optional macOS-style overlay scrollbar for GPUI.
 
-> **Note:** Extracted from [Flowie](https://github.com/wesleyel/flowie). Unofficial community crate; optional GPUI integration targets `gpui-pre = "0.3.14"`.
+> **Note:** Extracted from [Flowie](https://github.com/wesleyel/flowie). Unofficial community crate; optional GPUI integration targets `gpui = "0.3.0"`.
 
 ## Features
 

@@ -24,6 +24,7 @@
 //! - **Waiting**: a record whose parent isn't there waits for it, hidden, on load as well as
 //!   later, and shows under it once it arrives.
 
+mod branch;
 mod change;
 mod id;
 mod node;
@@ -34,6 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::hlc::{Clocks, Hlc, HlcClock, Reg, ALL_REGS, REMOVED};
 
+pub use branch::TodoCount;
 pub use change::{Change, Edit, Field, Patch, Value};
 pub use id::{virtual_id, NodeId, NodeIdBuildHasher, NodeIdHasher, NodeIdMap, NodeIdSet, ROOT};
 pub use node::{now_millis, set_clock, system_millis, BlockKind, Clock, Node, NodeSync};
@@ -252,6 +254,8 @@ pub struct Tree {
     nodes: NodeStore,
     /// The derived layer.
     index: Index,
+    /// Sums over branches of the derived layer, filled in as they are asked for.
+    counts: branch::Counts,
     /// Changes since the last `take_journal` (undo grouping).
     journal: Vec<Change>,
     /// Whether `journal` may contain removals or Trash transitions (`journal_removed`).
@@ -300,6 +304,7 @@ impl Default for Tree {
             instance_id: NEXT_TREE_ID.fetch_add(1, Ordering::Relaxed),
             nodes: NodeStore::default(),
             index: Index::default(),
+            counts: Default::default(),
             journal: Vec::new(),
             journal_has_removals: false,
             journal_needs_compact: false,
@@ -638,6 +643,7 @@ impl BatchInserter<'_> {
         }
         let all_live = self.tree.index.hidden.is_empty();
         for parent in self.touched_parents.drain() {
+            self.tree.forget_children(parent);
             if let Some(list) = self.tree.index.children.get_mut(&parent) {
                 treeloom::topology::sort_siblings(&self.tree.nodes, list);
                 if all_live {
@@ -1000,6 +1006,11 @@ impl Tree {
     /// Re-index after `before` became `after` (skips the parse when the
     /// indexed fields did not change, e.g. a move or a fold).
     fn sync_index(&mut self, before: Option<&Node>, after: Option<&Node>) {
+        if !before.zip(after).is_some_and(|(b, a)| branch::counts_alike(b, a)) {
+            if let Some(node) = before.or(after) {
+                self.forget_record(node.id);
+            }
+        }
         if let (Some(b), Some(a)) = (before, after) {
             if b.text == a.text && b.note == a.note && b.mirror == a.mirror {
                 if b.star != a.star {
@@ -1125,6 +1136,7 @@ impl Tree {
 
     /// Re-derive `parent`'s sparse live-children override from its records.
     fn relist(&mut self, parent: NodeId) {
+        self.forget_children(parent);
         let Some(kids) = self.index.children.get(&parent) else {
             self.index.live.remove(&parent);
             return;
@@ -1148,6 +1160,8 @@ impl Tree {
             let hide = self.derive_hidden(cur);
             let changed = if hide { self.index.hidden.insert(cur) } else { self.index.hidden.remove(&cur) };
             if changed {
+                // Its mirrors show it, or no longer do.
+                self.forget_record(cur);
                 flipped += 1;
                 if flipped <= RECENT_RECORDS_CAP {
                     self.record_recent(cur);
@@ -1473,6 +1487,7 @@ impl Tree {
             self.index.hidden.remove(&n);
             self.index.children.remove(&n);
             self.index.live.remove(&n);
+            self.counts.get_mut().remove(n);
         }
         if !self.journal.is_empty() {
             let gone: NodeIdSet = ids.iter().copied().collect();
@@ -1794,6 +1809,7 @@ impl Tree {
     /// Take `id` (sorted by `rank`, the rank it was listed with) out of `parent`'s live list
     /// and, with `children`, out of its children too.
     fn unlist(&mut self, parent: NodeId, rank: &str, id: NodeId, children: bool) {
+        self.forget_children(parent);
         let nodes = &self.nodes;
         let lists = [children.then(|| self.index.children.get_mut(&parent)).flatten(), self.index.live.get_mut(&parent)];
         for list in lists.into_iter().flatten() {
@@ -1810,6 +1826,7 @@ impl Tree {
     /// children list, sorted by `rank`), without walking its siblings: a live list is only
     /// kept while some child isn't live.
     fn relist_one(&mut self, parent: NodeId, id: NodeId, rank: &str) {
+        self.forget_children(parent);
         let Some(kids) = self.index.children.get(&parent) else {
             self.index.live.remove(&parent);
             return;
@@ -2174,6 +2191,7 @@ impl Tree {
     /// revivals and reachability (on load, after bulk state changes, and on the rare edits
     /// `needs_reindex` sends here).
     fn reindex(&mut self) {
+        self.counts.get_mut().clear();
         #[cfg(test)]
         {
             self.reindexes += 1;
@@ -2204,6 +2222,9 @@ mod tests {
     fn assert_derived(t: &Tree) {
         let mut fresh = Tree { nodes: t.nodes.clone(), purged: t.purged.clone(), ..Tree::default() };
         fresh.reindex();
+        for n in fresh.nodes.values() {
+            fresh.index.apply(n, true);
+        }
         assert_eq!(t.index.hidden, fresh.index.hidden);
         assert_eq!(t.index.moved, fresh.index.moved);
         assert_eq!(t.index.revived, fresh.index.revived);
@@ -2218,6 +2239,32 @@ mod tests {
         la.sort();
         lb.sort();
         assert_eq!(la, lb);
+        // What `t` remembers from the last check must equal counting from scratch.
+        let looped = mirrors_loop(t);
+        for id in t.nodes().map(|n| n.id).chain([ROOT]) {
+            let (kept, counted) = (t.todos_below(id), fresh.todos_below(id));
+            assert!(looped || kept == counted, "{kept:?} != {counted:?}");
+            assert_eq!(t.child_count(id, true), fresh.child_count(id, true));
+        }
+    }
+
+    /// Whether some branch shows itself again through mirrors. What such a branch counts
+    /// depends on where counting starts.
+    fn mirrors_loop(t: &Tree) -> bool {
+        fn walk(t: &Tree, id: NodeId, path: &mut Vec<NodeId>, done: &mut NodeIdSet) -> bool {
+            if path.contains(&id) {
+                return true;
+            }
+            if done.contains(&id) {
+                return false;
+            }
+            path.push(id);
+            let found = t.children(id).iter().any(|&c| walk(t, t.source(c), path, done));
+            path.pop();
+            done.insert(id);
+            found
+        }
+        walk(t, ROOT, &mut Vec::new(), &mut NodeIdSet::default())
     }
 
     #[test]
@@ -2613,6 +2660,7 @@ mod tests {
             seed ^= seed << 17;
             (seed % n.max(1) as u64) as usize
         };
+        let mut counted = 0;
         for round in 0..40 {
             let ids: Vec<NodeId> = (0..6).map(|_| NodeId::random()).collect();
             let mut t = Tree::from_nodes([
@@ -2627,8 +2675,32 @@ mod tests {
                 let mut shown: Vec<NodeId> = t.nodes.values().map(|n| n.id).filter(|&id| id != ROOT && t.contains(id)).collect();
                 shown.sort();
                 let pick = |k: usize| shown.get(k).copied();
-                let op = next(11);
+                let op = next(16);
                 match op {
+                    11 | 12 => {
+                        if let Some(id) = pick(next(shown.len())) {
+                            t.set_kind(id, if next(4) == 0 { BlockKind::Bullet } else { BlockKind::Todo });
+                        }
+                    }
+                    13 => {
+                        if let Some(id) = pick(next(shown.len())) {
+                            t.set_completed(id, next(3) != 0);
+                        }
+                    }
+                    14 => {
+                        if let (Some(source), Some(parent)) = (pick(next(shown.len())), pick(next(shown.len()))) {
+                            t.create_mirror(source, parent, 0);
+                        }
+                    }
+                    15 => {
+                        // Checked off on another device.
+                        if let Some(id) = pick(next(shown.len())) {
+                            let mut node = t.nodes.get(&id).unwrap().clone();
+                            node.kind = BlockKind::Todo;
+                            node.completed = !node.completed;
+                            t.apply_remote([Remote::Put(node)]);
+                        }
+                    }
                     7 => {
                         // Undo everything since the last undo.
                         let journal = t.take_journal();
@@ -2707,8 +2779,10 @@ mod tests {
                 assert_eq!(t.index.revived, fresh.index.revived, "round {round} step {step} op {op}: revivals");
                 assert_eq!(t.index.moved, fresh.index.moved, "round {round} step {step} op {op}: cycles");
                 assert_derived(&t);
+                counted += usize::from(!mirrors_loop(&t) && t.todos_below(ROOT).total > 1);
             }
         }
+        assert!(counted > 1000, "the edits must leave to-dos to count, saw {counted}");
     }
 
     #[test]

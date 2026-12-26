@@ -26,6 +26,7 @@ pub mod keys;
 pub mod native;
 pub mod numbering;
 mod outcome;
+pub mod summary;
 mod sync;
 pub mod sync_queue;
 pub mod tutorial;

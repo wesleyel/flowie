@@ -11259,3 +11259,67 @@ fn paper_math_bar_direct_dollar_typing_display_switch_backspace_and_continue_wri
     cx.run_until_parked();
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$ \\$5 \\$9");
 }
+
+#[gpui::test]
+fn row_summaries_follow_edits_folds_and_search(cx: &mut TestAppContext) {
+    use flowie_core::{BlockKind, Tree};
+    use flowie_ui::components::outline::SummaryCount;
+    use gpui::{px, size};
+    let mut tree = Tree::new();
+    let page_id = NodeId(1);
+    let mut node = flowie_core::Node::new(page_id, ROOT, "a0".into());
+    // Long enough that the room for a summary changes how many lines it takes.
+    node.text = "A heading that fills its line and then some more of it. ".repeat(12);
+    tree.put(node);
+    let todos: Vec<_> = (0..120)
+        .map(|i| {
+            let id = tree.create_at(page_id, i, "todo");
+            tree.set_kind(id, BlockKind::Todo);
+            id
+        })
+        .collect();
+    tree.set_kind(todos[1], BlockKind::Bullet);
+    for &id in &todos[2..] {
+        tree.set_kind(id, BlockKind::Bullet);
+    }
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(700.), px(500.)));
+    cx.run_until_parked();
+    let summary = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, cx| p.row_summary(page_id, 0, cx));
+    assert_eq!(summary(cx), None, "one to-do is not progress");
+
+    // Away from the heading, make it count: its height must follow before it is drawn again.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let height = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.heights.item_span(super::HEAD).unwrap().1);
+    let plain = height(cx);
+    page.update(cx, |p, cx| {
+        assert!(!p.row_on_screen(page_id));
+        p.set_kind_of_ids(&todos[100..=100], BlockKind::Todo, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(summary(cx), Some(SummaryCount::Todos { done: 0, total: 2 }));
+    assert!(height(cx) > plain, "the heading wraps earlier beside its progress");
+    page.update(cx, |p, cx| {
+        p.list.scroll_to(gpui::ListOffset::default());
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    // Folded, it offers its children, and a click on them opens it.
+    page.update(cx, |p, cx| p.toggle_fold(page_id, cx));
+    cx.run_until_parked();
+    assert_eq!(summary(cx), Some(SummaryCount::Children(120)));
+    let pill = cx.debug_bounds("row-summary-1").expect("the pill is drawn");
+    cx.simulate_click(pill.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(summary(cx), Some(SummaryCount::Todos { done: 0, total: 2 }));
+    page.update_in(cx, |p, window, cx| p.search_for("todo", window, cx));
+    cx.run_until_parked();
+    assert_eq!(summary(cx), None, "a search shows part of a branch");
+}

@@ -13,6 +13,8 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Outline**
+  - **Progress at a glance**: An open bullet in the first two levels of a page shows how many of the to-dos below it are done, with a thin progress bar when there is room.
+  - **What a fold hides**: A collapsed bullet shows how many children it holds. Click the number to open it.
   - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.

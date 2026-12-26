@@ -17,7 +17,7 @@ use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
 
-use super::rows::query_chip_height;
+use super::rows::{query_chip_height, MarkLayout};
 use super::{NodePage, HEAD};
 
 const MIN_TEXT_WIDTH: f32 = 16.;
@@ -28,6 +28,9 @@ const LOCAL_ABOVE: usize = 96;
 const LOCAL_BELOW: usize = 64;
 const REFINE_BUDGET: Duration = Duration::from_millis(2);
 const MAX_ROWS_PER_FRAME: usize = 2048;
+/// How far above an edited row to look for the headings that count it. Farther ones are
+/// measured again when they are next drawn.
+const MAX_SUMMARY_WALK: usize = 4096;
 
 fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize {
     if text.is_empty() {
@@ -992,7 +995,7 @@ impl NodePage {
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
         let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
-        let marks = self.row_marks(id, cx).layout(width, theme, line_h, image_box.is_some() || query.is_some());
+        let (_, _, marks) = self.row_layout(id, depth, width, theme, line_h, image_box.is_some() || query.is_some(), cx);
         let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
         let body_h = if let Some((_, img_h)) = image_box {
             let caption_h = if row_text.is_empty() && !editing_text {
@@ -1079,6 +1082,10 @@ impl NodePage {
                 self.heights.reset_refinement(display.len());
             }
             return;
+        }
+        // The row above gained, lost or folded what follows it.
+        if let Some(d) = inserted.start.checked_sub(1).and_then(|ix| display.get(ix)) {
+            self.heights.invalidate_row(d.row.id);
         }
         let mut estimates = Vec::with_capacity(inserted.len());
         self.seed_heights_into(display, inserted.clone(), &mut estimates, cx);
@@ -1512,12 +1519,32 @@ impl NodePage {
                 }
             }
         }
+        self.push_summarizing_rows(&mut hits);
         hits.sort_unstable();
         hits.dedup();
         for ix in hits {
             let h = self.row_height(ix, spacing, window, cx);
             self.heights.map.borrow_mut().set(ix + HEAD, h);
             self.heights.mark_refined(ix);
+        }
+    }
+
+    /// Add the rows above `hits` whose own summary counts them.
+    fn push_summarizing_rows(&self, hits: &mut Vec<usize>) {
+        for n in 0..hits.len() {
+            let Some(mut depth) = self.model.display.get(hits[n]).map(|d| d.row.depth) else { continue };
+            for ix in (hits[n].saturating_sub(MAX_SUMMARY_WALK)..hits[n]).rev() {
+                if depth == 0 {
+                    break;
+                }
+                let above = self.model.display[ix].row.depth;
+                if above < depth {
+                    depth = above;
+                    if above < flowie_doc::summary::PROGRESS_LEVELS {
+                        hits.push(ix);
+                    }
+                }
+            }
         }
     }
 
@@ -1584,13 +1611,18 @@ impl NodePage {
         };
         let inline_q = maybe_query.then(|| self.inline_query_metrics(id, cx)).flatten();
         let marks = self.row_marks(id, cx);
-        if inline_q.is_some() || empty_img_editing || empty_note_editing || marks.present() {
+        // Only the room it takes moves text, not the numbers in it.
+        let summary = self
+            .row_summary(id, depth, cx)
+            .map(|count| MarkLayout { text_width: f32::MAX, ..Default::default() }.with_summary(count, &cx.theme()).summary.to_bits());
+        if inline_q.is_some() || empty_img_editing || empty_note_editing || marks.present() || summary.is_some() {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             if let Some(m) = inline_q {
                 (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
             }
-            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some()).hash(&mut h);
+            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some(), summary)
+                .hash(&mut h);
             key = key.with_extra(h.finish());
         }
         Some((key, image_box))
@@ -1632,7 +1664,7 @@ impl NodePage {
             let code = kind == BlockKind::Code;
             let width = row_text_width(self.heights.column, depth, kind, &theme.content);
             let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
-            let marks = self.row_marks(id, cx).layout(width, &theme, line_h, image_box.is_some() || query.is_some());
+            let (_, _, marks) = self.row_layout(id, depth, width, &theme, line_h, image_box.is_some() || query.is_some(), cx);
             let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
             let body_h = if let Some((_, img_h)) = image_box {
                 let caption_h = if row_text.is_empty() && !editing_text {

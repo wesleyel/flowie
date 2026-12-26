@@ -3,7 +3,7 @@
 use flowie_core::{NodeId, TodoCount, Tree};
 
 /// Rows this deep on a page say how far along the to-dos below them are.
-const PROGRESS_LEVELS: u16 = 2;
+pub const PROGRESS_LEVELS: u16 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RowSummary {

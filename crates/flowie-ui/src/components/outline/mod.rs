@@ -14,7 +14,7 @@ pub mod popover;
 pub mod rows;
 pub mod selection_toolbar;
 
-pub use footer::MarkLayout;
+pub use footer::{MarkLayout, SummaryCount};
 pub use rows::{
     outline_drop_indicator, outline_ghost_row, outline_query_pagination, outline_query_source_margin, DragPreview, QueryPaginationIntent,
     QueryPaginationProps, QuerySourceProps, QuerySourceTip,
@@ -540,7 +540,13 @@ pub fn outline_note_slot(theme: &Theme, note_line_h: f32, note: AnyElement) -> D
 /// Primary text row paired with an optional inline trailing marks rail.
 /// When `caption` is true (image bullet captions), applies note text size,
 /// `note_line_h`, and muted ink.
-pub fn outline_text_row(theme: &Theme, caption: bool, note_line_h: f32, text: AnyElement, inline_rail: Option<AnyElement>) -> Div {
+pub fn outline_text_row(
+    theme: &Theme,
+    caption: bool,
+    note_line_h: f32,
+    text: AnyElement,
+    inline_rail: impl IntoIterator<Item = AnyElement>,
+) -> Div {
     div()
         .flex()
         .items_start()

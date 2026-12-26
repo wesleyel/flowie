@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use flowie_core::{markup, search::OutlineCursor, BlockKind, NodeId, NodeIdSet, SearchRole, ROOT};
-use gpui::{div, prelude::*, AnyElement, App, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString, Window};
 
 use crate::page::{row_metrics_with, section_gap, OutlineGrid, PageEvent};
 use flowie_ui::components::outline::rows::{QueryHit, QueryResultIntent, QueryResults};
@@ -922,10 +922,11 @@ impl NodePage {
             && self.focus.is_focused(window)
             && (editing_row || self.model.block.is_some_and(|b| b.head == id) || track == Some(d.row.depth));
         let marker = self.render_marker(id, d.row.role, d.leaving, selected, active, line_h, cx);
-        let marks = self.row_marks(id, cx);
         let width = super::heights::row_text_width(column, d.row.depth, kind, &theme.content);
-        let layout = marks.layout(width, &theme, line_h, has_picture || (is_query && !editing_text));
+        let caption = has_picture || (is_query && !editing_text);
+        let (marks, summary, layout) = self.row_layout(id, d.row.depth, width, &theme, line_h, caption, cx);
         let mut rail = self.render_row_marks(id, marks, layout, cx);
+        let summary = summary.map(|count| self.render_row_summary(id, count, layout, line_h, cx));
 
         let drop_indicator = (!d.leaving).then(|| self.drop.filter(|t| t.node == id)).flatten().map(|t| {
             // The upper half of this row and lower half of the preceding
@@ -983,7 +984,12 @@ impl NodePage {
 
         let is_caption_style = has_picture && !is_query;
         let text_row = text_el.map(|text_el| {
-            outline_text_row(&theme, is_caption_style, note_line_h, text_el, (!layout.below).then(|| rail.take()).flatten())
+            // A heading's line is taller than its marks: centre them on it, like the summary.
+            let inline_rail = (!layout.below)
+                .then(|| rail.take())
+                .flatten()
+                .map(|marks| div().flex_none().h(px(line_h)).flex().items_center().child(marks).into_any_element());
+            outline_text_row(&theme, is_caption_style, note_line_h, text_el, inline_rail.into_iter().chain(summary))
         });
 
         let content = outline_row_content(&theme, row_content_style(kind, font_size, line_h))

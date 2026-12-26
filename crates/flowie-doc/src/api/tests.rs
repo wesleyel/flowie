@@ -618,6 +618,7 @@ fn a_packed_page_reads_back_as_the_page() {
                 let image =
                     (flags & 8 != 0).then(|| ImageView { width: r.u32(), height: r.u32(), path: (flags & 16 != 0).then(|| r.string()) });
                 let number = if flags & 64 != 0 { r.u32() } else { 0 };
+                let [child_count, todos_done, todos_total] = if flags & 128 != 0 { std::array::from_fn(|_| r.u32()) } else { [0; 3] };
                 RowView {
                     id,
                     depth,
@@ -630,6 +631,9 @@ fn a_packed_page_reads_back_as_the_page() {
                     is_mirror: flags & 32 != 0,
                     number,
                     image,
+                    child_count,
+                    todos_done,
+                    todos_total,
                 }
             })
             .collect();
@@ -648,6 +652,9 @@ fn a_packed_page_reads_back_as_the_page() {
     let mut rows = page;
     rows[0].collapsed = true;
     rows[0].is_mirror = true;
+    rows[0].child_count = 3;
+    rows[1].todos_done = 1;
+    rows[1].todos_total = 70_000;
     rows[1].image = Some(image(Some("/images/ab/cd.png")));
     rows[1].number = 3;
     rows[2].image = Some(image(None));

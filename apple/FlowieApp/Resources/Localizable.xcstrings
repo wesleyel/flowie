@@ -262,6 +262,23 @@
         }
       }
     },
+    "%lld of %lld to-dos done" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld of %2$lld to-dos done"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$lld 项待办，已完成 %1$lld 项"
+          }
+        }
+      }
+    },
     "%lld removed" : {
       "extractionState" : "manual",
       "localizations" : {

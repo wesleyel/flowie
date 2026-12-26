@@ -507,6 +507,21 @@ func checkExtendedBridge() throws {
     check(packed == unpacked, "pageRows matches page with numbered & mirror rows")
     check(packed[0].text == "First\nLine 2" && packed[0].number == 1 && packed[1].number == 2 && packed[2].isMirror, "multiline, numbers, and mirror flag")
 
+    // Summaries: progress while open, the children while folded, and both kept by edits.
+    let plan = try o.create(parent: nil, index: 3, text: "Plan").focus!.id
+    let steps = try (0..<2).map { try o.create(parent: plan, index: UInt32($0), text: "step \($0)").focus!.id }
+    _ = try o.setKindMany(ids: steps, kind: "todo")
+    let page = docs.page(.home)
+    page.reload()
+    func planRow() -> RowView { page.rows.first { $0.id == plan }! }
+    check(planRow().todosTotal == 2 && planRow().todosDone == 0, "to-dos counted")
+    page.toggle(page.rows.first { $0.id == steps[0] }!)
+    check(planRow().todosDone == 1, "the heading follows a to-do checked off below it")
+    page.toggleFold(planRow())
+    check(planRow().childCount == 2 && planRow().todosTotal == 0, "a folded row counts its children")
+    check(try o.pageRows(root: nil) == o.page(root: nil), "pageRows matches page with summaries")
+    _ = try o.delete(id: plan)
+
     // Formatting, color, inline triggers, and RaTeX math scene.
     let recolored = recolorText(text: "hello", start: 0, end: 5, color: 4)
     check(recolored.text == "{blue}hello{/}" && activeTextColor(text: recolored.text, start: 6, end: 11) == 4, "recolorText & activeTextColor")

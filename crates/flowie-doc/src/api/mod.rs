@@ -154,11 +154,12 @@ impl Outline {
     /// every structural edit paid. Little-endian: the row count (`u32`), then per row:
     /// - `depth` (`u16`)
     /// - `flags` (`u8`: `1` completed, `2` collapsed, `4` has_children, `8` image,
-    ///   `16` image file path, `32` is_mirror, `64` numbered / `number > 0`)
+    ///   `16` image file path, `32` is_mirror, `64` numbered / `number > 0`, `128` a summary)
     /// - `id`, `text`, `note`, and `kind` as strings (`u32` byte length, UTF-8)
     /// - when flag `8` is set: `width` (`u32`), `height` (`u32`), and when flag `16` is set,
     ///   `path` as a string
     /// - when flag `64` is set: `number` (`u32`, 1-based ordinal)
+    /// - when flag `128` is set: `child_count`, `todos_done` and `todos_total` (`u32` each)
     pub fn page_packed(&mut self, root: Option<&str>) -> Result<Vec<u8>, Error> {
         Ok(pack_rows(&self.page(root)?))
     }

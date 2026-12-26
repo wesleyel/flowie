@@ -106,6 +106,7 @@ struct RowMetrics: Equatable {
     var h3TopPad: CGFloat
     var codeFont: UIFont
     var codeLineHeight: CGFloat
+    var summaryFont: UIFont
     var noteFont: UIFont
     var noteLineHeight: CGFloat
     var pad: CGFloat = 2
@@ -148,6 +149,7 @@ struct RowMetrics: Equatable {
         h3TopPad = ceil(body.scaledValue(for: compact ? 3 : 4, compatibleWith: traits))
         codeFont = .monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
         codeLineHeight = ceil(body.scaledValue(for: compact ? 19 : 22, compatibleWith: traits))
+        summaryFont = footnote.scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), compatibleWith: traits)
         noteFont = footnote.scaledFont(for: .systemFont(ofSize: compact ? 12.5 : 13.5), compatibleWith: traits)
         noteLineHeight = ceil(footnote.scaledValue(for: compact ? 17 : 19, compatibleWith: traits))
         slot = body.scaledValue(for: 22, compatibleWith: traits)
@@ -1133,6 +1135,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             guard let self, let id = cell?.textView.rowID, let row = rowsByID[id] else { return }
             page.toggleFold(row)
         }
+        cell.onUnfold = { [weak self, weak cell] in
+            guard let self, let id = cell?.textView.rowID, let row = rowsByID[id], row.collapsed else { return }
+            page.toggleFold(row)
+        }
         cell.onTextTap = { [weak self, weak cell] tap in
             guard let self, let id = cell?.textView.rowID else { return }
             tapped(tap, in: id)
@@ -1691,6 +1697,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             parts.append(row.collapsed
                 ? NSLocalizedString("Collapsed", comment: "VoiceOver: a bullet whose children are hidden")
                 : NSLocalizedString("Expanded", comment: "VoiceOver: a bullet whose children show"))
+        }
+        if row.todosTotal > 0 {
+            parts.append(String.localizedStringWithFormat(NSLocalizedString("%lld of %lld to-dos done", comment: "VoiceOver: progress of the to-dos below a bullet"), Int(row.todosDone), Int(row.todosTotal)))
         }
         if let kindOption = BlockKindOption(rawValue: row.kind), kindOption != .bullet {
             parts.append(kindOption.title)
@@ -2925,6 +2934,9 @@ final class RowCell: UICollectionViewCell {
     private let codeCard = UIView()
     private static let codeCardPad: CGFloat = 8
     private static let quoteTextIndent: CGFloat = 10
+    private let summary = RowSummaryView()
+    /// A tap on the number of children a fold hides.
+    var onUnfold: (() -> Void)?
     private var metrics: RowMetrics?
     private var row: RowView?
     private var depth = 0
@@ -3016,6 +3028,8 @@ final class RowCell: UICollectionViewCell {
         contentView.addSubview(codeCard)
         contentView.addSubview(textView)
         contentView.addSubview(note)
+        summary.addAction(UIAction { [weak self] _ in self?.onUnfold?() }, for: .touchUpInside)
+        contentView.addSubview(summary)
         marker.backgroundColor = FlowieTheme.accent
         marker.layer.cornerRadius = 1.5
         marker.isHidden = true
@@ -3105,6 +3119,8 @@ final class RowCell: UICollectionViewCell {
 
         picture.alpha = row.completed ? 0.55 : 1
         configurePicture(row.image)
+
+        summary.update(row: row, metrics: metrics, selecting: selecting)
 
         let topPad = metrics.topPad(for: row.kind)
         let firstLineOffset: CGFloat = row.kind == "code" ? Self.codeCardPad : 0
@@ -3353,8 +3369,14 @@ final class RowCell: UICollectionViewCell {
         case "code":
             return max(1, base - Self.codeCardPad * 2)
         default:
-            return max(1, base)
+            return max(1, base - summaryRoom(totalWidth: totalWidth, kind: kind))
         }
+    }
+
+    /// The end of the first line taken by the row's summary (none on a card or a picture).
+    private func summaryRoom(totalWidth: CGFloat, kind: String) -> CGFloat {
+        guard let metrics, kind != "quote", kind != "code", row?.image == nil else { return 0 }
+        return summary.room(in: totalWidth - metrics.textX(depth) - metrics.trailing, metrics: metrics)
     }
 
     private func textHeight(width: CGFloat) -> CGFloat {
@@ -3428,6 +3450,10 @@ final class RowCell: UICollectionViewCell {
             textView.frame = CGRect(x: x, y: y, width: innerWidth, height: textH)
             note.frame = CGRect(x: x, y: y + textH + noteGap, width: fullWidth, height: hasNote ? metrics.noteLineHeight : 0)
         }
+
+        let room = summaryRoom(totalWidth: bounds.width, kind: kind)
+        summary.isHidden = room == 0
+        summary.frame = CGRect(x: bounds.width - metrics.trailing - room, y: y, width: room, height: metrics.lineHeight(for: kind))
 
         let firstLineOffset: CGFloat = kind == "code" ? Self.codeCardPad : 0
         var resolvedBulletY = metrics.topPad(for: kind) + firstLineOffset + metrics.lineHeight(for: kind) / 2

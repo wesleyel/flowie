@@ -78,6 +78,13 @@ pub struct RowView {
     pub number: u32,
     /// The picture of an image row (`kind` is `image`; `text` is its caption).
     pub image: Option<ImageView>,
+    /// How many children unfolding this row shows; 0 while it is open, or has none
+    /// (`summary::RowSummary`, as the next two).
+    pub child_count: u32,
+    /// For an open row high on the page with several to-dos below it: how many are done, out
+    /// of how many (0 otherwise).
+    pub todos_done: u32,
+    pub todos_total: u32,
 }
 
 /// An image row's picture: where its file is and how big it is, known before the file is read

@@ -12,7 +12,9 @@ import FlowieFFI
 final class KeyboardBar: UIInputView {
     static let barHeight: CGFloat = 52
     private static let pillHeight: CGFloat = 44
-    private static let slimPillHeight: CGFloat = 42
+    private static let slimPillHeight: CGFloat = 44
+    /// How far the grid key's highlight stays inside the pill. The key itself fills its height.
+    private static let highlightInset: CGFloat = 3
 
     private weak var controller: OutlinePageController?
 
@@ -32,6 +34,7 @@ final class KeyboardBar: UIInputView {
     private let undoButton = UIButton(type: .system)
     private let gridButton = UIButton(type: .system)
     private let hideButton = UIButton(type: .system)
+    private let gridHighlight = UIView()
 
     private var softwareKeyboardDocked = true
     private var commandGridActive = false
@@ -111,7 +114,9 @@ final class KeyboardBar: UIInputView {
             id: "kb.grid",
             action: #selector(gridTapped)
         )
-        gridButton.layer.cornerCurve = .continuous
+        gridHighlight.layer.cornerCurve = .continuous
+        gridHighlight.isUserInteractionEnabled = false
+        addSubview(gridHighlight)
 
         configureSymbolButton(
             hideButton,
@@ -236,11 +241,11 @@ final class KeyboardBar: UIInputView {
 
     private func applyGridHighlight() {
         if commandGridActive {
-            gridButton.backgroundColor = FlowieTheme.accentSoft
+            gridHighlight.backgroundColor = FlowieTheme.accentSoft
             gridButton.tintColor = FlowieTheme.accent
             gridButton.accessibilityValue = NSLocalizedString("Selected", comment: "VoiceOver multi-select status")
         } else {
-            gridButton.backgroundColor = .clear
+            gridHighlight.backgroundColor = .clear
             gridButton.tintColor = readOnly ? FlowieTheme.faint : FlowieTheme.text
             gridButton.accessibilityValue = nil
         }
@@ -289,11 +294,7 @@ final class KeyboardBar: UIInputView {
                 let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale
                 let x1 = ((startX + CGFloat(idx + 1) * rawSlotW) * scale).rounded() / scale
                 let slotW = x1 - x0
-                let buttonFrame = CGRect(x: x0, y: y + 3, width: slotW, height: Self.pillHeight - 6)
-                key.frame = buttonFrame
-                if key === gridButton {
-                    key.layer.cornerRadius = (Self.pillHeight - 6) / 2
-                }
+                key.frame = CGRect(x: x0, y: y, width: slotW, height: Self.pillHeight)
             }
         } else {
             // Hardware keyboard slim mode: Complete, Outdent, Indent, ⊞, Hide Keyboard in one stable compact pill.
@@ -320,12 +321,11 @@ final class KeyboardBar: UIInputView {
                 let x0 = ((startX + CGFloat(idx) * rawSlotW) * scale).rounded() / scale
                 let x1 = ((startX + CGFloat(idx + 1) * rawSlotW) * scale).rounded() / scale
                 let slotW = x1 - x0
-                key.frame = CGRect(x: x0, y: y + 3, width: slotW, height: pillH - 6)
-                if key === gridButton {
-                    key.layer.cornerRadius = (pillH - 6) / 2
-                }
+                key.frame = CGRect(x: x0, y: y, width: slotW, height: pillH)
             }
         }
+        gridHighlight.frame = gridButton.frame.insetBy(dx: 0, dy: Self.highlightInset)
+        gridHighlight.layer.cornerRadius = gridHighlight.frame.height / 2
     }
 
     @objc private func outdentTapped() { controller?.outdent() }

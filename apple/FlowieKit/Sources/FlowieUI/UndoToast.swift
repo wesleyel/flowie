@@ -141,7 +141,7 @@ final class UndoToast: UIView {
         hideWork?.cancel()
         isHidden = false
         transform = alpha == 0 ? CGAffineTransform(translationX: 0, y: 12) : .identity
-        UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+        Motion.animate {
             self.alpha = 1
             self.transform = .identity
         }
@@ -155,9 +155,9 @@ final class UndoToast: UIView {
         hideWork?.cancel()
         hideWork = nil
         guard !isHidden else { return }
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState]) {
+        Motion.animate {
             self.alpha = 0
-        } completion: { _ in
+        } completion: {
             if self.alpha == 0 { self.isHidden = true }
         }
     }

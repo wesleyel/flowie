@@ -73,6 +73,7 @@ enum QuickAction {
 final class CaptureAppDelegate: NSObject, UIApplicationDelegate {
     /// CKSyncEngine hears of changes in iCloud through silent pushes (its own subscription).
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        SongFace.prepare()
         application.registerForRemoteNotifications()
         return true
     }

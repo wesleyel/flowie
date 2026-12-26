@@ -268,7 +268,7 @@ final class InlineCompletionView: UIView, UITableViewDataSource, UITableViewDele
         let count = items.count
         selectedIndex = ((selectedIndex + delta) % count + count) % count
         tableView.reloadData()
-        scrollToSelected(animated: true)
+        scrollToSelected(animated: !Motion.isReduced)
     }
 
     @discardableResult

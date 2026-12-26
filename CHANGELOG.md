@@ -82,6 +82,9 @@ Homebrew cask follows the newest version, including candidates.
   - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
   - **Inline query sources**: A fine line below a source name connects consecutive results from the same parent. Hover over the line to see the name.
 - **iOS**
+  - **Serif headings**: Page titles and headings use the same serif as the desktop app, with a Song face for Chinese. The Chinese font comes from Apple over Wi-Fi the first time; until then headings keep the system font.
+  - **Reduce Motion everywhere**: With Reduce Motion on, the sidebar, page slides, bars, calendar and undo message change at once instead of animating.
+  - **Easier to tap**: Calendar arrows, sidebar buttons and the keys above the keyboard have larger touch areas.
   - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
   - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.
 - **macOS**

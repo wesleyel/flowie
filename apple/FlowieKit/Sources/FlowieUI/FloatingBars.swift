@@ -49,7 +49,7 @@ struct FloatingPressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.pressAnimation, value: configuration.isPressed)
     }
 }
 
@@ -162,8 +162,8 @@ struct FloatingTopBar: View {
             .frame(height: max(128, safeAreaTop + Self.barHeight + 28))
             .allowsHitTesting(false)
         }
-        .animation(.easeOut(duration: 0.18), value: page.isEditing)
-        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
+        .animation(Motion.standardAnimation, value: page.isEditing)
+        .animation(Motion.standardAnimation, value: page.isSelecting)
         .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
             themeRevision = FlowieTheme.revision
         }
@@ -228,7 +228,7 @@ struct FloatingTopBar: View {
             HStack(spacing: 8) {
                 if showsSidebarButton {
                     Button {
-                        withAnimation(.snappy) { nav.sidebar.toggle() }
+                        withAnimation(Motion.slideAnimation) { nav.sidebar.toggle() }
                     } label: {
                         Image(systemName: "sidebar.leading")
                             .font(.system(size: 17, weight: .medium))
@@ -540,7 +540,7 @@ struct BottomNavigationPill: View {
                     .opacity(globalEditing ? 0 : 1)
                     .allowsHitTesting(!globalEditing)
                     .accessibilityHidden(globalEditing)
-                    .animation(.easeOut(duration: 0.18), value: globalEditing)
+                    .animation(Motion.standardAnimation, value: globalEditing)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
@@ -823,8 +823,8 @@ private struct ObservedBottomPill<DefaultContent: View, SelectionContent: View>:
                     .accessibilityHidden(yields)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: yields)
-        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
+        .animation(Motion.standardAnimation, value: yields)
+        .animation(Motion.standardAnimation, value: page.isSelecting)
     }
 }
 
@@ -913,7 +913,7 @@ struct PageMenuSheet: View {
                     if nav.canSplit {
                         Toggle(isOn: Binding(
                             get: { !nav.singlePane },
-                            set: { two in withAnimation(.snappy) { nav.singlePane = !two } }
+                            set: { two in withAnimation(Motion.slideAnimation) { nav.singlePane = !two } }
                         )) {
                             Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: "rectangle.split.2x1")
                         }

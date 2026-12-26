@@ -154,7 +154,7 @@ public struct CalendarPickerSheet: View {
                 VStack(spacing: 16) {
                     HStack {
                         Button {
-                            withAnimation(.snappy(duration: 0.2)) {
+                            withAnimation(Motion.standardAnimation) {
                                 displayedMonth.value.step(-1)
                             }
                         } label: {
@@ -165,6 +165,7 @@ public struct CalendarPickerSheet: View {
                                 .frame(width: 36, height: 36)
                                 .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
                                 .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
+                                .tapTarget()
                         }
                         .accessibilityLabel(NSLocalizedString("Previous Month", comment: "Calendar month navigation button"))
 
@@ -173,7 +174,7 @@ public struct CalendarPickerSheet: View {
                         Button {
                             let parts = today.split(separator: "-").compactMap { Int($0) }
                             if parts.count == 3 {
-                                withAnimation(.snappy(duration: 0.2)) {
+                                withAnimation(Motion.standardAnimation) {
                                     displayedMonth.value = YearMonth(year: parts[0], month: parts[1])
                                 }
                             }
@@ -181,13 +182,14 @@ public struct CalendarPickerSheet: View {
                             Text(monthTitle)
                                 .font(.headline)
                                 .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                                .tapTarget()
                         }
                         .buttonStyle(.plain)
 
                         Spacer()
 
                         Button {
-                            withAnimation(.snappy(duration: 0.2)) {
+                            withAnimation(Motion.standardAnimation) {
                                 displayedMonth.value.step(1)
                             }
                         } label: {
@@ -198,6 +200,7 @@ public struct CalendarPickerSheet: View {
                                 .frame(width: 36, height: 36)
                                 .background(Circle().fill(Color(uiColor: FlowieTheme.surface)))
                                 .overlay(Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1))
+                                .tapTarget()
                         }
                         .accessibilityLabel(NSLocalizedString("Next Month", comment: "Calendar month navigation button"))
                     }

@@ -137,13 +137,13 @@ struct RowMetrics: Equatable {
         let baseLineHeight: CGFloat = compact ? 21 : 26
         font = body.scaledFont(for: .systemFont(ofSize: basePointSize), compatibleWith: traits)
         lineHeight = ceil(body.scaledValue(for: baseLineHeight, compatibleWith: traits))
-        h1Font = body.scaledFont(for: .systemFont(ofSize: compact ? 22 : 24, weight: .bold), compatibleWith: traits)
+        h1Font = body.scaledFont(for: FlowieTheme.headingFont(ofSize: compact ? 22 : 24), compatibleWith: traits)
         h1LineHeight = ceil(body.scaledValue(for: compact ? 28 : 30, compatibleWith: traits))
         h1TopPad = ceil(body.scaledValue(for: compact ? 5 : 6, compatibleWith: traits))
-        h2Font = body.scaledFont(for: .systemFont(ofSize: compact ? 18 : 20, weight: .semibold), compatibleWith: traits)
+        h2Font = body.scaledFont(for: FlowieTheme.headingFont(ofSize: compact ? 18 : 20), compatibleWith: traits)
         h2LineHeight = ceil(body.scaledValue(for: compact ? 24 : 26, compatibleWith: traits))
         h2TopPad = ceil(body.scaledValue(for: compact ? 4 : 5, compatibleWith: traits))
-        h3Font = body.scaledFont(for: .systemFont(ofSize: compact ? 16 : 18, weight: .semibold), compatibleWith: traits)
+        h3Font = body.scaledFont(for: FlowieTheme.headingFont(ofSize: compact ? 16 : 18), compatibleWith: traits)
         h3LineHeight = ceil(body.scaledValue(for: compact ? 22 : 24, compatibleWith: traits))
         h3TopPad = ceil(body.scaledValue(for: compact ? 3 : 4, compatibleWith: traits))
         codeFont = .monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
@@ -705,7 +705,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         collectionView.layoutIfNeeded()
         guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame, !frame.intersects(visibleRect) else { return }
         placing = true
-        collectionView.scrollToItem(at: path, at: .centeredVertically, animated: true)
+        collectionView.scrollToItem(at: path, at: .centeredVertically, animated: !Motion.isReduced)
         placing = false
     }
 
@@ -927,7 +927,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 // screen stay where they are.
                 keepingTopRow { applySnapshot(reconfigure: changed, animated: false) }
             } else {
-                applySnapshot(reconfigure: changed, animated: true)
+                applySnapshot(reconfigure: changed, animated: !Motion.isReduced)
             }
             refreshGuides()
         case .content(let ids):
@@ -2507,7 +2507,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             updateEditingBottomInsets()
             if (wasHidden || abs(completionView.bounds.height - previousHeight) > 0.5),
                let index = indexByID[row.id] {
-                scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: true)
+                scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: !Motion.isReduced)
             }
         }
     }
@@ -4013,18 +4013,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
 
     private func journalFonts(traits: UITraitCollection) -> (title: UIFont, subtitle: UIFont) {
         let largeMetrics = UIFontMetrics(forTextStyle: .largeTitle)
-        let baseDesc = UIFont.systemFont(ofSize: 31, weight: .semibold).fontDescriptor
-        let baseSerif = baseDesc.withDesign(.serif) ?? baseDesc
-        let cjkCascade: [UIFontDescriptor] = [
-            UIFontDescriptor(fontAttributes: [.name: "STSongti-SC-Bold"]),
-            UIFontDescriptor(fontAttributes: [
-                .family: "Songti SC",
-                .traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold],
-            ]),
-            UIFontDescriptor(fontAttributes: [.name: "STSong"]),
-        ]
-        let serifDesc = baseSerif.addingAttributes([.cascadeList: cjkCascade])
-        let titleFont = largeMetrics.scaledFont(for: UIFont(descriptor: serifDesc, size: 31), compatibleWith: traits)
+        let titleFont = largeMetrics.scaledFont(for: FlowieTheme.headingFont(ofSize: 31), compatibleWith: traits)
         let subMetrics = UIFontMetrics(forTextStyle: .footnote)
         let subFont = subMetrics.scaledFont(for: .monospacedDigitSystemFont(ofSize: 13, weight: .regular), compatibleWith: traits)
         return (titleFont, subFont)
@@ -4032,7 +4021,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
 
     private func bulletFonts(traits: UITraitCollection) -> (title: UIFont, lineHeight: CGFloat, dot: CGFloat, note: UIFont) {
         let titleMetrics = UIFontMetrics(forTextStyle: .title1)
-        let titleFont = titleMetrics.scaledFont(for: .systemFont(ofSize: 28, weight: .bold), compatibleWith: traits)
+        let titleFont = titleMetrics.scaledFont(for: FlowieTheme.headingFont(ofSize: 28), compatibleWith: traits)
         let lineHeight = ceil(titleMetrics.scaledValue(for: 34, compatibleWith: traits))
         let dot = ceil(titleMetrics.scaledValue(for: 11, compatibleWith: traits))
         let noteFont = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .italicSystemFont(ofSize: 14), compatibleWith: traits)

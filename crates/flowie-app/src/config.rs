@@ -720,6 +720,32 @@ mod tests {
         assert_eq!(reloaded.agent_remote_servers, cfg.agent_remote_servers);
     }
 
+    /// Every setting 1.2.3 wrote, none at its default: upgrading must neither drop nor change one.
+    #[test]
+    fn settings_from_1_2_3_survive_a_rewrite() {
+        let old = serde_json::json!({
+            "theme": "dark", "light_theme": "my-paper", "dark_theme": "my-night", "accent": "#336699",
+            "fonts": { "ui": "Inter", "content": "Songti SC", "mono": "Menlo", "ui_size": 14, "content_size": 17 },
+            "themes": [{ "id": "my-paper", "name": "My Paper", "colors": { "bg": "#fffef8" }, "unknown": [1, 2] }],
+            "bindings": [
+                { "shortcut_id": "toggle_completed", "chord": "cmd-d", "when": "Outline", "target": { "kind": "command", "id": "outline.toggle_completed" } },
+                { "shortcut_id": "bold", "chord": "cmd-b" }
+            ],
+            "quick_capture_hotkey": "",
+            "author": { "id": "8c0e8f5e-7d1c-4f0c-9a43-0d6f2f5d0a11", "name": "Me" },
+            "agent": "read-write", "agent_follow_edits": false,
+            "agent_image_folder": { "path": "/Users/me/Pictures", "bookmark": "00ab7f" },
+            "content_width": "full", "line_spacing": "relaxed", "math_align": "left",
+            "sidebar_open": true, "sidebar_width": 300, "sidebar_starred_collapsed": true, "sidebar_outline_collapsed": true,
+            "language": "zh-CN", "smooth_scroll": false, "seen_version": "1.2.3", "whats_new_after_updates": false,
+            "auto_check_updates": false, "update_prereleases": true, "skipped_update_version": "1.2.2",
+            "close_action": "tray", "paragraph_enter": "split", "typewriter_mode": true,
+            "sync": { "enabled": true, "icloud": false, "server": "https://sync.example.com", "token": "secret" }
+        });
+        let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&cfg).unwrap(), old);
+    }
+
     #[test]
     fn legacy_keys_migrate_into_unified_rules() {
         let raw = r#"{"keys":{"bold":["cmd-b"],"italic":[],"page-back":["mouse-back","cmd-alt-left"]}}"#;

@@ -5,7 +5,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, point, prelude::*, px, App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, SharedString, StyleRefinement, Window,
+    canvas, div, point, prelude::*, px, App, ElementId, Hsla, IntoElement, PathBuilder, Pixels, ScrollHandle, SharedString,
+    StyleRefinement, Window,
 };
 
 use crate::ui::icons::icon;
@@ -80,12 +81,6 @@ impl Choice {
         self.swatch = Some(Swatch { color, second: None });
         self
     }
-
-    /// A dot split diagonally: `color` above, `second` below.
-    pub fn split_swatch(mut self, color: Hsla, second: Hsla) -> Self {
-        self.swatch = Some(Swatch { color, second: Some(second) });
-        self
-    }
 }
 
 type OnSelect = Rc<dyn Fn(&SharedString, &mut Window, &mut App) + 'static>;
@@ -95,6 +90,7 @@ pub struct ChoiceList {
     id: ElementId,
     choices: Vec<Choice>,
     selected: SharedString,
+    preview: Option<(Option<usize>, ScrollHandle)>,
     max_height: Pixels,
     row_radius: Option<Pixels>,
     empty: Option<SharedString>,
@@ -108,6 +104,7 @@ impl ChoiceList {
             id: id.into(),
             choices: Vec::new(),
             selected: selected.into(),
+            preview: None,
             max_height: px(220.),
             row_radius: None,
             empty: None,
@@ -118,6 +115,12 @@ impl ChoiceList {
 
     pub fn choices(mut self, choices: impl IntoIterator<Item = Choice>) -> Self {
         self.choices.extend(choices);
+        self
+    }
+
+    /// Keyboard focus is independent from the checkmark for the saved choice.
+    pub fn preview(mut self, index: Option<usize>, scroll: &ScrollHandle) -> Self {
+        self.preview = Some((index, scroll.clone()));
         self
     }
 
@@ -150,12 +153,16 @@ impl Styled for ChoiceList {
 }
 
 impl RenderOnce for ChoiceList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let row_h = theme.control.large;
+        let narrow = f32::from(window.viewport_size().width) < 580. * theme.ui_scale;
+        let row_h = if narrow { theme.control.large.max(px(38.)) } else { theme.control.large };
+        let preview = self.preview.as_ref().and_then(|(cursor, _)| *cursor);
         let check = f32::from(theme.control.icon_small);
         let mut base = v_flex()
             .id(self.id)
+            .min_w_0()
+            .when_some(self.preview, |d, (_, scroll)| d.track_scroll(&scroll))
             .max_h(self.max_height)
             .overflow_y_scroll()
             // GPUI scrolls every scroll container under the cursor; blocking the
@@ -177,6 +184,7 @@ impl RenderOnce for ChoiceList {
         let swatch_size = px(12. * theme.ui_scale);
         base.children(self.choices.into_iter().enumerate().map(|(ix, choice)| {
             let on = choice.value == selected;
+            let focused = preview.map_or(on, |i| i == ix);
             let handler = self.on_select.clone();
             let value = choice.value.clone();
             h_flex()
@@ -187,8 +195,8 @@ impl RenderOnce for ChoiceList {
                 .gap_2()
                 .rounded(row_radius)
                 .cursor_pointer()
-                .when(on, |d| d.bg(theme.colors.row_selected))
-                .when(!on, |d| d.hover(|s| s.bg(theme.colors.hover)))
+                .when(focused, |d| d.bg(theme.colors.row_selected))
+                .when(!focused, |d| d.hover(|s| s.bg(theme.colors.hover)))
                 .child(div().flex_none().w(px(check)).when(on, |d| d.child(icon("check", check, theme.colors.accent))))
                 .when_some(choice.swatch, |d, s| d.child(s.dot(swatch_size, theme.colors.border)))
                 .child(

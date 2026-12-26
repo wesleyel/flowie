@@ -6,7 +6,7 @@ use flowie_sync::http::HttpBackend;
 use gpui::App;
 
 use super::{DriverStatus, SyncBackend, SyncStatus, SyncTone};
-use flowie_ui::config::SyncConfig;
+use crate::config::SyncConfig;
 use flowie_ui::i18n::t;
 
 fn access_text(access: &Access) -> String {

@@ -6,13 +6,14 @@ use gpui::Context;
 use super::command_host::to_shell_route;
 use super::{AppShell, PendingWindowOp};
 use crate::actions::keymap::KeymapEngine;
+use crate::command_schema::SettingsTabId;
 use crate::commands::ShellRoute;
+use crate::config::CloseAction;
 use crate::page::{PageEvent, PageRoute};
+use crate::services::config_store::ConfigEvent;
 use crate::services::file_service::{FileEvent, PreparedPackage, StorageHealth};
 use crate::services::session::SessionEvent;
 use crate::shell::overlay_stack::OverlayAction;
-use flowie_ui::command_schema::SettingsTabId;
-use flowie_ui::config::{CloseAction, ConfigEvent};
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform;
 use flowie_ui::ui::theme::ThemeRegistry;
@@ -107,15 +108,6 @@ impl AppShell {
                     Err(msg) => self.show_toast(msg, cx),
                 }
             }
-            FileEvent::ImagesLoaded(loaded) => {
-                if loaded.is_empty() {
-                    return;
-                }
-                let bytes: Vec<Vec<u8>> = loaded.iter().map(|(_, b)| b.clone()).collect();
-                self.page_host.update(cx, |ph, cx| {
-                    ph.node_page.update(cx, |np, cx| np.insert_images(bytes, None, None, cx));
-                });
-            }
             FileEvent::ExportFinished(res) => match res {
                 Ok(msg) | Err(msg) => self.show_toast(msg.clone(), cx),
             },
@@ -172,8 +164,8 @@ impl AppShell {
                 self.pending_ops.push(PendingWindowOp::OpenContextMenu { anchor: *anchor, root: *root, ids: ids.clone() });
                 cx.notify();
             }
-            PageEvent::OpenFormatMenu { anchor, node: _, sel } => {
-                self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor: *anchor, sel: sel.clone() });
+            PageEvent::OpenFormatMenu { anchor, node, sel } => {
+                self.pending_ops.push(PendingWindowOp::OpenFormatMenu { anchor: *anchor, node: Some(*node), sel: sel.clone() });
                 cx.notify();
             }
             PageEvent::ShowImagePreview { key } => {
@@ -282,7 +274,7 @@ impl AppShell {
                         store.update(cx, |c| c.close_action = CloseAction::Quit);
                     });
                 }
-                if self.flush(cx).is_ok() {
+                if self.flush_for_quit(cx).is_ok() {
                     cx.quit();
                 }
             }

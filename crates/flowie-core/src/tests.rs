@@ -961,6 +961,50 @@ fn mirrors_show_and_edit_source() {
 }
 
 #[test]
+fn rename_default_links_preserves_uuid_spelling_aliases_and_history() {
+    let target = NodeId(0xc239_e043_175d_4aa2_8788_a118_eaf4_eb92);
+    let (body, note, alias) = (NodeId(10), NodeId(11), NodeId(12));
+    let dashed = uuid::Uuid::from_u128(target.0).hyphenated().to_string();
+    let upper = target.to_string().to_ascii_uppercase();
+    let upper_dashed = dashed.to_ascii_uppercase();
+    let body_text = |stem: &str, full: &str| {
+        format!("[{stem}](flowie:{target}) [{full}](flowie:{dashed}) [Alias](flowie:{upper}) [Alpha](flowie:{alias})")
+    };
+    let note_text =
+        |stem: &str, full: &str| format!("[{stem}](flowie:{upper}) [{full}](flowie:{upper_dashed}) [Alpha](https://example.org/{upper})");
+    let fixed = format!("[Custom](flowie:{dashed}) `[Alpha](flowie:{upper})` [Alpha](flowie:123)");
+    let (old, new) = ("Alpha: details", "Beta: revised");
+    let mut root = Node::new(target, ROOT, "a0".into());
+    root.text = old.into();
+    let mut a = Node::new(body, ROOT, "a1".into());
+    a.text = body_text("Alpha", old);
+    let mut b = Node::new(note, ROOT, "a2".into());
+    b.note = note_text("Alpha", old);
+    let mut c = Node::new(alias, ROOT, "a3".into());
+    c.text = fixed.clone();
+    let mut tree = Tree::from_nodes([root, a, b, c]);
+    let check = |t: &Tree, stem: &str, full: &str| {
+        assert_eq!(t.backlinks(target), [body, note, alias]);
+        assert_eq!(t.node(target).text, full);
+        assert_eq!(t.node(body).text, body_text(stem, full));
+        assert_eq!(t.node(note).note, note_text(stem, full));
+        assert_eq!(t.node(alias).text, fixed);
+    };
+    check(&tree, "Alpha", old);
+    let (old_stem, old_full) = markup::default_link_labels_for_text(old);
+    let (new_stem, new_full) = markup::default_link_labels_for_text(new);
+    tree.set_text(target, new);
+    let changed = tree.sync_default_link_labels(target, &old_stem, &old_full, &new_stem, &new_full);
+    check(&tree, "Beta", new);
+    assert_eq!(changed, [body, note]);
+    let changes = tree.take_journal();
+    let redo = tree.revert(&changes);
+    check(&tree, "Alpha", old);
+    tree.revert(&redo);
+    check(&tree, "Beta", new);
+}
+
+#[test]
 fn link_and_mirror_index_follow_every_mutation() {
     let (mut t, [a, b, c, _d]) = sample();
     // text and note both count, once per source node; code spans don't
@@ -1764,26 +1808,39 @@ fn index_in_parent_binary_search_matches_positions_for_many_siblings() {
 #[test]
 fn rename_tag_rewrites_whole_tags_everywhere_case_insensitively() {
     let mut t = Tree::new();
-    let a = t.create_at(ROOT, 0, "plan #Work and #work/sub, not #workday");
+    let a = t.create_at(ROOT, 0, "plan #Work and #work/sub and #work/sub/deep, not #workday or #other/work");
     let b = t.create_at(ROOT, 1, "`#work` in code stays; email a@work.com stays");
     t.set_note(b, "note #WORK");
-    let c = t.create_at(ROOT, 2, "@ann meets @Ann");
-    let untouched = t.create_at(ROOT, 3, "nothing here");
+    let c = t.create_at(ROOT, 2, "@ann meets @Ann and @ann/team");
+    let d = t.create_at(ROOT, 3, "中文 #父 #父/子 #父/子/孙 不改 #父亲");
+    let untouched = t.create_at(ROOT, 4, "nothing here");
 
-    assert_eq!(t.tag_usage("#work"), (2, 2));
+    // Exact tag_ranges preserves strict equality, while tag_usage / rename_tag include `#` descendants.
+    assert_eq!(crate::markup::tag_ranges(&t.node(a).text, "#work").len(), 1);
+    assert_eq!(t.tag_usage("#work"), (4, 2));
     assert_eq!(t.tag_usage("@ann"), (2, 1));
+    assert_eq!(t.tag_usage("#父"), (3, 1));
+    assert_eq!(t.tag_usage("#父/子"), (2, 1));
 
     let mut changed = t.rename_tag("#work", "#job");
     changed.sort();
     let mut want = vec![a, b];
     want.sort();
     assert_eq!(changed, want);
-    assert_eq!(t.node(a).text, "plan #job and #work/sub, not #workday");
+    assert_eq!(t.node(a).text, "plan #job and #job/sub and #job/sub/deep, not #workday or #other/work");
     assert_eq!(t.node(b).text, "`#work` in code stays; email a@work.com stays");
     assert_eq!(t.node(b).note, "note #job");
     assert_eq!(t.node(untouched).text, "nothing here");
 
+    // Mid-level rename rewrites only that subtree, leaving parent untouched.
+    assert_eq!(t.rename_tag("#父/子", "#父/新子"), vec![d]);
+    assert_eq!(t.node(d).text, "中文 #父 #父/新子 #父/新子/孙 不改 #父亲");
+    // Root-level CJK parent rename cascades to all descendants without touching `#父亲`.
+    assert_eq!(t.rename_tag("#父", "#项目"), vec![d]);
+    assert_eq!(t.node(d).text, "中文 #项目 #项目/新子 #项目/新子/孙 不改 #父亲");
+
+    // @mention remains exact-match only.
     assert_eq!(t.rename_tag("@ann", "@anna"), vec![c]);
-    assert_eq!(t.node(c).text, "@anna meets @anna");
+    assert_eq!(t.node(c).text, "@anna meets @anna and @ann/team");
     assert!(t.rename_tag("#missing", "#other").is_empty());
 }

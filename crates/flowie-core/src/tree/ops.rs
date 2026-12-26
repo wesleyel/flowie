@@ -530,7 +530,8 @@ impl Tree {
     pub fn tag_usage(&self, tag: &str) -> (usize, usize) {
         let (mut uses, mut bullets) = (0, 0);
         for n in self.nodes().filter(|n| n.mirror == ROOT) {
-            let found = crate::markup::tag_ranges(&n.text, tag).len() + crate::markup::tag_ranges(&n.note, tag).len();
+            let found = crate::markup::tag_hierarchy_prefix_ranges(&n.text, tag).len()
+                + crate::markup::tag_hierarchy_prefix_ranges(&n.note, tag).len();
             if found > 0 {
                 uses += found;
                 bullets += 1;

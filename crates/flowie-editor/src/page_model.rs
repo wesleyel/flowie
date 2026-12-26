@@ -15,6 +15,12 @@ use crate::display_pos::DisplayPos;
 use crate::row_find::find_live_row_in_search;
 use crate::state::BlockSel;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageDepthStep {
+    More,
+    Less,
+}
+
 #[derive(Default)]
 pub struct PageModel {
     /// The bullet the page is zoomed into (`ROOT` for Home).
@@ -71,6 +77,97 @@ impl DisplaySplice {
 impl PageModel {
     pub fn new(zoom: NodeId) -> PageModel {
         PageModel { zoom, ..PageModel::default() }
+    }
+
+    /// A projected page has no local fold flags of its own. Search has a separate,
+    /// transient expansion set. Do not write through either into the stored outline.
+    pub fn can_step_depth(&self, tree: &Tree) -> bool {
+        self.query.is_empty() && !self.zoom.is_virtual() && tree.get(self.zoom).is_some_and(|n| n.mirror == ROOT)
+    }
+
+    /// Walk the live page, not a possibly stale display snapshot. A step inward opens
+    /// each visible folded branch just one level; a step outward closes only parents
+    /// at the deepest open level, never reopening a shallower manually folded branch.
+    pub fn step_depth(&self, tree: &mut Tree, step: PageDepthStep, hide_completed: bool) -> bool {
+        if !self.can_step_depth(tree) {
+            return false;
+        }
+        let visible = |id| !hide_completed || !tree.content(id).completed;
+        let has_children = |id| tree.children(tree.source(id)).iter().copied().any(visible);
+        let mut open = Vec::new();
+        let mut close = Vec::new();
+        let mut deepest = 0;
+        let mut stack = vec![(self.zoom, 0usize)];
+        while let Some((parent, depth)) = stack.pop() {
+            for &id in tree.children(parent) {
+                if !visible(id) || !has_children(id) {
+                    continue;
+                }
+                // A mirror owns its fold, but all projected descendants share source
+                // records. Reveal the existing projection as a unit without editing it.
+                let local = tree.node(id).mirror == ROOT;
+                if tree.node(id).collapsed {
+                    if step == PageDepthStep::More {
+                        open.push(id);
+                        if local {
+                            // Opening a manually folded branch can otherwise expose
+                            // arbitrarily many old open levels in a single step.
+                            close.extend(
+                                tree.children(id).iter().copied().filter(|&c| visible(c) && !tree.node(c).collapsed && has_children(c)),
+                            );
+                        }
+                    }
+                    continue;
+                }
+                if step == PageDepthStep::Less && depth >= deepest {
+                    if depth > deepest {
+                        close.clear();
+                        deepest = depth;
+                    }
+                    close.push(id);
+                }
+                if local {
+                    stack.push((id, depth + 1));
+                }
+            }
+        }
+        // Some ostensibly hidden children are already open in a mirror. Their
+        // flags are shared: never hide an existing projection on a "more" step.
+        if step == PageDepthStep::More && !close.is_empty() && !self.virtual_rows.is_empty() {
+            let projected: NodeIdSet = self.virtual_rows.iter().map(|&id| tree.resolve(id)).collect();
+            close.retain(|id| !projected.contains(id));
+        }
+        let changed = !open.is_empty() || !close.is_empty();
+        for id in close {
+            tree.set_collapsed(id, true);
+        }
+        for id in open {
+            tree.set_collapsed(id, false);
+        }
+        changed
+    }
+
+    /// At most one locally owned level disappears per step. Find its parent by
+    /// occurrence, not by following a projected row back to its source page.
+    pub fn folded_parent(&self, id: NodeId, tree: &Tree) -> Option<NodeId> {
+        let ix = self.row_index(id)?;
+        let mut depth = self.rows[ix].depth;
+        let mut folded = None;
+        for row in self.rows[..ix].iter().rev() {
+            if row.depth >= depth {
+                continue;
+            }
+            // A source on this page may fold the projected parent too. Walk
+            // through the virtual path until we reach its owning mirror.
+            if tree.get(row.id).is_some_and(|n| n.collapsed) {
+                folded = Some(row.id);
+            }
+            if !row.id.is_virtual() {
+                break;
+            }
+            depth = row.depth;
+        }
+        folded
     }
 
     /// The live row index of bullet `id`.

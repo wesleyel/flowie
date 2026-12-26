@@ -4,7 +4,17 @@ on:
   pull_request:
     paths:
       - 'docker/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'crates/flowie-server/**'
+      - 'crates/flowie-sync/**'
+      - 'crates/flowie-core/**'
+      - 'crates/midrank/**'
+      - 'crates/outlinemd/**'
+      - 'crates/treeloom/**'
+      - 'crates/*/Cargo.toml'
+      - 'xtask/**'
       - '.github/workflows/docker.yml'
   push:
     branches: [main]
@@ -12,12 +22,14 @@ on:
       - 'docker/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'crates/flowie-server/**'
       - 'crates/flowie-sync/**'
       - 'crates/flowie-core/**'
       - 'crates/midrank/**'
       - 'crates/outlinemd/**'
       - 'crates/treeloom/**'
+      - 'crates/*/Cargo.toml'
       - 'xtask/**'
       - '.github/workflows/docker.yml'
     tags:
@@ -38,6 +50,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
     permissions:
       contents: read
       packages: write
@@ -54,12 +67,22 @@ jobs:
         id: repo
         run: echo "image=${REGISTRY}/$(echo "${GITHUB_REPOSITORY}-server" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
+      - name: Read Rust toolchain version
+        id: toolchain
+        run: |
+          version=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          if [[ -z "$version" ]]; then
+            echo "::error::Failed to parse channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "rust_version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -67,7 +90,7 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.repo.outputs.image }}
           tags: |
@@ -75,16 +98,17 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref, '-rc.') }}
             type=semver,pattern={{major}},enable=${{ !contains(github.ref, '-rc.') }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.') }}
 
       - name: Build and push by digest
         if: github.event_name != 'pull_request'
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: |
+            RUST_VERSION=${{ steps.toolchain.outputs.rust_version }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ steps.repo.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.slug }}
@@ -92,11 +116,13 @@ jobs:
 
       - name: Build and smoke-test PR image
         if: github.event_name == 'pull_request' && matrix.slug == 'amd64'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: |
+            RUST_VERSION=${{ steps.toolchain.outputs.rust_version }}
           load: true
           tags: flowie-server:pr-check
           cache-from: type=gha,scope=docker-${{ matrix.slug }}
@@ -126,9 +152,12 @@ jobs:
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - name: Set lowercase image name
         id: repo
@@ -142,18 +171,39 @@ jobs:
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check if tag is the highest stable release
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.')
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          is_latest=false
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            highest=$({
+              printf '%s\n' "$GITHUB_REF_NAME"
+              gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+                --jq '.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name'
+              gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+                --jq '.[].ref | sub("^refs/tags/"; "") | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))'
+            } | sort -V | tail -n 1)
+            if [[ "$highest" == "$GITHUB_REF_NAME" ]]; then
+              is_latest=true
+            fi
+          fi
+          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.repo.outputs.image }}
           tags: |
@@ -161,16 +211,33 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref, '-rc.') }}
             type=semver,pattern={{major}},enable=${{ !contains(github.ref, '-rc.') }}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-rc.') }}
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
 
       - name: Create and push manifest list
+        id: manifest
         run: |
           TAGS=()
+          FIRST_TAG=""
           while IFS= read -r tag; do
-            [ -n "$tag" ] && TAGS+=(-t "$tag")
+            if [ -n "$tag" ]; then
+              TAGS+=(-t "$tag")
+              if [ -z "$FIRST_TAG" ]; then
+                FIRST_TAG="$tag"
+              fi
+            fi
           done < <(printf '%s\n' "${{ steps.meta.outputs.tags }}")
           SOURCES=()
           for f in /tmp/digests/*; do
             SOURCES+=("${{ steps.repo.outputs.image }}@sha256:$(basename "$f")")
           done
           docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
+          digest="sha256:$(docker buildx imagetools inspect "$FIRST_TAG" --raw | sha256sum | awk '{print $1}')"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance for Docker image
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ${{ steps.repo.outputs.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

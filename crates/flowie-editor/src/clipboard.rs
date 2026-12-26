@@ -41,56 +41,7 @@ pub fn inside_math_span(raw: &str, sel: &std::ops::Range<usize>, is_code: bool) 
             }
         }
     }
-    // Check unclosed `$` or `$$` before `sel.start`.
-    let limit = raw.floor_char_boundary(sel.start.min(raw.len()));
-    let mut i = 0;
-    let mut open_display = false;
-    let mut open_inline = false;
-    while i < limit {
-        if let Some(sp) = parsed.spans.iter().find(|sp| {
-            sp.range.start == i
-                && matches!(
-                    sp.kind,
-                    flowie_core::markup::SpanKind::Math { .. }
-                        | flowie_core::markup::SpanKind::Code
-                        | flowie_core::markup::SpanKind::Escape
-                )
-        }) {
-            if !matches!(sp.kind, flowie_core::markup::SpanKind::Escape) {
-                open_inline = false;
-            }
-            i = sp.range.end;
-            continue;
-        }
-        let rest = &raw[i..limit];
-        if rest.starts_with("$$") {
-            open_display = !open_display;
-            open_inline = false;
-            i += 2;
-            continue;
-        }
-        let c = rest.chars().next().unwrap();
-        if !open_display {
-            if c == '`' {
-                return false;
-            }
-            if c == '$' {
-                let after = rest[1..].chars().next();
-                if open_inline {
-                    open_inline = false;
-                } else if after.is_none_or(|ch| !ch.is_whitespace() && ch != '$') {
-                    open_inline = true;
-                }
-                i += 1;
-                continue;
-            }
-            if c == '\n' {
-                open_inline = false;
-            }
-        }
-        i += c.len_utf8();
-    }
-    open_display || open_inline
+    crate::math_context::inside_unclosed_math(raw, sel.start, &parsed)
 }
 
 pub fn is_structured_outline_text(text: &str) -> bool {
@@ -125,6 +76,24 @@ mod tests {
     use flowie_core::BlockKind;
 
     use super::*;
+
+    #[test]
+    fn literal_dollar_in_a_price_does_not_capture_enter_or_paste() {
+        let raw = "只要$1,234.50元即可";
+        assert!(!inside_math_span(raw, &(raw.len()..raw.len()), false));
+    }
+
+    #[test]
+    fn literal_dollar_in_a_markdown_target_does_not_capture_enter_or_paste() {
+        let raw = "[Docs](https://host/$path) now";
+        assert!(!inside_math_span(raw, &(raw.len()..raw.len()), false));
+    }
+
+    #[test]
+    fn literal_dollar_in_a_bare_url_does_not_capture_enter_or_paste() {
+        let raw = "https://host/$path now";
+        assert!(!inside_math_span(raw, &(raw.len()..raw.len()), false));
+    }
 
     #[test]
     fn items_to_plain_text_strips_prefixes_and_markup_and_includes_notes() {

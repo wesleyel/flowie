@@ -8,10 +8,11 @@ use gpui::{AppContext as _, Context, Entity, IntoElement, Render, TestAppContext
 use serde_json::json;
 
 use super::{BlockSel, Edit, NodePage, Target};
+use crate::command_schema::CommandId;
+use crate::config::AppConfig;
 use crate::page::Page;
+use crate::services::config_store::ConfigStore;
 use crate::services::session::DocumentSession;
-use flowie_ui::command_schema::CommandId;
-use flowie_ui::config::{AppConfig, ConfigStore};
 
 struct Root;
 
@@ -85,7 +86,7 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
         p.submit_search(cx);
         p.set_query("item 4096".into(), cx);
         assert!(p.search_task.is_some());
-        assert!(!p.submit_search_when_ready);
+        assert!(p.pending_find.is_none());
         p.submit_search(cx);
     });
     // A mutation between dispatch and completion invalidates even a partially scanned subtree.
@@ -96,6 +97,639 @@ fn search_latest_input_and_submit_share_the_same_results(cx: &mut TestAppContext
         assert_eq!(p.editing_node(), Some(NodeId(10)));
         assert!(p.search_task.is_none());
     });
+}
+
+#[gpui::test]
+fn page_find_refinement_discards_stale_results_before_submitting(cx: &mut TestAppContext) {
+    use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
+    use flowie_core::{flatten, SearchRole};
+
+    for change in ["revision", "tree", "rows"] {
+        let mut tree = large_test_tree();
+        tree.set_text(NodeId(1), "unrelated");
+        let last = NodeId(LARGE_OUTLINE as u128);
+        tree.set_text(last, "item needle");
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+        page.update(cx, |p, cx| p.set_query("item".into(), cx));
+        cx.run_until_parked();
+        page.update(cx, |p, cx| {
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+            assert!(p.last_completed_search.is_some());
+            p.set_query("item missing".into(), cx);
+            p.submit_search(cx);
+            p.set_query("item needle".into(), cx);
+            assert!(p.pending_find.is_none());
+            p.submit_search(cx);
+            assert!(p.search_task.is_some() && p.pending_find.is_some());
+            assert_eq!(p.editing_node(), None);
+            assert_eq!(p.model.rows.len(), LARGE_OUTLINE - 1);
+
+            // No session event: the scheduled worker itself must spot the invalidation.
+            match change {
+                "revision" => session.update(cx, |s, _| {
+                    s.ws.tree.set_text(NodeId(1), "item needle");
+                }),
+                "tree" => session.update(cx, |s, _| {
+                    let mut replacement = large_test_tree();
+                    replacement.set_text(NodeId(1), "item needle");
+                    replacement.set_text(last, "item needle");
+                    assert_eq!(replacement.revision(), s.ws.tree.revision());
+                    assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                    s.ws.tree = replacement;
+                }),
+                _ => {
+                    let mut rows = p.model.rows.clone();
+                    rows.last_mut().unwrap().role = SearchRole::Ancestor;
+                    p.apply_rows(rows, false, false, cx);
+                }
+            }
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            let expected = flatten(&session.read(cx).ws.tree, ROOT, &p.view_options(cx));
+            assert_eq!(p.model.rows, expected, "{change}");
+            assert_eq!(p.editing_node(), Some(if change == "rows" { last } else { NodeId(1) }), "{change}");
+            assert!(p.search_task.is_none() && p.pending_find.is_none());
+        });
+    }
+}
+
+fn active_find_window(cx: &mut TestAppContext) -> gpui::WindowHandle<Root> {
+    // Focus in a headless GPUI field does not imply OS window activation.
+    let window = cx.add_window(|_, _| Root);
+    window.update(cx, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    assert!(window.update(cx, |_, window, _| window.is_window_active()).unwrap());
+    window
+}
+
+// Opt into a 65,536-row sample with FLOWIE_MEASURE_FIND=1 and --nocapture.
+#[gpui::test]
+fn page_find_broad_refinement_and_early_next_match_use_current_results(cx: &mut TestAppContext) {
+    use flowie_core::flatten::{flatten, refine_filtered_rows};
+    use flowie_core::search::Query;
+    use flowie_core::{Node, ViewOptions};
+    use flowie_ui::platform::Instant;
+
+    let measure = std::env::var_os("FLOWIE_MEASURE_FIND").is_some();
+    let count = if measure { 65_536 } else { crate::outline::search_work::LARGE_OUTLINE };
+    let tree = Tree::from_nodes((1..=count).map(|i| {
+        let mut node = Node::new(NodeId(i as u128), ROOT, format!("{i:05}"));
+        node.text = format!("复习计划 {i}");
+        if i % 4 == 0 {
+            node.note = "归纳章节常见题型，复述条件，检查解法的适用范围。专项附记。".into();
+        }
+        if i % 1024 == 0 {
+            node.text.push_str(" 独有");
+        }
+        node
+    }));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = active_find_window(cx);
+
+    page.update(cx, |p, cx| p.set_query("计划".into(), cx));
+    cx.run_until_parked();
+    let refined = page.read_with(cx, |p, cx| {
+        assert_eq!(p.model.rows.len(), count);
+        assert!(p.last_completed_search.is_some());
+        let tree = &p.session.read(cx).ws.tree;
+        let prev = Query::parse("计划");
+        let query = Query::parse("计划 附记");
+        let hide_completed = p.session.read(cx).hide_completed;
+        assert!(query.is_refinement_of(&prev, hide_completed));
+        let started = Instant::now();
+        let refined = refine_filtered_rows(tree, &p.model.rows, &query, &prev, None);
+        let elapsed = started.elapsed();
+        if measure {
+            eprintln!("page find refinement: {count} retained rows, {} matches, {elapsed:?} in a single call", refined.len());
+        }
+        assert_eq!(refined, flatten(tree, ROOT, &ViewOptions { hide_completed, query: Some(query), ..Default::default() }));
+        refined
+    });
+
+    page.update(cx, |p, cx| p.set_query("计划 附记".into(), cx));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows, refined));
+
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.find(window, cx);
+                p.set_query("独有".into(), cx);
+                assert!(p.search_task.is_some(), "next-match must race an outstanding query");
+                let before = p.full_refreshes;
+                let started = Instant::now();
+                p.jump_match(1, window, cx);
+                let elapsed = started.elapsed();
+                if measure {
+                    eprintln!(
+                        "page find early next-match: {count} outline rows, {elapsed:?} in key handler, {} full refreshes",
+                        p.full_refreshes - before
+                    );
+                }
+                assert_eq!(p.full_refreshes, before, "next must not force a synchronous scan");
+                assert!(p.search_task.is_some() && p.editing_node().is_none());
+                assert!(p.search_field.read(cx).is_focused(window));
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(p.search_task.is_none());
+        assert_eq!(p.model.rows.len(), count / 1024);
+        assert!(p.model.rows.iter().enumerate().all(|(i, r)| r.id == NodeId(((i + 1) * 1024) as u128)));
+        let first = NodeId(1024);
+        let len = p.session.read(cx).ws.tree.node(first).text.len();
+        assert_eq!(p.editing_node(), Some(first));
+        assert_eq!(p.edit.as_ref().unwrap().sel, len..len);
+    });
+}
+
+#[gpui::test]
+fn page_find_editing_jumps_use_live_sources_and_query_state(cx: &mut TestAppContext) {
+    use crate::outline::search_work::LARGE_OUTLINE;
+    use flowie_core::{Node, SearchRole, TemplateEntry};
+    use flowie_ui::i18n::t;
+
+    fn plans(first_has_note: bool) -> Tree {
+        Tree::from_nodes((1..=LARGE_OUTLINE).map(|i| {
+            let mut node = Node::new(NodeId(i as u128), ROOT, format!("{i:05}"));
+            node.text = format!("复习计划 {i}");
+            if i % 4 == 0 {
+                node.note = "专项附记".into();
+            } else if i == 2 || (first_has_note && i == 1) {
+                node.note = "时效".into();
+                node.modified = if i == 1 { 0 } else { flowie_core::tree::now_millis() };
+            }
+            node
+        }))
+    }
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(plans(true)), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    let window = active_find_window(cx);
+    let toast = std::rc::Rc::new(std::cell::Cell::new(None));
+    let observed = toast.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&page, move |_, event: &crate::page::PageEvent, _| {
+            if let crate::page::PageEvent::Toast(text) = event {
+                observed.set(Some(text.clone()));
+            }
+        })
+    });
+    let search = |cx: &mut TestAppContext, query: &str, edited: Option<NodeId>| {
+        page.update(cx, |p, cx| {
+            p.set_edit_only(edited.map(|id| Edit::new(Target::Text(id), 0)), cx);
+            p.set_query(query.into(), cx);
+            assert!(p.search_task.is_some());
+        });
+        cx.run_until_parked();
+    };
+    let jump = |cx: &mut TestAppContext, early: bool, id: u128, index: usize, total: usize| {
+        let revision = session.read_with(cx, |s, _| s.ws.tree.revision());
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    if early {
+                        p.search_for("计划", window, cx);
+                    }
+                    assert_eq!(p.search_task.is_some(), early);
+                    assert!(p.handle_command(&CommandId::new("search.next_match"), &json!({}), window, cx).unwrap());
+                    if early {
+                        assert!(p.edit.is_none() && p.search_task.is_some());
+                    }
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(toast.take(), Some(t!("toast.match", index = index, total = total)));
+        page.read_with(cx, |p, cx| {
+            assert_eq!(p.editing_node(), Some(NodeId(id)));
+            let ws = &p.session.read(cx).ws;
+            assert_eq!(ws.tree.revision(), revision);
+            assert!(!ws.history.can_undo() && !ws.history.can_redo());
+        });
+    };
+
+    jump(cx, true, 1, 1, LARGE_OUTLINE);
+    jump(cx, false, 2, 2, LARGE_OUTLINE);
+    search(cx, "计划 附记", None);
+    jump(cx, false, 4, 1, LARGE_OUTLINE / 4);
+    search(cx, "时效 changed:1w", None);
+    jump(cx, false, 2, 1, 1);
+    search(cx, "时效 -changed:1w", None);
+    jump(cx, false, 1, 1, 1);
+
+    // Between a mutation and its session event, the installed roles can be stale.
+    search(cx, "时效", None);
+    session.update(cx, |s, _| {
+        let replacement = plans(false);
+        assert_eq!(replacement.content_rev(), s.ws.tree.content_rev());
+        assert_eq!(replacement.revision(), s.ws.tree.revision());
+        assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+        s.ws.tree = replacement;
+    });
+    jump(cx, false, 2, 1, 1);
+    search(cx, "计划 附记", None);
+    session.update(cx, |s, _| {
+        s.ws.tree.set_note(NodeId(4), "");
+        s.ws.tree.take_journal();
+    });
+    jump(cx, false, 8, 1, LARGE_OUTLINE / 4 - 1);
+
+    // Preferences can change the parsed query without touching the tree.
+    session.update(cx, |s, _| s.templates = vec![TemplateEntry::new(NodeId(3)), TemplateEntry::new(NodeId(9))]);
+    search(cx, "is:template", None);
+    session.update(cx, |s, _| s.templates.retain(|t| t.id != NodeId(3)));
+    jump(cx, false, 9, 1, 1);
+
+    // The mirror's own empty text matches the exclusion; its source does not.
+    session.update(cx, |s, _| {
+        assert!(s.ws.tree.set_mirror(NodeId(7), NodeId(1)));
+        s.ws.tree.set_text(NodeId(9), "目标");
+        s.ws.tree.take_journal();
+    });
+    search(cx, "-计划", None);
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(7), NodeId(9)]));
+    jump(cx, false, 9, 1, 1);
+
+    // A kept editor may match even when the filter hides completed rows.
+    session.update(cx, |s, _| {
+        s.hide_completed = true;
+        s.ws.tree.set_text(NodeId(3), "目标");
+        s.ws.tree.set_completed(NodeId(3), true);
+        s.ws.tree.take_journal();
+    });
+    search(cx, "目标", Some(NodeId(3)));
+    page.read_with(cx, |p, _| assert_eq!(p.model.rows[0].role, SearchRole::None));
+    jump(cx, false, 9, 2, 2);
+}
+
+#[gpui::test]
+fn page_find_reading_previous_paints_the_far_last_match_and_escape_restores_the_anchor(cx: &mut TestAppContext) {
+    use crate::outline::search_work::{large_test_tree, LARGE_OUTLINE};
+    use flowie_ui::ui::theme::ActiveTheme;
+    use gpui::{px, size, Background, ListOffset};
+
+    let mut tree = large_test_tree();
+    let long = "item 这是一行在窗口中换行的大纲条目。".repeat(16);
+    for i in (1..LARGE_OUTLINE).step_by(5) {
+        tree.set_text(NodeId(i as u128), &long);
+    }
+    tree.take_journal();
+    let last = NodeId(LARGE_OUTLINE as u128);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.update(|_, app| app.set_reduce_motion(true));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| {
+        p.set_reading_mode(true, cx);
+        p.list.scroll_to(ListOffset { item_ix: super::HEAD + 177, offset_in_item: px(7.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let before = page.read_with(cx, |p, _| p.scroll_anchor());
+    assert_eq!(before.offset, px(7.));
+    page.update_in(cx, |p, window, cx| p.search_for("item", window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert_eq!(p.model.rows.len(), LARGE_OUTLINE);
+        assert!(!p.row_on_screen(last));
+        assert!(p.handle_command(&CommandId::new("search.prev_match"), &json!({}), window, cx).unwrap());
+    });
+    // Headless windows only draw when notified. Allow the same settling budget as followed rows.
+    for _ in 0..8 {
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        let p = page.read(app);
+        assert!(p.edit.is_none() && p.model.block.is_none());
+        assert!(p.follow_row.is_none(), "following stops once the row is visible");
+        let row = p.row_bounds(last, app).expect("the last match must be laid out");
+        let view = p.list.viewport_bounds();
+        assert!(row.top() >= view.top() && row.bottom() <= view.bottom(), "last match: {row:?}, viewport: {view:?}");
+        let scale = window.scale_factor();
+        let y = row.center().y.scale(scale);
+        let wash = Background::from(app.theme().colors.editing_bg);
+        assert!(window.painted_quads().iter().any(|q| {
+            q.background == wash
+                && q.bounds.top() <= y
+                && q.bounds.bottom() > y
+                && q.bounds.size.width >= (row.size.width * 0.9).scale(scale)
+        }));
+    });
+    page.update_in(cx, |p, window, cx| {
+        p.jump_match(1, window, cx);
+        p.on_user_scroll();
+        assert!(p.follow_row.is_none());
+        p.jump_match(-1, window, cx);
+        p.on_deactivate(window, cx);
+        assert!(p.follow_row.is_none());
+        p.jump_match(1, window, cx);
+        assert!(p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap());
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, app| {
+        assert!(p.model.query.is_empty() && p.edit.is_none() && p.model.block.is_none());
+        assert_eq!(p.scroll_anchor(), before);
+        assert!(!session.read(app).ws.history.can_undo());
+    });
+}
+
+fn page_find_fixture(cx: &mut TestAppContext) -> (Entity<NodePage>, gpui::WindowHandle<Root>) {
+    let mut tree = crate::outline::search_work::large_test_tree();
+    for id in [3, 7, 9] {
+        tree.set_text(NodeId(id), &format!("item needle {id}"));
+    }
+    tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    let window = active_find_window(cx);
+    (page, window)
+}
+
+#[gpui::test]
+fn page_find_pending_steps_do_not_resume_when_the_window_reactivates(cx: &mut TestAppContext) {
+    let tree = crate::outline::search_work::large_test_tree();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    page.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        assert!(window.is_window_active());
+        p.search_for("item 3", window, cx);
+        p.jump_match(1, window, cx);
+        // Simulate a discarded scan. Deactivating a test window can itself
+        // drain idle work; retry the same query only after focus comes back.
+        drop(p.search_task.take().unwrap());
+        assert!(p.pending_find.is_some());
+    });
+    cx.deactivate_window();
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| {
+        assert!(!window.is_window_active() && p.pending_find.is_none());
+        window.activate_window();
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(window.is_window_active() && p.search_field.read(cx).is_focused(window));
+        p.filter_rows(cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.model.rows.is_empty() && p.edit.is_none() && p.search_field.read(cx).is_focused(window));
+        // A fresh key in this same window must still work.
+        p.search_for("item 3000", window, cx);
+        p.jump_match(1, window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| {
+        assert_eq!(p.editing_node(), Some(NodeId(3000)));
+        assert!(p.focus.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_shortcuts_preserve_order_in_full_and_narrowed_results(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    // With no current match, the first direction chooses an endpoint. A net step count is not enough.
+    for (base, keys, expected) in
+        [("item", "+-", 9), ("absent", "-+", 3), ("item", "++", 7), ("absent", "E+", 7), ("item", "E-", 9), ("absent", "++E", 3)]
+    {
+        page.update(cx, |p, cx| {
+            p.set_edit_only(None, cx);
+            p.set_query(base.into(), cx);
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.find(window, cx);
+                    p.set_query("item needle".into(), cx);
+                    assert!(p.search_task.is_some());
+                    for key in keys.chars() {
+                        if key == 'E' {
+                            // TextField's on_submit focuses the page before emitting Submitted.
+                            window.focus(&p.focus, cx);
+                            p.submit_search(cx);
+                        } else {
+                            let cmd = if key == '+' { "search.next_match" } else { "search.prev_match" };
+                            assert!(p.handle_command(&CommandId::new(cmd), &json!({}), window, cx).unwrap());
+                        }
+                    }
+                    assert_eq!(p.editing_node(), None, "do not act on partial results: {keys}");
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.editing_node(), Some(NodeId(expected)), "{keys}");
+                assert!(p.focus.is_focused(window), "{keys}");
+                assert!(!p.session.read(cx).ws.history.can_undo());
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn page_find_pending_shortcuts_cannot_take_focus_or_edit_after_cancellation(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    let modal = cx.update(|cx| cx.focus_handle());
+    for (change, count) in [("no results", 0), ("new query", 1), ("focus", 3)] {
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.find(window, cx);
+                    p.set_query(if change == "no results" { "absent" } else { "needle" }.into(), cx);
+                    assert!(p.search_task.is_some());
+                    p.jump_match(1, window, cx);
+                    match change {
+                        "new query" => p.set_query("needle 3".into(), cx),
+                        "focus" => window.focus(&modal, cx),
+                        _ => {}
+                    }
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                let p = page.read(cx);
+                assert_eq!(p.model.rows.len(), count, "{change}");
+                assert_eq!(p.editing_node(), None, "{change}");
+                let retained = if change == "focus" { modal.is_focused(window) } else { p.search_field.read(cx).is_focused(window) };
+                assert!(retained, "{change}");
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn page_find_pending_next_does_not_cross_a_tree_replacement_with_the_same_revision(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    let mut replacement = crate::outline::search_work::large_test_tree();
+    for id in [4, 6, 8] {
+        replacement.set_text(NodeId(id), "item needle");
+    }
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.find(window, cx);
+                p.set_query("needle".into(), cx);
+                p.jump_match(1, window, cx);
+                // No WorkspaceChanged event. Rescan as for Enter, but don't carry a relative step into a different tree.
+                p.session.update(cx, |s, _| {
+                    assert_eq!(replacement.revision(), s.ws.tree.revision());
+                    assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                    s.ws.tree = replacement;
+                });
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>(), [NodeId(4), NodeId(6), NodeId(8)]);
+        assert_eq!(p.editing_node(), None);
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_reading_next_twice_visits_only_the_second_match(cx: &mut TestAppContext) {
+    use flowie_ui::ui::anim::Channel;
+
+    let (page, window) = page_find_fixture(cx);
+    window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.set_reading_mode(true, cx);
+                p.search_for("needle", window, cx);
+                let before = p.full_refreshes;
+                for _ in 0..2 {
+                    assert!(p.handle_command(&CommandId::new("search.next_match"), &json!({}), window, cx).unwrap());
+                }
+                assert_eq!(p.full_refreshes, before);
+                assert!(p.search_task.is_some() && p.search_field.read(cx).is_focused(window));
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(p.edit.is_none() && p.model.block.is_none());
+        let flashes = [3, 7, 9].map(|id| p.anims.t(NodeId(id), Channel::Flash).is_some());
+        assert_eq!(flashes, [false, true, false]);
+    });
+}
+
+#[gpui::test]
+fn page_find_pending_steps_do_not_override_a_new_selection_or_page(cx: &mut TestAppContext) {
+    let (page, window) = page_find_fixture(cx);
+    for change in ["field", "editor", "reading", "leave", "repeat query", "zoom"] {
+        window
+            .update(cx, |_, window, cx| {
+                page.update(cx, |p, cx| {
+                    p.set_edit_only(None, cx);
+                    p.set_query(String::new(), cx);
+                    p.search_for("needle", window, cx);
+                    assert!(p.search_task.is_some());
+                    p.jump_match(1, window, cx);
+                    match change {
+                        "field" => p.search_field.update(cx, |f, cx| f.select_all_text(cx)),
+                        "editor" => {
+                            window.focus(&p.focus, cx);
+                            p.submit_search(cx);
+                            p.jump_match(1, window, cx);
+                            p.begin_edit(Target::Text(NodeId(9)), 1, false, cx);
+                        }
+                        "reading" => {
+                            p.set_reading_mode(true, cx);
+                            p.set_reading_mode(false, cx);
+                        }
+                        "leave" => p.on_deactivate(window, cx),
+                        "repeat query" => {
+                            p.set_query("needle 7".into(), cx);
+                            p.set_query("needle".into(), cx);
+                        }
+                        _ => p.prepare_zoom(NodeId(7), cx),
+                    }
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| {
+            if change == "editor" {
+                assert_eq!(p.editing_node(), Some(NodeId(9)));
+                assert_eq!(p.edit.as_ref().unwrap().sel, 1..1);
+            } else {
+                assert_eq!(p.editing_node(), None, "{change}");
+            }
+            if change == "field" {
+                assert_eq!(p.search_field.read(cx).selection(), 0..6);
+            }
+            assert!(!p.session.read(cx).ws.history.can_undo());
+        });
+    }
+}
+
+#[test]
+fn page_find_pending_compression_agrees_with_each_key_even_when_enter_has_no_target() {
+    use super::navigation::FindKeys;
+
+    let id = |index: usize| NodeId(index as u128);
+    // A cursor equal to n is present but outside the live set. The displayed
+    // first Match and the editor's live source-text matches can differ.
+    for len in 1..=4 {
+        for word in 0..3_usize.pow(len) {
+            let keys: Vec<_> = (0..len).map(|i| b"+-E"[word / 3_usize.pow(i) % 3]).collect();
+            let mut pending = FindKeys::default();
+            for &key in &keys {
+                if key == b'E' {
+                    pending.submit();
+                } else {
+                    pending.step(key == b'+');
+                }
+            }
+            for n in 0..=8 {
+                let cases = std::iter::once(None).chain((0..=n).map(Some));
+                for current in cases.clone() {
+                    for enter in cases.clone() {
+                        let mut expected = current;
+                        let mut position = None;
+                        for &key in &keys {
+                            expected = match key {
+                                b'E' => enter.or(expected),
+                                _ if n == 0 => expected,
+                                b'+' => Some(expected.filter(|&i| i < n).map_or(0, |i| (i + 1) % n)),
+                                _ => Some(expected.filter(|&i| i < n).map_or(n - 1, |i| (i + n - 1) % n)),
+                            };
+                            if key == b'E' && enter.is_some() {
+                                position = None;
+                            } else if key != b'E' && n > 0 {
+                                position = expected.map(|i| (i + 1, n));
+                            }
+                        }
+                        let target = pending.resolve(current.map(id), enter.map(id), || (0..n).map(id));
+                        let got = target.as_ref().map(|hit| hit.id.0 as usize).or(current);
+                        assert_eq!(target.and_then(|hit| hit.position), position);
+                        assert_eq!(got, expected, "keys={keys:?} n={n} current={current:?} enter={enter:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The 1.1.5 crash: undo the step that created the page you are zoomed into and editing in.
@@ -201,6 +835,286 @@ fn history_events_apply_once_each(cx: &mut TestAppContext) {
     h.page.read_with(cx, |p, cx| {
         assert_eq!(p.history_seen, h.session.read(cx).history_seq());
         assert_eq!(p.history_seen, seen + 1);
+    });
+}
+
+const MORE_DEPTH: &str = "outline.expand_one_level";
+const LESS_DEPTH: &str = "outline.collapse_one_level";
+
+#[gpui::test]
+fn page_depth_step_walks_ragged_branches_without_a_depth_cap_or_hidden_undo(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, grandchild, leaf, side, outside) = h.session.update(cx, |s, cx| {
+        let t = &mut s.ws.tree;
+        let child = t.create_at(h.a, 0, "child");
+        let grandchild = t.create_at(child, 0, "grandchild");
+        let leaf = t.create_at(grandchild, 0, "leaf");
+        let side = t.create_at(h.b, 0, "shallow sibling");
+        let outside = t.create_at(ROOT, 1, "other page");
+        t.create_at(outside, 0, "out of scope");
+        // Stale open flags under a manually folded branch must not reveal three levels at once.
+        t.set_collapsed(h.a, true);
+        t.set_collapsed(outside, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, grandchild, leaf, side, outside)
+    });
+    cx.run_until_parked();
+    let rows = |cx: &mut TestAppContext| h.page.read_with(cx, |p, _| p.model.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+    let rev = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    h.edit(cx, Target::Text(h.b), 1..4);
+    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().reversed = true);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, h.b, side]);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, h.b, side]);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, leaf, h.b, side]);
+    let full = rev(cx);
+    h.command(cx, MORE_DEPTH);
+    assert_eq!(rev(cx), full);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rows(cx), [h.a, child, grandchild, h.b, side]);
+    h.page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone(), e.reversed), (Target::Text(h.b), 1..4, true));
+    });
+    h.command(cx, LESS_DEPTH);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rows(cx), [h.a, h.b]);
+    let folded = rev(cx);
+    h.command(cx, LESS_DEPTH);
+    assert_eq!(rev(cx), folded);
+    h.command(cx, "edit.undo");
+    assert_eq!(rows(cx), [h.a, child, h.b, side], "one undo restores both branches");
+    h.command(cx, "edit.redo");
+    assert_eq!(rows(cx), [h.a, h.b]);
+    h.session.read_with(cx, |s, _| assert!(s.ws.tree.node(outside).collapsed));
+}
+
+#[gpui::test]
+fn page_depth_step_excludes_filtered_and_hidden_branches_and_does_not_write_through_mirrors(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (source, child, mirror, hidden) = h.session.update(cx, |s, cx| {
+        s.hide_completed = true;
+        let t = &mut s.ws.tree;
+        let source = t.create_at(ROOT, 1, "external source");
+        let child = t.create_at(source, 0, "source child");
+        t.create_at(child, 0, "source grandchild");
+        let mirror = t.create_mirror(source, h.zoomed, 2).unwrap();
+        t.set_collapsed(mirror, true);
+        let hidden = t.create_at(h.a, 0, "completed branch");
+        t.create_at(hidden, 0, "not shown");
+        t.set_completed(hidden, true);
+        t.set_collapsed(h.a, true);
+        t.set_completed(h.b, true);
+        t.create_at(h.b, 0, "more hidden work");
+        s.commit_structure(None, None, None, false, false, cx);
+        (source, child, mirror, hidden)
+    });
+    cx.run_until_parked();
+    h.command(cx, MORE_DEPTH);
+    h.page.read_with(cx, |p, _| assert_eq!(p.model.virtual_rows.len(), 2));
+    h.command(cx, LESS_DEPTH);
+    h.session.read_with(cx, |s, _| {
+        let tree = &s.ws.tree;
+        assert!(tree.node(mirror).collapsed && tree.node(h.a).collapsed);
+        for id in [source, child, hidden, h.b] {
+            assert!(!tree.node(id).collapsed, "must not rewrite {id}");
+        }
+    });
+    h.page.update(cx, |p, cx| p.set_query("external".into(), cx));
+    cx.run_until_parked();
+    let rev = h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    for command in [MORE_DEPTH, LESS_DEPTH] {
+        h.page.read_with(cx, |p, cx| assert!(!p.command_state(&CommandId::new(command), &json!({}), cx).enabled));
+        h.command(cx, command);
+    }
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.revision(), rev));
+}
+
+#[gpui::test]
+fn page_depth_step_keeps_the_edit_on_a_visible_parent_and_never_cancels_a_draft(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let child = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "ab $x$");
+        s.commit_structure(None, None, None, false, false, cx);
+        child
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let target = Target::Text(child);
+                p.start_edit(target, 0, window, cx);
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                let less = CommandId::new(LESS_DEPTH);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+                assert!(p.is_composing());
+                assert_eq!(p.edit_text(cx), "zhongab $x$");
+                p.cancel_composition(Some(window), cx);
+                p.start_edit(target, 3, window, cx);
+                p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+                p.replace_text_in_range(None, "y", window, cx);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+                assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "y");
+                assert!(p.model.row_index(child).is_some());
+                assert!(p.cancel_math_bar(window, cx));
+                p.start_edit(target, 1, window, cx);
+            });
+        })
+        .unwrap();
+    h.command(cx, LESS_DEPTH);
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.editing_node(), Some(h.a));
+        assert!(p.model.row_index(child).is_none());
+    });
+    h.command(cx, "edit.undo");
+    h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(child)));
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.content(child).text, "ab $x$"));
+}
+
+#[gpui::test]
+fn page_depth_step_reads_the_live_page_in_reading_mode_not_a_stale_snapshot(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.command(cx, "outline.reading_mode");
+    h.window
+        .update(cx, |_, window, cx| {
+            let moved = h.session.update(cx, |s, cx| {
+                let t = &mut s.ws.tree;
+                let moved = t.create_at(h.zoomed, 0, "just added");
+                t.create_at(moved, 0, "child");
+                t.set_collapsed(moved, true);
+                s.commit_structure(None, None, None, false, false, cx);
+                moved
+            });
+            h.page.update(cx, |p, cx| {
+                let more = CommandId::new(MORE_DEPTH);
+                assert!(p.command_state(&more, &json!({}), cx).enabled);
+                p.handle_command(&more, &json!({}), window, cx).unwrap();
+                assert!(!h.session.read(cx).ws.tree.node(moved).collapsed);
+                assert!(p.edit.is_none());
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| assert_eq!(p.model.rows.len(), 4));
+}
+
+#[gpui::test]
+fn page_depth_step_undo_recovers_the_right_mirror_occurrence_not_its_source_page(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (source, child, second) = h.session.update(cx, |s, cx| {
+        let source = s.ws.tree.create_at(ROOT, 1, "external source");
+        let child = s.ws.tree.create_at(source, 0, "shared");
+        s.ws.tree.set_note(child, "abc");
+        s.ws.tree.create_mirror(source, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(source, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (source, child, second)
+    });
+    cx.run_until_parked();
+    let occurrence = flowie_core::tree::virtual_id(second, child);
+    h.edit(cx, Target::Note(occurrence), 2..2);
+    for (command, expected) in [
+        (LESS_DEPTH, flowie_core::Caret::text(second, "external source".len())),
+        ("edit.undo", flowie_core::Caret::note(occurrence, 2)),
+        ("edit.redo", flowie_core::Caret::text(second, "external source".len())),
+    ] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            assert_eq!(p.model.zoom, h.zoomed, "{command} jumped to the source");
+            assert_eq!(p.caret(), Some(expected), "{command} lost the selected occurrence");
+            assert!(p.model.row_index(expected.node).is_some());
+            assert!(!h.session.read(cx).ws.tree.node(source).collapsed);
+        });
+    }
+}
+
+#[gpui::test]
+fn page_depth_step_keeps_block_direction_and_does_not_fall_back_to_home_on_a_stale_zoom(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, outside) = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "inside");
+        let outside = s.ws.tree.create_at(ROOT, 1, "another page");
+        s.ws.tree.create_at(outside, 0, "outside");
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, outside)
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.b, head: child }), cx));
+    h.command(cx, LESS_DEPTH);
+    h.page.read_with(cx, |p, _| {
+        let block = p.model.block.expect("preserve the range on visible rows");
+        assert_eq!((block.anchor, block.head), (h.b, h.a));
+    });
+    h.window
+        .update(cx, |_, window, cx| {
+            h.session.update(cx, |s, cx| {
+                s.ws.tree.trash(h.zoomed);
+                s.commit_structure(None, None, None, false, false, cx);
+            });
+            h.page.update(cx, |p, cx| {
+                let less = CommandId::new(LESS_DEPTH);
+                assert!(!p.command_state(&less, &json!({}), cx).enabled);
+                p.handle_command(&less, &json!({}), window, cx).unwrap();
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| assert!(!s.ws.tree.node(outside).collapsed));
+}
+
+#[gpui::test]
+fn page_depth_step_follows_the_selected_occurrence_when_the_source_is_on_the_same_page(cx: &mut TestAppContext) {
+    use flowie_core::tree::virtual_id;
+    let h = Harness::new(cx);
+    let (middle, leaf, second) = h.session.update(cx, |s, cx| {
+        let middle = s.ws.tree.create_at(h.a, 0, "middle");
+        let leaf = s.ws.tree.create_at(middle, 0, "leaf");
+        s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(h.a, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (middle, leaf, second)
+    });
+    cx.run_until_parked();
+    let middle_row = virtual_id(second, middle);
+    let leaf_row = virtual_id(middle_row, leaf);
+    h.edit(cx, Target::Text(leaf_row), 1..1);
+    for (command, expected) in [(LESS_DEPTH, middle_row), ("edit.undo", leaf_row), ("edit.redo", middle_row)] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, _| {
+            assert_eq!(p.editing_node(), Some(expected), "{command} must keep the second occurrence");
+            assert!(p.model.row_index(expected).is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn page_depth_step_opening_a_source_does_not_hide_an_already_visible_mirrored_edit(cx: &mut TestAppContext) {
+    use flowie_core::tree::virtual_id;
+    let h = Harness::new(cx);
+    let occurrence = h.session.update(cx, |s, cx| {
+        let middle = s.ws.tree.create_at(h.a, 0, "middle");
+        let leaf = s.ws.tree.create_at(middle, 0, "leaf");
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.ws.tree.set_collapsed(h.a, true);
+        s.commit_structure(None, None, None, false, false, cx);
+        virtual_id(virtual_id(mirror, middle), leaf)
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(occurrence), 1..3);
+    h.command(cx, MORE_DEPTH);
+    h.page.read_with(cx, |p, cx| {
+        assert!(!h.session.read(cx).ws.tree.node(h.a).collapsed);
+        assert!(p.model.row_index(occurrence).is_some(), "opening the source hid its projected leaf");
+        assert_eq!(p.editing_node(), Some(occurrence));
+        assert_eq!(p.edit.as_ref().unwrap().sel, 1..3);
     });
 }
 
@@ -340,7 +1254,7 @@ fn typing_in_one_row_leaves_other_row_heights_and_scroll_alone(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_entered(cx: &mut TestAppContext) {
+fn editing_keeps_all_inline_markup_and_links_folded_across_caret_motion(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
     let raw = "see **bold** and [docs](https://example.com/guide) end";
     h.session.update(cx, |s, cx| {
@@ -349,31 +1263,27 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
     });
     cx.run_until_parked();
 
-    // Caret at start: both bold markers and external link URL are folded.
+    let folded_len = "see bold and docs end".len();
+    // Caret at start, before/inside link, and at end: bold markers and external link URL stay hidden.
     h.edit(cx, Target::Text(h.a), 0..0);
-    let disp_len = h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len()));
-    assert_eq!(disp_len, "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
 
-    // A caret right before `[` already touches the link, so its address shows.
     let link_start = raw.find("[docs]").unwrap();
     h.edit(cx, Target::Text(h.a), link_start - 1..link_start - 1);
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
     h.command(cx, "edit.right");
-    assert_eq!(
-        h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())),
-        "see bold and [docs](https://example.com/guide) end".len()
-    );
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
 
-    // Moving past the end of the line folds the external link back; word-left skips the hidden URL.
+    // Word-left from line end skips the hidden URL cleanly to `link_start`.
     h.edit(cx, Target::Text(h.a), raw.len()..raw.len());
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "see bold and docs end".len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), folded_len);
     h.command(cx, "edit.word_left"); // before "end"
     h.command(cx, "edit.word_left"); // skips folded external link to link_start
     h.page.read_with(cx, |p, _| {
         assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start));
     });
 
-    // Inserting a markdown link via ⌘K selects `https://`, keeping the new link expanded for editing.
+    // Inserting a markdown link keeps the rendered label folded while preserving raw `[docs](https://)`.
     h.session.update(cx, |s, cx| {
         s.ws.tree.set_text(h.a, "read docs");
         s.commit_structure(None, None, None, false, false, cx);
@@ -383,14 +1293,14 @@ fn editing_only_expands_the_active_markup_and_keeps_external_links_folded_until_
     h.page.read_with(cx, |p, cx| {
         let text = p.edit_text(cx);
         assert_eq!(text, "read [docs](https://)");
-        assert_eq!(p.edit_map(cx).to_display(text.len()), text.len());
+        assert_eq!(p.edit_map(cx).to_display(text.len()), "read docs".len());
     });
 }
 
 #[gpui::test]
-fn backspace_at_a_spans_outer_edge_deletes_visible_syntax(cx: &mut TestAppContext) {
+fn backspace_at_folded_external_link_outer_edge_deletes_label_glyphs_and_cleans_empty_link(cx: &mut TestAppContext) {
     let h = Harness::new(cx);
-    let raw = "and [docs](https://example.com) end";
+    let raw = "and [go](https://example.com) end";
     h.session.update(cx, |s, cx| {
         s.ws.tree.set_text(h.a, raw);
         s.commit_structure(None, None, None, false, false, cx);
@@ -398,8 +1308,14 @@ fn backspace_at_a_spans_outer_edge_deletes_visible_syntax(cx: &mut TestAppContex
     cx.run_until_parked();
     let link_end = raw.find(" end").unwrap();
     h.edit(cx, Target::Text(h.a), link_end..link_end);
-    // The caret sits on the link's outer edge, so the `)` about to be deleted is shown.
-    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), raw.len());
+    assert_eq!(h.page.read_with(cx, |p, cx| p.edit_map(cx).to_display(raw.len())), "and go end".len());
+
+    // First Backspace skips the hidden `](https://example.com)` suffix and removes `'o'`;
+    // second Backspace removes `'g'` and drops the emptied `[](https://example.com)` wrapper.
+    h.command(cx, "edit.backspace");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "and [g](https://example.com) end");
+    h.command(cx, "edit.backspace");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.a).text.clone()), "and  end");
 }
 
 #[test]
@@ -1072,6 +1988,67 @@ fn navigation_zoom_out_near_top_does_not_trigger_title_settle_drift(cx: &mut Tes
 }
 
 #[gpui::test]
+fn zoomed_page_title_settle_defers_during_active_scroll_and_cancels_on_reversal(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let wiki = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        for i in 0..80 {
+            s.ws.tree.create_at(wiki, i, &format!("row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        wiki
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Scroll into 0..44px (at 28px), then feed sub-0.5px trackpad tail events past the 180ms
+    // `watch_title_scroll` threshold: title snap must defer instead of fighting live inertia.
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-28.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        cx.background_executor.advance_clock(Duration::from_millis(55));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.3))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let mid_px = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "title settle must not hijack active sub-0.5px scroll tail");
+        p.scroll_px(cx)
+    });
+    assert!((mid_px - 29.2).abs() < 0.5, "expected ~29.2px without snap jump, got {mid_px}");
+
+    // Once idle elapses, `settle_title` arms toward 44px; an immediate upward trackpad scroll
+    // stops the settle animation immediately and moves upward with zero lag.
+    cx.background_executor.advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    let before_rev = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(12.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_rev = page.read_with(cx, |p, cx| {
+        assert!(!p.wheel.running(), "trackpad reversal must cancel pending title settle animation");
+        p.scroll_px(cx)
+    });
+    assert!(((before_rev - after_rev) - 12.0).abs() < 0.5, "expected immediate -12px reversal, got {} -> {}", before_rev, after_rev);
+}
+
+#[gpui::test]
 fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut TestAppContext) {
     use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
 
@@ -1129,6 +2106,485 @@ fn upward_scroll_across_unmeasured_nonuniform_rows_moves_exact_distance(cx: &mut
         }
     }
     assert!(checked >= 5, "expected at least 5 visible upward steps, got {checked}");
+}
+
+#[gpui::test]
+fn downward_scroll_across_unmeasured_nonuniform_rows_and_round_trip_preserve_distance(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (wiki, start_row, tall_watch) = session.update(cx, |s, cx| {
+        let wiki = s.ws.tree.create_at(ROOT, 0, "Wiki");
+        let mut start_row = ROOT;
+        let mut tall_watch = ROOT;
+        for i in 0..22_000 {
+            let text = match i % 4 {
+                0 => format!("short {i}"),
+                1 => format!("medium {i} {}", "word ".repeat(28)),
+                2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                _ => format!("two line {i} {}", "token ".repeat(14)),
+            };
+            let id = s.ws.tree.create_at(wiki, i, &text);
+            if i == 5000 {
+                start_row = id;
+            }
+            if i == 5002 {
+                tall_watch = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (wiki, start_row, tall_watch)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, wiki, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // Jump straight to row 5000 with a fresh Heights cache and uniform 40px hints,
+    // then scroll down across non-uniform tall wrapped rows (40px hint vs ~200px real height).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(start_row).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    let mut checked = 0;
+    for step in 0..8 {
+        let before_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after_watch = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(tall_watch).unwrap()).map(|b| b.top()));
+        if let (Some(b), Some(a)) = (before_watch, after_watch) {
+            let moved = b - a;
+            assert!((moved - px(25.)).abs() < px(1.), "down step {step}: expected 25px upward shift, got {moved:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 4, "expected at least 4 visible downward steps across tall row, got {checked}");
+
+    // Reversing back up by the exact same 8 * 25px = 200px returns to the exact starting anchor.
+    for _ in 0..8 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+    assert_eq!(end_top.item_ix, start_top.item_ix);
+    assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5));
+
+    // Crossing completely unrefined rows (> LOCAL_BELOW away from 5000, still holding the coarse seed)
+    // downward must also refine on-demand instead of jumping ~160px on the unrefined estimate.
+    let unrefined_ix = page.read_with(cx, |p, _| {
+        let ix = p.list_item(start_row).unwrap() + 70;
+        let row_ix = ix - super::HEAD;
+        assert!(!p.heights.is_refined(row_ix), "target row must still be unrefined");
+        let span = p.heights.item_span(ix).unwrap().1;
+        assert!(span < 50.0, "target row must still hold coarse seed, got {span}");
+        ix
+    });
+    page.update(cx, |p, _| {
+        p.list.scroll_to(ListOffset { item_ix: unrefined_ix, offset_in_item: px(10.) });
+    });
+    for step in 0..4 {
+        let before = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-25.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let after = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert!(((after - before) - 25.0).abs() < 1.0, "unrefined down step {step}: expected +25px, got {}", after - before);
+    }
+}
+
+#[gpui::test]
+fn boundary_scrolls_do_not_spin_and_scroll_to_end_reverses_cleanly(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent, TouchPhase};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("row {i} {}", "wrap ".repeat((i % 5) * 8)));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let epoch = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.heights.viewport_epoch().0);
+
+    // At top (0, 0): both high-precision pixel events and discrete wheel lines scrolling upward must not spin.
+    let e0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(20.))),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running()));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "top discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), e0, "top discrete wheel must not wake scrollbar or spin");
+
+    // At bottom: both Pixels and Lines scrolling downward must not spin.
+    page.update(cx, |p, cx| p.scroll_to_bottom(cx));
+    cx.run_until_parked();
+    let eb0 = epoch(cx);
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom precise scroll must not wake scrollbar or spin");
+
+    for _ in 0..10 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        page.read_with(cx, |p, _| assert!(!p.wheel.running(), "bottom discrete wheel must not arm at edge"));
+        cx.run_until_parked();
+    }
+    assert_eq!(epoch(cx), eb0, "bottom discrete wheel must not wake scrollbar or spin");
+
+    // Immediate upward scroll right after `scroll_to_end()` (before layout resolves sentinel) moves exact distance.
+    page.update(cx, |p, cx| {
+        p.list.scroll_to_end();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let bottom_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    page.update(cx, |p, _| p.list.scroll_to_end());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let after_up = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(
+        ((bottom_px - after_up) - 30.0).abs() < 1.0,
+        "expected 30px upward move from scroll_to_end sentinel ({bottom_px} -> {after_up})"
+    );
+
+    // TouchPhase::Started from a trackpad immediately halts any active discrete WheelScroll animation.
+    page.update(cx, |p, _| p.push_wheel(px(-120.)));
+    page.read_with(cx, |p, _| assert!(p.wheel.running()));
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "trackpad touch start must arrest active wheel momentum"));
+}
+
+#[gpui::test]
+fn long_list_scroll_pauses_offscreen_refinement_preserves_subpixels_and_respects_reduced_motion(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let target_row = session.update(cx, |s, cx| {
+        let mut target = ROOT;
+        for i in 0..25_000 {
+            let id = s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+            if i == 20_000 {
+                target = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        target
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(target_row).unwrap();
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Flush one extra frame so the newly scrolled viewport rows complete `measure_drawn_items`
+    // before sampling `ref_before`.
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+
+    // 1. Sub-pixel precision deep in a 25,000-row list: 50 * 0.1px = 5.0px with zero loss,
+    // and off-screen height refinement stays paused even while timers elapse mid-scroll.
+    let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    for step in 0..50 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-0.1))),
+            ..Default::default()
+        });
+        if step % 5 == 0 {
+            cx.background_executor.advance_clock(Duration::from_millis(8));
+        }
+        cx.run_until_parked();
+    }
+    let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(((end_px - start_px) - 5.0).abs() < 0.05, "expected 5.0px sub-pixel total, got {}", end_px - start_px);
+    assert_eq!(ref_after, ref_before, "active trackpad scrolling must pause off-screen height refinement");
+
+    // 2. Background refinement resumes once the scroll cooldown elapses.
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    let ref_resumed = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_resumed > ref_after, "refinement must resume after idle cooldown ({ref_after} -> {ref_resumed})");
+
+    // 3. Reduced motion snaps active wheel / discrete wheel events immediately with zero animation frames.
+    cx.update(|_, app| app.set_reduce_motion(true));
+    let before_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    cx.simulate_event(ScrollEvent { position: point(px(400.), px(300.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+    page.read_with(cx, |p, _| assert!(!p.wheel.running(), "reduced motion must not arm wheel animation"));
+    cx.run_until_parked();
+    let after_rm = page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(((after_rm - before_rm) - 60.0).abs() < 0.5, "expected immediate 60px jump under reduced motion");
+
+    // 4. User scroll cancels pending `follow_edit` so caret follow never fights the scroll.
+    page.update(cx, |p, _| p.follow_edit = 8);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    page.read_with(cx, |p, _| assert_eq!(p.follow_edit, 0, "user scroll must clear pending follow_edit"));
+}
+
+#[gpui::test]
+fn scroll_cooldown_uses_single_task_stops_refine_polling_and_skips_idle_refresh_when_done(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+    use std::time::Duration;
+
+    // 1. Long continuous scroll on an unrefined 25,000-row page:
+    // single cooldown task sleeping to latest deadline, zero 8ms refine polling, and resume after idle.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    session.update(cx, |s, cx| {
+        for i in 0..25_000 {
+            s.ws.tree.create_at(ROOT, i, &format!("item {i} with sample text"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let (ref_before, refine_before) = page.read_with(cx, |p, _| {
+        assert!(p.heights.refined_count < p.model.display.len());
+        assert!(p.refine_task.is_some());
+        (p.heights.refined_count, p.refine_wakeups)
+    });
+
+    for _ in 0..80 {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-2.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+    }
+
+    page.read_with(cx, |p, _| {
+        assert!(p.is_scroll_active());
+        assert_eq!(p.scroll_idle_spawns, 1, "continuous scroll must reuse a single cooldown task");
+        assert!(
+            p.scroll_idle_wakeups.get() <= 14,
+            "cooldown task must sleep to latest deadline instead of per-event wakeups (got {})",
+            p.scroll_idle_wakeups.get()
+        );
+        assert_eq!(p.refine_wakeups, refine_before, "refine_task must not busy-poll every 8ms during scrolling");
+        assert!(p.refine_task.is_none(), "refine_task must stop while scrolling");
+        assert_eq!(p.heights.refined_count, ref_before, "off-screen refinement stays paused during scrolling");
+    });
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert!(p.scroll_idle_deadline.is_none());
+        assert!(p.heights.refined_count > ref_before, "unfinished refinement must resume after cooldown");
+    });
+
+    // 2. When all rows are already refined (no remaining work), cooldown expiry triggers no extra render.
+    let small_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    small_session.update(cx, |s, cx| {
+        for i in 0..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("short row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    let small_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (small_page, cx) = cx.add_window_view(|_, cx| NodePage::new(small_session, small_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let (renders_after_scroll, spawns, wakeups) = small_page.read_with(cx, |p, cx| {
+        assert!(!p.needs_height_refinement(cx));
+        assert!(p.is_scroll_active());
+        (p.render_count, p.scroll_idle_spawns, p.scroll_idle_wakeups.get())
+    });
+    assert_eq!((spawns, wakeups), (1, 0));
+
+    cx.background_executor.advance_clock(Duration::from_millis(160));
+    cx.run_until_parked();
+    small_page.read_with(cx, |p, _| {
+        assert!(!p.is_scroll_active());
+        assert!(p.scroll_idle_task.is_none());
+        assert_eq!(p.scroll_idle_wakeups.get(), 1);
+        assert_eq!(p.render_count, renders_after_scroll, "cooldown expiry with no refinement work must not trigger extra render");
+    });
+}
+
+#[gpui::test]
+fn large_single_delta_round_trip_within_budget_on_25000_varying_rows(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, ListOffset, ScrollDelta, ScrollEvent};
+
+    // Build 25,000 varying-height rows (> FAST_SEED_LIMIT = 20,000), including both
+    // alternating non-uniform rows and clustered short/tall sections.
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (alt_anchor, cluster_anchor) = session.update(cx, |s, cx| {
+        let mut alt_anchor = ROOT;
+        let mut cluster_anchor = ROOT;
+        for i in 0..25_000 {
+            let text = if (10_000..10_120).contains(&i) {
+                if i < 10_040 {
+                    format!("short cluster {i}")
+                } else {
+                    format!("tall cluster {i} {}", "wrapped paragraph ".repeat(55))
+                }
+            } else {
+                match i % 4 {
+                    0 => format!("short {i}"),
+                    1 => format!("medium {i} {}", "word ".repeat(28)),
+                    2 => format!("tall {i} {}", "wrapped paragraph ".repeat(55)),
+                    _ => format!("two line {i} {}", "token ".repeat(14)),
+                }
+            };
+            let id = s.ws.tree.create_at(ROOT, i, &text);
+            if i == 5_000 {
+                alt_anchor = id;
+            }
+            if i == 10_000 {
+                cluster_anchor = id;
+            }
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        (alt_anchor, cluster_anchor)
+    });
+    let config = cx.new(|_| {
+        let mut cfg = AppConfig::default();
+        cfg.smooth_scroll = false;
+        ConfigStore::new(cfg)
+    });
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    for (label, anchor, delta_px) in
+        [("alt-4500px", alt_anchor, 4500.0_f32), ("alt-8500px", alt_anchor, 8500.0_f32), ("cluster-2400px", cluster_anchor, 2400.0_f32)]
+    {
+        page.update(cx, |p, cx| {
+            let ix = p.list_item(anchor).unwrap();
+            p.heights = super::heights::Heights::default();
+            p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+            p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let start_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let start_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let mid_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        assert!(mid_top.item_ix.saturating_sub(start_top.item_ix) > 32, "{label} must cross >32 rows");
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta_px))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+
+        let end_top = page.read_with(cx, |p, _| p.list.logical_scroll_top());
+        let end_px = page.read_with(cx, |p, cx| p.scroll_px(cx));
+        assert_eq!(end_top.item_ix, start_top.item_ix, "{label}: row mismatch {start_top:?} -> {end_top:?}");
+        assert!((end_top.offset_in_item - start_top.offset_in_item).abs() < px(0.5), "{label}: offset mismatch");
+        assert!((end_px - start_px).abs() < 0.5, "{label}: px mismatch {start_px} -> {end_px}");
+    }
+
+    // Beyond the 256-row on-demand cap, synchronous measurement remains bounded (no unbounded O(N) scan).
+    page.update(cx, |p, cx| {
+        let ix = p.list_item(alt_anchor).unwrap();
+        p.heights = super::heights::Heights::default();
+        p.list.reset_with_uniform_height(p.model.display.len() + super::HEAD + 1, px(40.));
+        p.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(10.) });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let ref_before = page.read_with(cx, |p, _| p.heights.refined_count);
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(300.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40_000.0))),
+        ..Default::default()
+    });
+    let ref_after = page.read_with(cx, |p, _| p.heights.refined_count);
+    assert!(ref_after - ref_before <= 260, "on-demand scroll measurement must stay bounded, refined {}", ref_after - ref_before);
 }
 
 #[gpui::test]
@@ -1278,14 +2734,14 @@ fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mu
         assert!(matches!(p.edit_map(cx), std::borrow::Cow::Borrowed(_)));
     });
 
-    // Moving into **bold** changes sel and refreshes cached_map on the next render.
+    // Moving into **bold** reuses the cached folded map directly without expanding `**`.
     let bold_in = raw.find("bold").unwrap() + 1;
     page.update(cx, |p, cx| p.move_caret(bold_in, false, cx));
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
         let map = p.edit_map(cx);
         assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(map.to_display(raw.len()), "see **bold** and docs end".len());
+        assert_eq!(map.to_display(raw.len()), "see bold and docs end".len());
     });
 
     // Switching the row to Code invalidates the cached non-code map immediately, even before render.
@@ -1336,8 +2792,120 @@ fn copy_plain_strips_markup_for_selections_whole_bullet_and_blocks(cx: &mut Test
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("see bold and docs end\nnote detail\n\tshown child\n".to_string()));
 }
 
+#[test]
+fn input_read_converts_a_caret_once_and_distinct_endpoints_independently() {
+    for (a, b, expected) in [(3, 3, 1), (1, 3, 2), (3, 1, 2)] {
+        let mut calls = 0;
+        let range = super::editor_view::map_input_range(&(a..b), |i| {
+            calls += 1;
+            2 * i
+        });
+        assert_eq!(range, 2 * a..2 * b);
+        assert_eq!(calls, expected);
+    }
+}
+
 #[gpui::test]
-fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &mut TestAppContext) {
+fn input_read_ranges_match_scalar_utf16_for_every_endpoint(cx: &mut TestAppContext) {
+    use flowie_doc::utf16::{from_utf16, to_utf16};
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let raw = "a😀中$x$e\u{301}b";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), 0..0);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                // Include reversed, overlong and half-surrogate ranges. In "a😀",
+                // UTF-16 endpoints 2 and 3 both resolve to the end of the emoji.
+                let units = raw.encode_utf16().count();
+                let offsets = (0..=units + 2).chain([usize::MAX]);
+                for i in offsets.clone() {
+                    for j in offsets.clone() {
+                        let start = from_utf16(raw, i);
+                        let end = from_utf16(raw, j).max(start);
+                        let mut actual = None;
+                        let got = p.text_for_range(i..j, &mut actual, window, cx);
+                        assert_eq!(got.as_deref(), Some(&raw[start..end]), "{i}..{j}");
+                        assert_eq!(actual, Some(to_utf16(raw, start)..to_utf16(raw, end)), "{i}..{j}");
+                    }
+                }
+                // Byte offsets are clamped independently, even inside a multibyte character.
+                let offsets = (0..=raw.len() + 2).chain([usize::MAX]);
+                for i in offsets.clone() {
+                    for j in offsets.clone() {
+                        let edit = p.edit.as_mut().unwrap();
+                        edit.sel = i..j;
+                        edit.reversed = i > j;
+                        let got = p.selected_text_range(false, window, cx).unwrap();
+                        assert_eq!(got.range, to_utf16(raw, i)..to_utf16(raw, j), "{i}..{j}");
+                        assert_eq!(got.reversed, i > j);
+                    }
+                }
+                p.set_edit_only(None, cx);
+                assert!(p.selected_text_range(false, window, cx).is_none());
+                let mut actual = None;
+                assert!(p.text_for_range(0..1, &mut actual, window, cx).is_none());
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn input_read_view_reuses_long_text_notes_and_mirrored_preedit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let text = "长行正文。**标题** 与 $x^2$。".repeat(512);
+    let note = "镜像备注😀。".repeat(512);
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, &text);
+        s.ws.tree.set_note(h.a, &note);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    let mut reused = Vec::new();
+    let mut check_buffer = |p: &NodePage, cx: &gpui::App, source: &str| {
+        let view = p.input_text(cx);
+        assert_eq!(view, source);
+        reused.push(view.as_ptr() == source.as_ptr());
+    };
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let revision = h.session.read(cx).ws.tree.revision();
+                for (target, raw) in [(Target::Text(h.a), &text), (Target::Text(mirror), &text), (Target::Note(mirror), &note)] {
+                    p.set_edit_only(Some(Edit::new(target, raw.len())), cx);
+                    let source = h.session.read(cx).ws.tree.node(h.a);
+                    check_buffer(p, cx, if matches!(target, Target::Note(_)) { &source.note } else { &source.text });
+                    let base = raw.encode_utf16().count();
+                    assert_eq!(p.selected_text_range(false, window, cx).unwrap().range, base..base);
+                    p.replace_and_mark_text_in_range(None, "拼😀yin", Some(2..4), window, cx);
+                    let preedit = p.edit.as_ref().unwrap().preedit.as_ref().unwrap();
+                    check_buffer(p, cx, &preedit.text);
+                    assert_eq!(p.marked_text_range(window, cx), Some(base..base + 6));
+                    assert_eq!(p.selected_text_range(false, window, cx).unwrap().range, base + 3..base + 4);
+                    let mut actual = None;
+                    assert_eq!(p.text_for_range(base + 2..base + 4, &mut actual, window, cx).as_deref(), Some("y"));
+                    assert_eq!(actual, Some(base + 3..base + 4));
+                    p.cancel_composition(Some(window), cx);
+                    assert_eq!(p.edit_text(cx), *raw);
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), revision);
+                }
+            });
+        })
+        .unwrap();
+    assert_eq!(reused, [true; 6], "each read view should point at the active buffer");
+}
+
+#[gpui::test]
+fn math_stays_rendered_with_atomic_cursor_selection_utf16_and_two_stage_delete(cx: &mut TestAppContext) {
     use flowie_ui::text::editor::EditLayout;
     use gpui::{point, px, size, Bounds, EntityInputHandler};
 
@@ -1347,7 +2915,7 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
     let (zoomed, row, stay_row, bs_display_row, bs_esc_row) = session.update(cx, |s, cx| {
         let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
         let row = s.ws.tree.create_at(zoomed, 0, raw);
-        let stay_row = s.ws.tree.create_at(zoomed, 1, "x $$ y $$$$ z $$   $$ w $\\frac{1$ end");
+        let stay_row = s.ws.tree.create_at(zoomed, 1, "x $$ y $$$$ z $$   $$ w $unclosed");
         let bs_display_row = s.ws.tree.create_at(zoomed, 2, "a$$b$$c");
         let bs_esc_row = s.ws.tree.create_at(zoomed, 3, "a\\$b");
         s.commit_structure(None, None, None, false, false, cx);
@@ -1405,48 +2973,34 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
     });
     cx.run_until_parked();
 
-    // 4. Right arrow steps onto 3 ("😀"), then 7 (left edge of `$x^2$`) which unfolds into `Plain`.
-    run_cmd(&page, cx, "edit.right");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 3..3);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
-
-    run_cmd(&page, cx, "edit.right");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..7);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
-
-    // Step across `$x^2$` (`7 -> 8 -> 9 -> 10 -> 11 -> 12`): stays unfolded on right outer edge (12), refolds at 15.
-    for expected in 8..=12 {
+    // 4. Right arrow steps onto 3 ("😀"), then 7 (before `$x^2$`), then atomically jumps across `$x^2$` to 12, then 15.
+    // Formula stays rendered (`EditLayout::Segmented`) at every step.
+    for expected in [3, 7, 12, 15] {
         run_cmd(&page, cx, "edit.right");
         assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), expected..expected);
-        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
     }
-    run_cmd(&page, cx, "edit.right");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 15..15);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
 
-    // Left arrow from 15 steps onto 12 (right outer edge) and immediately unfolds `$x^2$` again.
-    run_cmd(&page, cx, "edit.left");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 12..12);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+    // Left arrow steps back atomically (`15 -> 12 -> 7 -> 3 -> 0`) while keeping `$x^2$` rendered.
+    for expected in [12, 7, 3, 0] {
+        run_cmd(&page, cx, "edit.left");
+        assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), expected..expected);
+        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+    }
 
-    // 5. Shift-selection and Select All unfold touched math; collapsing away refolds it.
-    page.update(cx, |p, cx| p.move_caret(3, false, cx));
+    // 5. Shift-selection and Select All select across `$x^2$` atomically while keeping it rendered.
+    page.update(cx, |p, cx| p.move_caret(7, false, cx));
     cx.run_until_parked();
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
     run_cmd(&page, cx, "edit.select_right");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 3..7);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
 
-    page.update(cx, |p, cx| p.move_caret(0, false, cx));
-    cx.run_until_parked();
     run_cmd(&page, cx, "edit.select_all");
     assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 0..15);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Plain { .. }))));
+    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
 
-    // 6. Empty `$$`, `$$$$`, whitespace `$$   $$`, escaped `\$`, and LaTeX nested beyond the hard limit
-    // stay expanded (`Plain`). Merely malformed LaTeX like `$\frac{1$` folds and renders with red fragments.
-    let too_deep = format!("x ${}y{}$ z", "{".repeat(40), "}".repeat(40));
-    for stay_text in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x \\$y$ z", too_deep.as_str()] {
+    // 6. Empty `$$`, `$$$$`, whitespace `$$   $$`, unclosed `$unclosed`, and escaped `\$` stay `Plain`.
+    for stay_text in ["x $$ y", "x $$$$ y", "x $$   $$ y", "x \\$y$ z", "x $unclosed y"] {
         session.update(cx, |s, cx| {
             s.ws.tree.set_text(stay_row, stay_text);
             s.commit_structure(None, None, None, false, false, cx);
@@ -1459,21 +3013,36 @@ fn math_editing_unfolds_on_arrow_edges_selection_click_utf16_and_backspace(cx: &
         );
     }
 
-    // 7. Backspace at `$`, `$$`, and `\$` boundaries removes the visible syntax byte cleanly.
+    // 7. Two-stage Backspace/Delete on `$x^2$` and `$$b$$` (1st press selects capsule, 2nd press deletes it),
+    // while escaped `\$` still deletes normally.
     page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 12, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀$x^2后");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), raw);
+    run_cmd(&page, cx, "edit.backspace");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀后");
+    run_cmd(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), raw);
+
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 7, false, cx));
+    cx.run_until_parked();
+    run_cmd(&page, cx, "edit.delete");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
+    run_cmd(&page, cx, "edit.delete");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀后");
 
     page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_display_row), 6, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "a$$b$c");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 1..6);
+    run_cmd(&page, cx, "edit.backspace");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "ac");
 
     page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_esc_row), 3, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "a\\b");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "ab");
 }
 
 #[gpui::test]
@@ -1602,6 +3171,144 @@ fn internal_link_zooms_parents_and_top_level_but_locates_nested_leaves(cx: &mut 
         evs.get(1),
         Some(PageEvent::FocusRestoreAndOpen { parent, focus_node }) if *parent == folder && *focus_node == nested_leaf
     ));
+}
+
+#[gpui::test]
+fn mirror_source_command_follows_the_original_and_gates_stale_or_hidden_targets(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let mirror = h.session.update(cx, |s, cx| {
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    let enabled = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, cx| p.command_state(&CommandId::new("nav.mirror_source"), &json!({}), cx).enabled)
+    };
+    h.edit(cx, Target::Text(mirror), 0..0);
+    assert!(enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, _| assert_eq!(p.editing_node(), Some(h.a), "the command must focus the real row, not zoom into the mirror"));
+    assert!(!enabled(cx));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    // An in-progress composition on a mirror lives in the preedit buffer,
+    // not in the mirror record (whose own text is empty).
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                use gpui::EntityInputHandler as _;
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                assert!(p.is_composing());
+            })
+        })
+        .unwrap();
+    assert!(!enabled(cx));
+    h.command(cx, "nav.mirror_source");
+    h.page.read_with(cx, |p, cx| {
+        assert!(p.is_composing());
+        assert_eq!(p.editing_node(), Some(mirror));
+        assert_eq!(p.edit_text(cx), "zhonghéllo wörld");
+        assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, "héllo wörld");
+    });
+    h.page.update(cx, |p, cx| p.cancel_composition(None, cx));
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.session.update(cx, |s, _| {
+        s.ws.tree.set_completed(h.a, true);
+        s.hide_completed = true;
+    });
+    assert!(!enabled(cx));
+    h.session.update(cx, |s, _| s.hide_completed = false);
+    assert!(enabled(cx));
+    h.session.update(cx, |s, _| s.ws.tree.trash(h.a));
+    assert!(!enabled(cx));
+}
+
+#[gpui::test]
+fn mirror_source_command_requests_the_canonical_leaf_on_another_page(cx: &mut TestAppContext) {
+    use crate::page::PageEvent;
+    use std::{cell::Cell, rc::Rc};
+
+    let h = Harness::new(cx);
+    let (folder, leaf, mirror) = h.session.update(cx, |s, cx| {
+        let folder = s.ws.tree.create_at(ROOT, 1, "Original page");
+        let leaf = s.ws.tree.create_at(folder, 0, "Original leaf");
+        let mirror = s.ws.tree.create_mirror(leaf, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, leaf, mirror)
+    });
+    cx.run_until_parked();
+    let request = Rc::new(Cell::new(None));
+    let sink = request.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&h.page, move |_, event: &PageEvent, _| {
+            if let PageEvent::FocusRestoreAndOpen { parent, focus_node } = event {
+                sink.set(Some((*parent, *focus_node)));
+            }
+        })
+    });
+    h.edit(cx, Target::Text(mirror), 0..0);
+    h.command(cx, "nav.mirror_source");
+    cx.run_until_parked();
+    assert_eq!(request.get(), Some((folder, leaf)));
+}
+
+#[gpui::test]
+fn mirror_source_path_tracks_canonical_ancestors_without_marking_virtual_children(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (folder, original, child, mirror) = h.session.update(cx, |s, cx| {
+        let shelf = s.ws.tree.create_at(ROOT, 1, "**Library**");
+        let folder = s.ws.tree.create_at(shelf, 0, "2025");
+        let original = s.ws.tree.create_at(folder, 0, "Problem");
+        let child = s.ws.tree.create_at(original, 0, "Answer");
+        let mirror = s.ws.tree.create_mirror(original, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (folder, original, child, mirror)
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let projected = p.model.rows.iter().find(|r| r.id.is_virtual() && h.session.read(cx).ws.tree.resolve(r.id) == child).unwrap();
+        assert_eq!(p.row_marks(projected.id, cx).mirror_source, None);
+        assert_eq!(p.row_marks(original, cx).mirror_source, None);
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, Some(original));
+        assert_eq!(p.mirror_source_path(original, cx), "Library › 2025");
+    });
+    h.session.update(cx, |s, _| s.ws.tree.set_text(folder, "2026"));
+    h.page.read_with(cx, |p, cx| assert_eq!(p.mirror_source_path(original, cx), "Library › 2026"));
+    h.page.update(cx, |p, cx| {
+        p.compact_capture = true;
+        assert_eq!(p.row_marks(mirror, cx).mirror_source, None);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn mirror_source_path_click_locates_a_parent_row_instead_of_zooming_into_it(cx: &mut TestAppContext) {
+    use gpui::{px, size, Modifiers};
+
+    let mut tree = Tree::new();
+    let parent = tree.create_at(ROOT, 0, &"Notes › 章节 › ".repeat(12));
+    let original = tree.create_at(parent, 0, "Original");
+    tree.create_at(original, 0, "Child");
+    let page_id = tree.create_at(ROOT, 1, "Reading");
+    let mirror = tree.create_mirror(original, page_id, 0).unwrap();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, page_id, Default::default(), cx).with_ephemeral("Home"));
+    for width in [320., 1440., 960.] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        cx.run_until_parked();
+        let path = cx.debug_bounds("mirror-source").expect("mirrors must expose a clickable source path");
+        let row = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(mirror).unwrap()).unwrap());
+        assert!(row.contains(&path.center()) && path.right() <= row.right(), "path {path:?} outside {row:?}");
+        assert!(path.size.width > px(0.) && path.size.width <= px(320.));
+    }
+    let path = cx.debug_bounds("mirror-source").unwrap();
+    cx.simulate_click(path.center(), Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, parent);
+        assert_eq!(p.editing_node(), Some(original));
+    });
 }
 
 #[gpui::test]
@@ -1735,13 +3442,31 @@ fn the_footer_lists_backlinks_a_page_at_a_time_and_reads_them_once_per_revision(
         refs
     });
 
-    // An edit elsewhere reads them again; Show more lists the next page and remeasures.
+    // Renaming the parent changes the live breadcrumb, not the ordered reference ids.
     session.update(cx, |s, cx| {
         s.ws.tree.set_text(other, "Other, edited");
         s.commit_structure(None, None, None, false, false, cx);
     });
     page.update(cx, |p, cx| {
-        assert!(!std::rc::Rc::ptr_eq(&first, &p.footer_listed(cx).2));
+        assert!(std::rc::Rc::ptr_eq(&first, &p.footer_listed(cx).2), "unrelated text should not sort 120 links again");
+    });
+
+    // Rewording a link or moving it from the body to the note leaves the source in the same list.
+    let note = format!("updated note [new label](flowie:{target})");
+    session.update(cx, |s, cx| {
+        let tree = &mut s.ws.tree;
+        tree.set_text(linkers[0], &format!("[alias](flowie:{target})"));
+        tree.set_note(linkers[0], &note);
+        tree.set_text(linkers[0], "body without a link");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    page.update(cx, |p, cx| {
+        let refs = p.footer_listed(cx).2;
+        assert!(std::rc::Rc::ptr_eq(&first, &refs), "a label edit must not reorder references");
+        let tree = &session.read(cx).ws.tree;
+        let src = tree.content(refs.links[0]);
+        assert_eq!(flowie_editor::backlinks::backlink_source_raw(&src.text, &src.note, Some(target)), note);
+        assert_eq!(tree.content(tree.parent(refs.links[0])).text, "Other, edited");
         p.heights.edges.1 = Some(300.);
         p.show_more_footer_refs(cx);
         assert!(p.heights.edges.1.is_none(), "the footer's height is measured again");
@@ -1754,6 +3479,73 @@ fn the_footer_lists_backlinks_a_page_at_a_time_and_reads_them_once_per_revision(
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(other, false, window, cx))).unwrap();
     window.update(cx, |_, window, cx| page.update(cx, |p, cx| p.open_zoom(target, false, window, cx))).unwrap();
     page.update(cx, |p, cx| assert_eq!(p.footer_listed(cx).0, FOOTER_PAGE));
+}
+
+#[gpui::test]
+fn footer_tracks_same_count_retargets_and_structural_undo(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+
+    let h = Harness::new(cx);
+    let target = h.zoomed;
+    let url = format!("[page](flowie:{target})");
+    let (group, a, b, c, mirror) = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let group = tree.create_at(ROOT, 1, "Group");
+        let a = tree.create_at(group, 0, &url);
+        let b = tree.create_at(group, 1, &url);
+        let c = tree.create_at(group, 2, "no link yet");
+        let mirror = tree.create_mirror(target, group, 3).unwrap();
+        tree.take_journal();
+        (group, a, b, c, mirror)
+    });
+    let check = |cx: &mut TestAppContext, links: &[NodeId], mirrors: &[NodeId]| {
+        h.page.update(cx, |p, cx| {
+            let refs = p.footer_listed(cx).2;
+            assert_eq!(refs.links, links);
+            assert_eq!(refs.mirrors, mirrors);
+            assert_eq!(p.row_marks(target, cx).references, links.len());
+        });
+    };
+    check(cx, &[a, b], &[mirror]);
+
+    // Change membership, not count or structure, before the page even receives an event.
+    let edits = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let structure = tree.structure_rev();
+        tree.set_text(a, "link removed");
+        tree.set_note(c, &url);
+        assert_eq!(tree.structure_rev(), structure);
+        tree.take_journal()
+    });
+    check(cx, &[b, c], &[mirror]);
+    let redo = h.session.update(cx, |s, _| s.ws.tree.revert(&edits));
+    check(cx, &[a, b], &[mirror]);
+    h.session.update(cx, |s, _| s.ws.tree.revert(&redo));
+    check(cx, &[b, c], &[mirror]);
+
+    // Remote mirror changes need not touch either rank or text.
+    h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        let structure = tree.structure_rev();
+        let mut changed = tree.node(mirror).clone();
+        changed.mirror = h.a;
+        tree.apply_remote([Remote::Put(changed)]);
+        assert_eq!(tree.structure_rev(), structure);
+    });
+    check(cx, &[b, c], &[]);
+    h.session.update(cx, |s, _| assert!(s.ws.tree.move_to(c, group, 0)));
+    check(cx, &[c, b], &[]);
+    let removal = h.session.update(cx, |s, _| {
+        let tree = &mut s.ws.tree;
+        tree.take_journal();
+        tree.trash(group);
+        tree.take_journal()
+    });
+    check(cx, &[], &[]);
+    h.session.update(cx, |s, _| s.ws.tree.revert(&removal));
+    check(cx, &[c, b], &[]);
+    h.session.update(cx, |s, _| s.ws.tree.delete(c));
+    check(cx, &[b], &[]);
 }
 
 #[gpui::test]
@@ -2001,6 +3793,120 @@ fn reading_mode_locks_edits_while_keeping_folding_todos_links_and_search_working
 }
 
 #[gpui::test]
+fn find_escape_resumes_the_same_end_of_a_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let field = h.page.read_with(cx, |p, _| p.search_field.clone());
+    h.edit(cx, Target::Text(h.b), 3..6);
+    h.page.update(cx, |p, _| p.edit.as_mut().unwrap().reversed = true);
+
+    // Stay visible, get filtered out, then manually clear a fruitless search.
+    for query in ["second", "wörld", "absent"] {
+        h.page.update(cx, |p, cx| {
+            p.set_query(query.into(), cx);
+            assert_eq!(p.editing_node(), (query == "second").then_some(h.b));
+            if query == "absent" {
+                p.set_query(String::new(), cx);
+                assert!(p.edit.is_none(), "clearing the field is not leaving it");
+            }
+        });
+        field.update(cx, |_, cx| cx.emit(super::TextFieldEvent::Escape));
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!((e.target, e.sel.clone(), e.caret()), (Target::Text(h.b), 3..6, 3));
+            assert!(e.reversed && e.marked.is_none());
+            assert!(p.model.query.is_empty() && p.filtered_selection.is_none());
+            assert_eq!(h.session.read(cx).editing_node(), Some(h.b));
+        });
+    }
+}
+
+#[gpui::test]
+fn find_escape_command_leaves_composition_to_the_ime(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    h.edit(cx, Target::Text(h.b), 1..5);
+    h.window
+        .update(cx, |_, window, cx| {
+            let field = h.page.read(cx).search_field.clone();
+            h.page.update(cx, |p, cx| p.find(window, cx));
+            field.update(cx, |f, cx| f.replace_and_mark_text_in_range(None, "查", None, window, cx));
+            h.page.update(cx, |p, cx| p.escape(window, cx));
+            assert!(field.read(cx).is_focused(window) && field.read(cx).is_composing());
+            field.update(cx, |f, cx| f.unmark_text(window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(h.page.read_with(cx, |p, _| p.editing_node()), None);
+    h.command(cx, "search.escape");
+    h.page.read_with(cx, |p, _| {
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone()), (Target::Text(h.b), 1..5));
+    });
+    assert!(h.window.update(cx, |_, window, cx| h.page.read(cx).focus.is_focused(window)).unwrap());
+}
+
+#[gpui::test]
+fn find_escape_validates_the_mirrored_note_after_external_changes(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.b, "abcdef");
+        let id = s.ws.tree.create_mirror(h.b, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        id
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Note(mirror), 2..6);
+    h.page.update(cx, |p, cx| p.set_query("absent".into(), cx));
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.b, "中");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        p.dismiss_search(cx);
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.target, e.sel.clone()), (Target::Note(mirror), 0..3));
+        p.set_query("absent".into(), cx);
+    });
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.trash(mirror);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        p.dismiss_search(cx);
+        assert_eq!(p.editing_node(), Some(h.a), "never resume on the surviving source");
+    });
+}
+
+#[gpui::test]
+fn find_escape_does_not_resurrect_an_abandoned_selection(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    h.page.update(cx, |p, cx| {
+        let hide = |p: &mut NodePage, cx: &mut Context<NodePage>| {
+            p.set_edit_only(Some(Edit::new(Target::Text(h.b), 4)), cx);
+            p.set_query("wörld".into(), cx);
+            assert!(p.filtered_selection.is_some());
+        };
+        hide(p, cx);
+        p.set_edit_only(Some(Edit::new(Target::Text(h.a), 3)), cx);
+        p.dismiss_search(cx);
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(h.a, 3)));
+        hide(p, cx);
+        p.set_reading_mode(true, cx);
+        p.dismiss_search(cx);
+        assert!(p.edit.is_none() && p.filtered_selection.is_none());
+        p.set_reading_mode(false, cx);
+        hide(p, cx);
+        p.prepare_zoom(ROOT, cx);
+        p.dismiss_search(cx);
+        assert_eq!(p.editing_node(), Some(h.zoomed));
+    });
+}
+
+#[gpui::test]
 fn a_new_search_leaves_out_the_bullet_the_caret_was_in_unless_it_matches(cx: &mut TestAppContext) {
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (plain, hit) = session.update(cx, |s, cx| {
@@ -2143,6 +4049,68 @@ fn templates_toggle_command_persists_in_prefs_and_filters_deleted(cx: &mut TestA
         assert!(s.active_templates().is_empty());
         assert_eq!(s.ws.pref("templates"), Some(""));
     });
+}
+
+#[gpui::test]
+fn template_notice_shortens_only_the_confirmation_not_the_slash_result(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_ui::i18n::t;
+
+    let original = format!("{}帆影", "雨落在檐下，远处的灯光映着书页。".repeat(24));
+    let name = "Project Overview 2026 Review";
+    let mut tree = Tree::new();
+    let source = tree.create_at(ROOT, 0, &original);
+    let target = tree.create_at(ROOT, 1, "");
+    let short = tree.create_at(ROOT, 2, "周报");
+    let family = "👨‍👩‍👧‍👦";
+    let prefix = format!("{}e\u{301}", family.repeat(8));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let notices = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = notices.clone();
+    let _sub = cx.update(|app| {
+        app.subscribe(&session, move |_, event: &SessionEvent, _| {
+            if let SessionEvent::Toast(message) = event {
+                observed.borrow_mut().push(message.clone());
+            }
+        })
+    });
+    session.update(cx, |s, cx| {
+        assert!(s.toggle_template(source, cx));
+        assert_eq!(s.template_display_name(source), original);
+        assert!(s.set_template_meta(source, name, "weekly", cx));
+        assert_eq!(DocumentSession::templates_in(&s.ws)[0].name, name);
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(target), 0, window, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "帆影", false, cx);
+        let entries = p.inline_entries(cx);
+        assert_eq!(entries[0].label, name);
+        assert!(entries[0].detail.starts_with("/weekly"));
+        assert!(p.inline_confirm(None, window, cx));
+    });
+    session.update(cx, |s, cx| {
+        assert_eq!(s.ws.tree.node(target).text, original);
+        assert!(!s.toggle_template(source, cx));
+        assert_eq!(s.ws.tree.node(source).text, original);
+        assert!(!s.is_template(source));
+        assert!(s.toggle_template(short, cx));
+        assert!(s.set_template_meta(short, &format!("{prefix}{family}"), "", cx));
+        assert!(!s.toggle_template(short, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notices.borrow().as_slice(),
+        [
+            t!("toast.template_saved", name = "雨落在檐下，远处…"),
+            t!("toast.template_removed", name = "Project Overview…"),
+            t!("toast.template_saved", name = "周报"),
+            t!("toast.template_removed", name = format!("{prefix}…")),
+        ]
+    );
 }
 
 #[gpui::test]
@@ -2439,11 +4407,15 @@ fn journal_date_title_image_caption_heights_and_proportional_scaling(cx: &mut Te
     assert!(!super::editor_view::is_standalone_iso_date("abcd-ef-gh"));
 
     let info = BlobInfo { name: "wide.png".into(), mime: "image/png".into(), width: 1120, height: 560, size: 1024 };
-    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0);
+    let default = flowie_ui::ui::theme::ContentMetrics::from_base(15.);
+    let (wide_w, wide_h) = NodePage::scaled_image_frame(Some(&info), 800., 0, &default);
     assert_eq!((wide_w, wide_h), (564., 284.));
-    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0);
+    let (narrow_w, narrow_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &default);
     // avail_w = 368 - 40 - 24 = 304 -> max_inner_w = 300 -> 300x150 inner + 4px frame = 304x154
     assert_eq!((narrow_w, narrow_h), (304., 154.));
+    let large = flowie_ui::ui::theme::ContentMetrics::from_base(24.);
+    let (large_type_w, large_type_h) = NodePage::scaled_image_frame(Some(&info), 368., 0, &large);
+    assert_eq!((large_type_w, large_type_h), (293., 149.));
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let img_node = session.update(cx, |s, cx| {
@@ -2928,6 +4900,262 @@ fn inline_query_in_place_pagination_slices_clamps_and_updates_row_metrics_withou
         assert_eq!((v_clamped.page, v_clamped.page_count, v_clamped.start, v_clamped.end), (1, 2, 20, 35));
         assert_eq!(p.inline_query_metrics(query_id, cx).unwrap().result_count, 15);
     });
+}
+
+#[gpui::test]
+fn async_paste_guard_does_not_follow_a_new_selection_or_mirror_source(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+    use gpui::{ClipboardItem, EntityInputHandler};
+
+    // GPUI's test platform owns this in-memory clipboard. The command schedules
+    // its completion even when the native read returns a ready task.
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("中文".into()));
+    });
+    let original = "前旧后";
+    let mut overwritten = Vec::new();
+    for action in ["note", "selection", "retarget", "rewrite", "workspace", "focus", "composition", "menu", "normal"] {
+        let h = Harness::new(cx);
+        let mirror = h.session.update(cx, |s, cx| {
+            for id in [h.a, h.b] {
+                s.ws.tree.set_text(id, original);
+                s.ws.tree.set_note(id, original);
+            }
+            let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+            s.commit_structure(None, None, None, false, false, cx);
+            mirror
+        });
+        cx.run_until_parked();
+        let span = "前".len().."前旧".len();
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(mirror), span.start, window, cx);
+                    p.edit.as_mut().unwrap().sel = span.clone();
+                    // A menu can briefly own focus while it dispatches the command.
+                    let menu_focus = cx.focus_handle();
+                    if action == "menu" {
+                        window.focus(&menu_focus, cx);
+                    }
+                    assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+                    match action {
+                        "note" => {
+                            p.start_edit(Target::Note(mirror), span.start, window, cx);
+                            p.edit.as_mut().unwrap().sel = span.clone();
+                        }
+                        "selection" => p.set_selected_text_range(2..3, window, cx),
+                        "focus" => p.search_field.update(cx, |field, cx| field.focus(window, cx)),
+                        "menu" => window.focus(&p.focus, cx),
+                        "workspace" => h.session.update(cx, |s, _| {
+                            let replacement = Tree::from_nodes(s.ws.tree.nodes().cloned());
+                            assert_ne!(replacement.instance_id(), s.ws.tree.instance_id());
+                            s.ws.tree = replacement;
+                        }),
+                        "composition" => p.replace_and_mark_text_in_range(None, "pin", None, window, cx),
+                        _ => h.session.update(cx, |s, _| {
+                            let mut changed = s.ws.tree.node(if action == "retarget" { mirror } else { h.a }).clone();
+                            match action {
+                                "retarget" => changed.mirror = h.b,
+                                "rewrite" => changed.text = "前新后".into(),
+                                _ => changed.note = "新备注".into(),
+                            }
+                            s.ws.tree.apply_remote([Remote::Put(changed)]);
+                        }),
+                    }
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        h.session.read_with(cx, |s, _| {
+            let a = s.ws.tree.node(h.a);
+            let b = s.ws.tree.node(h.b);
+            let expected = match action {
+                "menu" => ("前中文后", original),
+                "normal" => ("前中文后", "新备注"),
+                "rewrite" => ("前新后", original),
+                _ => (original, original),
+            };
+            if (a.text.as_str(), a.note.as_str()) != expected || b.text != original || b.note != original {
+                overwritten.push((action, a.text.clone(), a.note.clone(), b.text.clone(), b.note.clone()));
+            }
+        });
+        if action == "normal" {
+            h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, "前中文后", "paste before undo"));
+            h.command(cx, "edit.undo");
+            h.session.read_with(cx, |s, _| {
+                let a = s.ws.tree.node(h.a);
+                assert_eq!((a.text.as_str(), a.note.as_str()), (original, "新备注"));
+            });
+        }
+    }
+    assert!(overwritten.is_empty(), "{overwritten:?}");
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProjectedPaste {
+    Body,
+    Note,
+    BlockHead,
+    BlockAnchor,
+}
+
+fn check_projected_pastes(cx: &mut TestAppContext, targets: [ProjectedPaste; 2]) {
+    use flowie_core::tree::virtual_id;
+    use ProjectedPaste::{BlockAnchor, BlockHead, Body, Note};
+
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("中文".into()));
+    });
+    let mut unexpected = Vec::new();
+    for target in targets {
+        for keep in [true, false] {
+            let h = Harness::new(cx);
+            let (folder, source, first, second) = h.session.update(cx, |s, cx| {
+                let tree = &mut s.ws.tree;
+                let folder = tree.create_at(ROOT, 1, "文件夹");
+                let source = tree.create_at(folder, 0, "前旧后");
+                tree.set_note(source, "前旧后");
+                let first = tree.create_mirror(folder, h.zoomed, 2).unwrap();
+                let second = tree.create_mirror(folder, h.zoomed, 3).unwrap();
+                s.commit_structure(None, None, None, false, false, cx);
+                (folder, source, first, second)
+            });
+            cx.run_until_parked();
+            let row = virtual_id(first, source);
+            h.window
+                .update(cx, |_, window, cx| {
+                    h.page.update(cx, |p, cx| {
+                        assert!(p.model.row_index(row).is_some());
+                        match target {
+                            Body | Note => {
+                                let field = if matches!(target, Note) { Target::Note(row) } else { Target::Text(row) };
+                                p.start_edit(field, "前".len(), window, cx);
+                                p.edit.as_mut().unwrap().sel = "前".len().."前旧".len();
+                            }
+                            BlockHead | BlockAnchor => {
+                                let (anchor, head) = if matches!(target, BlockHead) { (h.b, row) } else { (row, h.b) };
+                                p.set_block_only(Some(BlockSel { anchor, head }), cx);
+                                window.focus(&p.focus, cx);
+                            }
+                        }
+                        assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+                        // Before refresh, the cached projection can still resolve to a live source.
+                        h.session.update(cx, |s, _| {
+                            s.ws.tree.trash(if keep { second } else { first });
+                            assert!(s.ws.tree.contains(row));
+                            assert_eq!(s.ws.tree.source(row), source);
+                        });
+                    });
+                })
+                .unwrap();
+            cx.run_until_parked();
+            h.session.read_with(cx, |s, _| {
+                let tree = &s.ws.tree;
+                let node = tree.node(source);
+                let body = if keep && matches!(target, Body) { "前中文后" } else { "前旧后" };
+                let note = if keep && matches!(target, Note) { "前中文后" } else { "前旧后" };
+                let parent = if matches!(target, BlockAnchor) { h.zoomed } else { folder };
+                let inserted: Vec<_> = tree.nodes().filter(|n| n.text == "中文").map(|n| n.parent).collect();
+                let expected = (keep && matches!(target, BlockHead | BlockAnchor)).then_some(parent);
+                if node.text != body || node.note != note || inserted.as_slice() != expected.as_slice() {
+                    unexpected.push((target, keep, node.text.clone(), node.note.clone(), inserted));
+                }
+            });
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[gpui::test]
+fn async_paste_guard_checks_the_exact_projected_body_or_note(cx: &mut TestAppContext) {
+    check_projected_pastes(cx, [ProjectedPaste::Body, ProjectedPaste::Note]);
+}
+
+#[gpui::test]
+fn async_paste_guard_checks_both_projected_block_endpoints(cx: &mut TestAppContext) {
+    check_projected_pastes(cx, [ProjectedPaste::BlockHead, ProjectedPaste::BlockAnchor]);
+}
+
+#[gpui::test]
+fn async_paste_guard_keeps_internal_block_pastes_without_a_text_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    h.page.update(cx, |p, cx| p.set_block_only(Some(BlockSel { anchor: h.a, head: h.b }), cx));
+    h.command(cx, "edit.copy");
+    h.command(cx, "edit.paste");
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| {
+        let tree = &s.ws.tree;
+        let &[a, b, copy_a, copy_b] = tree.children(h.zoomed) else { panic!("expected both copied bullets") };
+        assert_eq!((a, b), (h.a, h.b));
+        assert_ne!(copy_a, a);
+        assert_ne!(copy_b, b);
+        assert_eq!(tree.node(copy_a).text, tree.node(a).text);
+        assert_eq!(tree.node(copy_b).text, tree.node(b).text);
+    });
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.children(h.zoomed), &[h.a, h.b]));
+}
+
+// Test reads normally resolve immediately. A window deactivation can itself
+// drain ready tasks, so hold only the second Home paste until blur completes.
+struct PasteReadGate(std::cell::Cell<Option<futures::channel::oneshot::Receiver<()>>>);
+
+impl gpui::Global for PasteReadGate {}
+
+pub(super) fn hold_paste(task: gpui::Task<Option<gpui::ClipboardItem>>, cx: &mut gpui::App) -> gpui::Task<Option<gpui::ClipboardItem>> {
+    let Some(wait) = cx.try_global::<PasteReadGate>().and_then(|gate| gate.0.take()) else { return task };
+    cx.spawn(async move |_| {
+        wait.await.unwrap();
+        task.await
+    })
+}
+
+#[gpui::test]
+fn async_paste_guard_on_home_drops_a_pending_paste_when_the_window_deactivates(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("中文".into()));
+    });
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, "前后");
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    page.update_in(cx, |p, window, cx| {
+        window.activate_window();
+        p.start_edit(Target::Text(row), "前".len(), window, cx);
+    });
+    cx.run_until_parked();
+    for deactivate in [false, true] {
+        let (release, wait) = futures::channel::oneshot::channel();
+        page.update_in(cx, |p, window, cx| {
+            if deactivate {
+                cx.set_global(PasteReadGate(std::cell::Cell::new(Some(wait))));
+            }
+            assert!(window.is_window_active() && p.focus.is_focused(window));
+            assert!(p.handle_command(&CommandId::new("edit.paste"), &json!({}), window, cx).unwrap());
+        });
+        if deactivate {
+            cx.deactivate_window();
+            cx.run_until_parked();
+            page.update_in(cx, |_, window, cx| {
+                assert!(!window.is_window_active());
+                assert_eq!(session.read(cx).ws.tree.node(row).text, "前中文后");
+            });
+            release.send(()).unwrap();
+        }
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert_eq!(window.is_window_active(), !deactivate);
+            assert_eq!(session.read(cx).ws.tree.node(row).text, "前中文后", "page focus retained: {}", p.focus.is_focused(window));
+        });
+    }
 }
 
 #[gpui::test]
@@ -4210,6 +6438,136 @@ fn note_shift_vertical_selection_reaches_note_boundaries_without_block_escalatio
     });
 }
 
+#[test]
+fn deep_outline_body_and_drop_bands_share_the_gutter() {
+    use super::heights::row_text_width;
+    use crate::page::{outline_marker_width, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
+    use flowie_core::BlockKind;
+    use flowie_ui::ui::theme::{ContentMetrics, CONTENT_SIZES};
+
+    for size in CONTENT_SIZES {
+        let content = ContentMetrics::from_base(f32::from(size));
+        let marker = outline_marker_width(&content);
+        for column in [320., 390., 960.] {
+            let grid = OutlineGrid::new(column, &content);
+            for depth in 0..=6 {
+                assert_eq!(grid.row_left(depth), grid.left(depth));
+            }
+            for depth in [7, 14, 30, u16::MAX] {
+                let x = grid.row_left(depth);
+                let width = row_text_width(column, depth, BlockKind::Todo, &content);
+                assert_eq!(x + marker + OUTLINE_MARKER_GAP + width + PAD_X, column);
+                assert!(width >= content.len(85.));
+                assert_eq!(grid.drop_depth_after(depth, x + marker / 2.), depth);
+            }
+
+            let pitch = grid.left(1) - grid.left(0);
+            let x = grid.row_left(14);
+            for (depth, start) in [(13, x - pitch), (14, x), (15, x + pitch)] {
+                assert_eq!(grid.drop_left_after(14, depth), start);
+                assert_eq!(grid.drop_depth_after(14, start), depth);
+                assert_eq!(grid.drop_depth_after(14, start + pitch - 0.5), depth);
+            }
+            for depth in 0..=15 {
+                assert_eq!(grid.drop_depth_after(14, grid.drop_left_after(14, depth)), depth);
+            }
+        }
+    }
+
+    let normal = ContentMetrics::from_base(15.);
+    assert_eq!(OutlineGrid::new(316.75, &normal).row_left(14), 164.);
+    assert_eq!(OutlineGrid::new(317., &normal).row_left(14), 188.);
+    // Even when there are fewer gutter pixels than ancestors, a real
+    // pointer destination has a stable inverse and left margin escape.
+    for column in [100., 175., 320.] {
+        let grid = OutlineGrid::new(column, &normal);
+        for x in 0..=column as u16 {
+            let depth = grid.drop_depth_after(u16::MAX, f32::from(x));
+            assert_eq!(grid.drop_depth_after(u16::MAX, grid.drop_left_after(u16::MAX, depth)), depth);
+        }
+    }
+}
+
+#[test]
+fn deep_outline_drag_preserves_the_outer_path_through_a_mirror() {
+    use crate::page::OutlineGrid;
+    use flowie_doc::drop::{place_in_rows, Place};
+    use flowie_ui::ui::theme::ContentMetrics;
+
+    let mut tree = Tree::new();
+    let mut branch = ROOT;
+    for _ in 0..12 {
+        branch = tree.create_at(branch, 0, "branch");
+    }
+    let source = tree.create_at(ROOT, 1, "source");
+    let child = tree.create_at(source, 0, "child");
+    let leaf = tree.create_at(child, 0, "leaf");
+    tree.create_mirror(source, branch, 0).unwrap();
+    let dragged = tree.create_at(ROOT, 2, "dragged");
+    let (rows, map) = flowie_core::flatten_mapped(&tree, ROOT, &Default::default());
+    tree.add_virtuals(map);
+    let gap = rows.iter().position(|r| r.id == source).unwrap();
+    let above = rows[gap - 1];
+    assert!(above.id.is_virtual());
+    assert_eq!((above.depth, tree.resolve(above.id)), (14, leaf));
+    let grid = OutlineGrid::new(320., &ContentMetrics::from_base(24.));
+    for (depth, parent, index) in [(12, branch, 1), (13, source, 1), (14, child, 1), (15, leaf, 0)] {
+        let x = grid.drop_left_after(above.depth, depth);
+        let want = grid.drop_depth_after(above.depth, x);
+        assert_eq!(place_in_rows(&tree, ROOT, &rows, gap, want, &[dragged]), Some(Place { depth, parent, index }));
+    }
+    assert!(place_in_rows(&tree, ROOT, &rows, gap, grid.drop_depth_after(14, 146.), &[source]).is_none());
+}
+
+#[gpui::test]
+fn deep_outline_drag_targets_the_same_gap_from_either_side_and_undoes(cx: &mut TestAppContext) {
+    use crate::page::{outline_marker_width, OutlineGrid};
+    use flowie_ui::ui::theme::ActiveTheme;
+    use gpui::{point, px, size};
+
+    let mut tree = Tree::new();
+    let mut branch = Vec::new();
+    let mut leaf = ROOT;
+    for _ in 0..=14 {
+        leaf = tree.create_at(leaf, 0, "a");
+        branch.push(leaf);
+    }
+    let next = tree.create_at(ROOT, 1, "next");
+    let dragged = tree.create_at(ROOT, 2, "drag");
+    let mut ws = Workspace::new(tree);
+    ws.commit_with_imports(None, None, None);
+    let session = cx.new(|_| DocumentSession::new(ws, None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(320.), px(1000.)));
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let view = p.list.viewport_bounds();
+        let grid = OutlineGrid::new(f32::from(view.size.width), &cx.theme().content);
+        let center = grid.row_left(14) + outline_marker_width(&cx.theme().content) / 2.;
+        assert!(center < grid.left(14));
+        let pitch = grid.left(1) - grid.left(0);
+        let a = p.list.bounds_for_item(p.list_item(leaf).unwrap()).unwrap();
+        let b = p.list.bounds_for_item(p.list_item(next).unwrap()).unwrap();
+        for (x, depth, parent, index) in
+            [(5., 0, ROOT, 1), (center - pitch, 13, branch[12], 1), (center + pitch, 15, leaf, 0), (center, 14, branch[13], 1)]
+        {
+            for (y, node, below) in [(a.bottom() - px(2.), leaf, true), (b.top() + px(2.), next, false)] {
+                let pos = point(view.left() + px(x), y);
+                p.update_drop_at_point(pos, &[dragged], cx);
+                let t = p.drop.expect("same live gap");
+                assert_eq!((t.node, t.below, t.depth, t.parent, t.index), (node, below, depth, parent, index));
+                assert!(!p.sync_drop_at_point(pos, &[dragged], cx));
+            }
+        }
+        p.perform_drop_nodes(None, &[dragged], cx);
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(branch[13]).to_vec()), [leaf, dragged]);
+    session.update(cx, |s, cx| s.undo(cx));
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.children(ROOT).to_vec()), [branch[0], next, dragged]);
+}
+
 #[gpui::test]
 fn drag_hit_testing_narrow_column_margins_updates_without_freezing(cx: &mut TestAppContext) {
     use flowie_ui::config::ContentWidth;
@@ -4346,11 +6704,7 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
     let (a_center, b_bullet) = page.read_with(cx, |p, cx| {
         let view = p.list.viewport_bounds();
         let list_w = f32::from(view.size.width);
-        let max_w = p.config.read(cx).config().content_width.max_px();
-        let col_left = match max_w {
-            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
-            _ => f32::from(view.left()),
-        };
+        let col_left = f32::from(view.left()) + p.column_layout_for(list_w, cx).left;
         let a_bounds = p.list.bounds_for_item(p.list_item(a).unwrap()).unwrap();
         let b_bounds = p.list.bounds_for_item(p.list_item(b).unwrap()).unwrap();
         let b_bullet = point(px(col_left + crate::page::PAD_X + 9.0), b_bounds.center().y);
@@ -4420,6 +6774,60 @@ fn drag_guards_reject_search_foreign_session_and_heal_stale_drop(cx: &mut TestAp
     page.update(cx, |p, cx| {
         p.update_drop_at_point(a_center, &[b], cx);
         assert!(p.drop.is_none(), "search mode must refuse to set drop target");
+    });
+}
+
+#[gpui::test]
+fn outline_column_keeps_side_gutters_and_synced_heights_across_widths(cx: &mut TestAppContext) {
+    use flowie_ui::config::ContentWidth;
+    use flowie_ui::ui::theme::{DEFAULT_CONTENT_GUTTER, DEFAULT_CONTENT_WIDTH, NARROW_CONTENT_WIDTH};
+    use gpui::{px, size};
+
+    let mut tree = Tree::new();
+    let long = tree.create_at(ROOT, 0, &"word ".repeat(80));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let mut cfg = AppConfig::default();
+    cfg.sidebar_open = false;
+    cfg.content_width = ContentWidth::Medium;
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config.clone(), ROOT, Default::default(), cx));
+
+    // At 960px pane width, Medium (960) and Full must both shrink by 2*gutter instead of sitting flush.
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let expected_col = 960. - 2. * DEFAULT_CONTENT_GUTTER;
+        assert_eq!(p.heights.column, expected_col);
+        assert_eq!(p.content_width(window, cx), expected_col);
+        let ix = p.list_item(long).unwrap();
+        let drawn_h = f64::from(f32::from(p.list.bounds_for_item(ix).unwrap().size.height));
+        let map_h = p.heights.current_map(p.model.zoom).expect("height map").sums.get(ix);
+        assert!((drawn_h - map_h).abs() < 1.0, "drawn={drawn_h} map={map_h}");
+    });
+
+    // Full width at 1280px still reserves side gutters on both sides.
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.content_width = ContentWidth::Full));
+    cx.simulate_resize(size(px(1280.), px(640.)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.heights.column, 1280. - 2. * DEFAULT_CONTENT_GUTTER);
+    });
+
+    // Narrow width at 1280px keeps 680px centered; at 480px narrows smoothly with compact gutter.
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.content_width = ContentWidth::Narrow));
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.heights.column, NARROW_CONTENT_WIDTH));
+
+    cx.simulate_resize(size(px(480.), px(640.)));
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let layout = p.column_layout_for(480., cx);
+        assert!(layout.gutter >= 12. && layout.gutter < DEFAULT_CONTENT_GUTTER);
+        assert_eq!(p.heights.column, layout.column);
+        assert_eq!(layout.column, 480. - 2. * layout.gutter);
+        assert!(layout.column < DEFAULT_CONTENT_WIDTH);
     });
 }
 
@@ -5000,6 +7408,50 @@ fn edits_of_hundreds_of_bullets_splice_the_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn redo_split_keeps_the_new_row_in_the_same_mirror_occurrence(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, mirror) = h.session.update(cx, |s, cx| {
+        let child = s.ws.tree.create_at(h.a, 0, "abcDEF");
+        s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, mirror)
+    });
+    cx.run_until_parked();
+    let start = flowie_core::tree::virtual_id(mirror, child);
+    h.edit(cx, Target::Text(start), 3..3);
+    h.command(cx, "edit.newline");
+    cx.run_until_parked();
+
+    let tail = h.session.read_with(cx, |s, _| s.ws.tree.children(h.a)[1]);
+    let end = flowie_core::tree::virtual_id(mirror, tail);
+    let check_split = |cx: &mut TestAppContext, step: &str| {
+        h.page.read_with(cx, |p, cx| {
+            let tree = &h.session.read(cx).ws.tree;
+            assert_eq!(tree.children(h.a), &[child, tail]);
+            assert_eq!(tree.content(start).text, "abc");
+            assert_eq!(tree.content(end).text, "DEF");
+            assert!(p.model.row_index(tail).is_some());
+            assert!(p.model.row_index(end).is_some());
+            assert_eq!(p.caret(), Some(flowie_core::Caret::text(end, 0)), "{step} lost the second mirror occurrence");
+        });
+    };
+    check_split(cx, "split");
+    h.command(cx, "edit.undo");
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, cx| {
+        let tree = &h.session.read(cx).ws.tree;
+        assert_eq!(tree.children(h.a), &[child]);
+        assert_eq!(tree.content(start).text, "abcDEF");
+        assert_eq!(p.caret(), Some(flowie_core::Caret::text(start, 3)));
+        assert!(p.model.row_index(end).is_none());
+    });
+    h.command(cx, "edit.redo");
+    cx.run_until_parked();
+    check_split(cx, "redo");
+}
+
+#[gpui::test]
 fn enter_inside_mirror_keeps_caret_on_the_mirrored_row(cx: &mut TestAppContext) {
     use gpui::{px, size};
 
@@ -5092,6 +7544,45 @@ fn folding_by_arrow_without_a_caret_undoes_and_redoes(cx: &mut TestAppContext) {
     h.command(cx, "edit.redo");
     cx.run_until_parked();
     assert!(collapsed(cx) && !shown(cx));
+}
+
+#[gpui::test]
+fn undo_redo_keep_note_at_the_same_visible_mirror_occurrence(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (child, first, second) = h.session.update(cx, |s, cx| {
+        let src = s.ws.tree.create_at(ROOT, 1, "other page");
+        let child = s.ws.tree.create_at(src, 0, "shared");
+        s.ws.tree.set_note(child, "abc");
+        let first = s.ws.tree.create_mirror(src, h.zoomed, 2).unwrap();
+        let second = s.ws.tree.create_mirror(src, h.zoomed, 3).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (child, flowie_core::tree::virtual_id(first, child), flowie_core::tree::virtual_id(second, child))
+    });
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| {
+        assert!(p.model.row_index(first).is_some());
+        assert!(p.model.row_index(second).is_some());
+        assert!(p.model.row_index(child).is_none());
+    });
+
+    // Returning to the source or picking the first mirror would both edit the right data in the wrong place.
+    h.edit(cx, Target::Note(second), 3..3);
+    h.page.update(cx, |p, cx| p.replace_edit_text(3..3, "!", false, cx));
+    cx.run_until_parked();
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.content(child).note, "abc!"));
+    for (command, note, offset) in [("edit.undo", "abc", 3), ("edit.redo", "abc!", 4)] {
+        h.command(cx, command);
+        cx.run_until_parked();
+        h.page.read_with(cx, |p, cx| {
+            assert_eq!(p.model.zoom, h.zoomed, "{command} left the page containing the mirror");
+            assert_eq!(p.caret(), Some(flowie_core::Caret::note(second, offset)), "{command} changed occurrence");
+            let tree = &h.session.read(cx).ws.tree;
+            assert!(p.model.row_index(second).is_some());
+            assert_eq!(tree.content(child).note, note);
+            assert_eq!(tree.content(first).note, note);
+            assert_eq!(tree.content(second).note, note);
+        });
+    }
 }
 
 #[gpui::test]
@@ -5199,7 +7690,8 @@ fn folding_several_bullets_in_a_row_undoes_in_one_step(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
+fn click_on_a_capsule_in_the_edited_line_opens_its_popover_below_it(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleAction, CapsuleKind};
     use gpui::{point, px, size, Modifiers, MouseButton};
 
     let mut tree = Tree::new();
@@ -5234,37 +7726,433 @@ fn click_on_a_capsule_in_the_edited_line_opens_it(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
-    // ⌥-click selects the whole link instead of opening it.
+    // ⌥-click selects the whole link instead of opening the popover or page.
     edit_at(&page, cx, 0);
     let on_link = point_at(&page, cx, link_start + 2);
     click(cx, on_link, Modifiers::alt());
     page.read_with(cx, |p, _| {
         assert_eq!(p.model.zoom, ROOT);
+        assert!(p.capsule_panel.is_none());
         assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start + link.len()));
     });
 
-    // A tag the caret touches is being typed, so a click there edits it.
-    edit_at(&page, cx, raw.len());
-    let on_tag = point_at(&page, cx, tag_start + 2);
-    click(cx, on_tag, Modifiers::none());
-    page.read_with(cx, |p, _| {
-        assert!(p.model.query.is_empty(), "a click inside the tag being typed must not search");
-        assert_eq!(p.edit_target(), Some(Target::Text(row)));
-    });
-
-    // A plain click on the link opens its page, even though the caret is in this line.
+    // Plain click on the internal link while editing opens its capsule popover below it.
     edit_at(&page, cx, 0);
     let on_link = point_at(&page, cx, link_start + 2);
     click(cx, on_link, Modifiers::none());
+    page.read_with(cx, |p, _| {
+        assert_eq!(p.model.zoom, ROOT);
+        let panel = p.capsule_panel.as_ref().expect("link popover opened");
+        assert!(matches!(panel.capsule.kind, CapsuleKind::InternalLink { .. }));
+    });
+    // Running "Open page" from inside the popover jumps to the target page.
+    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Open, window, cx));
+    cx.run_until_parked();
     page.read_with(cx, |p, _| assert_eq!(p.model.zoom, target));
 
-    // Back home, with the caret elsewhere in the line, a click on the tag searches it.
+    // Back home: plain click on #tag while editing opens the tag popover (even when caret is elsewhere).
     page.update_in(cx, |p, window, cx| p.zoom_to(ROOT, window, cx));
     cx.run_until_parked();
     edit_at(&page, cx, 0);
     let on_tag = point_at(&page, cx, tag_start + 2);
     click(cx, on_tag, Modifiers::none());
+    page.read_with(cx, |p, _| {
+        assert!(p.model.query.is_empty());
+        let panel = p.capsule_panel.as_ref().expect("tag popover opened");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Tag("#tag".into()));
+    });
+
+    // Outside edit mode (view mode), clicking #tag still searches it.
+    page.update_in(cx, |p, window, cx| {
+        p.close_capsule_overlays(window, cx);
+        p.set_edit_only(None, cx);
+    });
+    cx.run_until_parked();
+    click(cx, on_tag, Modifiers::none());
     page.read_with(cx, |p, _| assert_eq!(p.model.query, "#tag"));
+}
+
+#[gpui::test]
+fn f2_link_capsule_escape_keeps_the_link_and_its_active_end_but_enter_commits(cx: &mut TestAppContext) {
+    let cfg = AppConfig::default();
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
+    });
+    let mut tree = Tree::new();
+    let target = tree.create_at(ROOT, 0, "笔记");
+    let web = "[主页](https://example.invalid)";
+    let internal = format!("[笔记](flowie:{target})");
+    let raw = format!("前文 {web} 然后 {internal} 后文");
+    let row = tree.create_at(ROOT, 1, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
+    cx.run_until_parked();
+
+    // Enter F2 from a caret touching a link and from a backward selection.
+    for (link, reversed) in [(web, false), (internal.as_str(), true)] {
+        let start = raw.find(link).unwrap();
+        let range = start..start + link.len();
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(row), range.end, window, cx);
+            if reversed {
+                let e = p.edit.as_mut().unwrap();
+                e.sel = range.clone();
+                e.reversed = true;
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        let label = page.read_with(cx, |p, _| {
+            assert_eq!(p.edit.as_ref().unwrap().sel, range);
+            p.capsule_panel.as_ref().expect("F2 opened the link").fields[0].1.clone()
+        });
+        label.update(cx, |f, cx| f.set_text("未提交", false, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.focus.is_focused(window));
+            assert!(p.capsule_panel.is_none());
+            assert_eq!(p.edit_text(cx), raw);
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.sel, range);
+            assert_eq!(e.reversed, reversed);
+        });
+    }
+
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    label.update(cx, |f, cx| f.set_text("新标题", false, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let renamed = format!("[新标题](flowie:{target})");
+        let end = raw.find(&internal).unwrap() + renamed.len();
+        assert!(p.capsule_panel.is_none());
+        assert_eq!(p.edit_text(cx), raw.replace(&internal, &renamed));
+        assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
+    });
+}
+
+#[gpui::test]
+fn stale_capsule_panel_cannot_overwrite_another_edit_or_lose_a_draft(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleAction;
+
+    let cfg = AppConfig::default();
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
+    });
+    // The old range is still valid, but the link at that address no longer belongs to this panel.
+    let old = "[Old](https://a.example)";
+    let new = "[New](https://b.example)";
+    let mut tree = Tree::new();
+    let rows: [NodeId; 5] = std::array::from_fn(|i| tree.create_at(ROOT, i, old));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(cfg));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
+    cx.run_until_parked();
+
+    let mut results = Vec::new();
+    for (row, action) in rows.into_iter().zip(["scroll", "enter", "outside", "unlink", "other field"]) {
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 2, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+        if action != "scroll" {
+            label.update(cx, |f, cx| f.set_text("草稿", false, cx));
+        }
+        session.update(cx, |s, cx| {
+            if action == "other field" {
+                s.ws.tree.set_note(row, "新备注");
+            } else {
+                s.ws.tree.set_text(row, new);
+            }
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        cx.run_until_parked();
+        match action {
+            "scroll" => page.update_in(cx, |p, window, cx| p.commit_capsule_panel_on_scroll(window, cx)),
+            "outside" => page.update_in(cx, |p, window, cx| {
+                p.try_dismiss_capsule_panel(window, cx);
+            }),
+            "unlink" => page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Unlink, window, cx)),
+            _ => {
+                cx.simulate_keystrokes("enter");
+            }
+        }
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let live = session.read(cx).ws.tree.node(row);
+            if action == "other field" {
+                assert_eq!(live.text, "[草稿](https://a.example)");
+                assert_eq!(live.note, "新备注");
+                assert!(p.capsule_panel.is_none());
+            } else {
+                let kept = action == "scroll" || p.capsule_panel.as_ref().is_some_and(|q| q.fields[0].1.read(cx).text() == "草稿");
+                results.push((action, live.text.clone(), kept));
+                p.close_capsule_overlays(window, cx);
+            }
+        });
+        cx.run_until_parked();
+    }
+    assert!(results.iter().all(|(_, text, kept)| text == new && *kept), "{results:?}");
+}
+
+#[gpui::test]
+fn stale_capsule_panel_checks_mirror_source_and_escape_before_sync_arrives(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let old = "ab [Old](https://a.example)";
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.a, old);
+        s.ws.tree.set_note(h.b, old);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.start_edit(Target::Note(mirror), 5, window, cx);
+                assert!(p.edit_capsule_with_f2(window, cx));
+                let label = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
+                label.update(cx, |f, cx| f.set_text("草稿", false, cx));
+
+                // The note bytes, occurrence id and raw range match, but the source changed.
+                h.session.update(cx, |s, _| {
+                    let mut changed = s.ws.tree.node(mirror).clone();
+                    changed.mirror = h.b;
+                    s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    assert_eq!(s.ws.tree.source(mirror), h.b);
+                });
+                p.commit_capsule_panel(false, window, cx);
+                assert_eq!(p.edit_text(cx), old);
+                assert_eq!(h.session.read(cx).ws.tree.node(h.a).note, old);
+                assert_eq!(p.capsule_panel.as_ref().unwrap().fields[0].1.read(cx).text(), "草稿");
+
+                // Escape runs before the event clamps byte 3, now inside the emoji.
+                h.session.update(cx, |s, _| s.ws.tree.set_note(h.b, "😀新"));
+                p.escape(window, cx);
+                assert!(p.capsule_panel.is_none());
+                assert_eq!(p.edit_text(cx), "😀新");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0.."😀新".len());
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleAction, CapsuleError, CapsuleField, CapsuleKind, CapsuleSuggestionItem};
+    use gpui::{point, px, size, EntityInputHandler, Modifiers, MouseButton};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (page_a, page_b, row, other_mention, subtag_row) = session.update(cx, |s, cx| {
+        let page_a = s.ws.tree.create_at(ROOT, 0, "Alpha Notes");
+        let page_b = s.ws.tree.create_at(ROOT, 1, "Beta Spec");
+        let row =
+            s.ws.tree.create_at(ROOT, 2, &format!("check [Alpha Notes](flowie:{page_a}) with @sam #项目/设计 ==重要结论== 2026-12-20"));
+        let other_mention = s.ws.tree.create_at(ROOT, 3, "ping @alex and @sam");
+        let subtag_row = s.ws.tree.create_at(ROOT, 4, "also #项目/设计/细节 and #项目");
+        s.commit_structure(None, None, None, false, false, cx);
+        (page_a, page_b, row, other_mention, subtag_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let point_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().expect("editing row");
+            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).expect("glyph position");
+            point(pt.x + px(1.), pt.y + lh * 0.5)
+        })
+    };
+    let click = |cx: &mut gpui::VisualTestContext, at| {
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    // 1. Clicking ==highlight== while editing keeps it folded and opens its popover directly below.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
+    let hl_pt = point_at(&page, cx, hl_ix);
+    click(cx, hl_pt);
+    page.read_with(cx, |p, cx| {
+        let panel = p.capsule_panel.as_ref().expect("highlight popover");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Highlight("重要结论".into()));
+        // While open, == markers stay folded in edit_map (capsule stays rendered!).
+        let map = p.edit_map(cx);
+        let raw = p.edit_text(cx);
+        assert!(map.display_len() < raw.len());
+    });
+
+    // Test Chinese IME composition inside the highlight field: Esc/Enter during composition must not close/commit.
+    let hl_field = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    hl_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.capsule_panel.is_some(), "Enter during IME must not close popover"));
+    hl_field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "最终方案", window, cx);
+        assert!(!f.is_composing());
+    });
+    // Commit via Enter (and verify 1 undo step + focus & caret after capsule).
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window));
+        let txt = p.edit_text(cx);
+        assert!(txt.contains("==最终方案=="));
+        let expected_caret = txt.find("==最终方案==").unwrap() + "==最终方案==".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
+    });
+    // Undo restores ==重要结论== in one step.
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| assert!(s.ws.tree.node(row).text.contains("==重要结论==")));
+
+    // Remove highlight unwraps ==重要结论== into plain text in one undo step.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
+    let hl_pt = point_at(&page, cx, hl_ix);
+    click(cx, hl_pt);
+    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::RemoveHighlight, window, cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        let t = &s.ws.tree.node(row).text;
+        assert!(t.contains(" 重要结论 ") && !t.contains("==重要结论=="));
+    });
+    session.update(cx, |s, cx| s.undo(cx));
+
+    // 2. Mention popover: lists existing @mentions and replaces ONLY the clicked mention in place.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let m_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("@sam").unwrap() + 2);
+    let m_pt = point_at(&page, cx, m_ix);
+    click(cx, m_pt);
+    let alex_ix = page.read_with(cx, |p, _| {
+        let panel = p.capsule_panel.as_ref().expect("mention popover");
+        assert_eq!(panel.capsule.kind, CapsuleKind::Mention("@sam".into()));
+        panel
+            .suggestions
+            .iter()
+            .position(|s| matches!(s, CapsuleSuggestionItem::Mention { name, .. } if name == "@alex"))
+            .expect("@alex suggestion")
+    });
+    page.update_in(cx, |p, window, cx| {
+        p.apply_capsule_suggestion(alex_ix, true, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains("@alex"));
+        // The other row's @sam must remain untouched!
+        assert_eq!(s.ws.tree.node(other_mention).text, "ping @alex and @sam");
+    });
+
+    // 3. Internal link: change target page via page search + custom label, 1 undo step.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let l_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("[Alpha Notes]").unwrap() + 2);
+    let l_pt = point_at(&page, cx, l_ix);
+    click(cx, l_pt);
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().unwrap();
+        let target_field = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
+        target_field.update(cx, |f, cx| {
+            f.focus(window, cx);
+            f.set_text("Beta", false, cx);
+        });
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().unwrap();
+        assert!(panel.suggestions.iter().any(|s| matches!(s, CapsuleSuggestionItem::Page { id, .. } if *id == page_b)));
+        p.apply_capsule_suggestion(0, false, window, cx);
+        p.commit_capsule_panel(false, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains(&format!("[Beta Spec](flowie:{page_b})")));
+    });
+
+    // 4. Hierarchical #父/子 tag rename shows affected count and updates child tags too.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    let tag_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("#项目/设计").unwrap() + 2);
+    let tag_pt = point_at(&page, cx, tag_ix);
+    click(cx, tag_pt);
+    page.read_with(cx, |p, _| {
+        let panel = p.capsule_panel.as_ref().expect("tag popover");
+        assert_eq!(panel.tag_usage, Some((2, 2)));
+    });
+    // Esc cancels without changes and places caret right after the capsule!
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(p.capsule_panel.is_none());
+        let txt = p.edit_text(cx);
+        let expected_caret = txt.find("#项目/设计").unwrap() + "#项目/设计".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
+    });
+    // Reopen via Enter when caret is strictly inside #项目/设计, then rename!
+    page.update_in(cx, |p, window, cx| {
+        let caret = p.edit_text(cx).find("#项目/设计").unwrap() + 2;
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = caret..caret;
+        }
+        p.newline(window, cx);
+        let field = p.capsule_panel.as_ref().expect("Enter inside tag opens popover").fields[0].1.clone();
+        field.update(cx, |f, cx| f.set_text("#产品/视觉", false, cx));
+        p.commit_capsule_panel(false, window, cx);
+    });
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(s.ws.tree.node(row).text.contains("#产品/视觉"));
+        assert_eq!(s.ws.tree.node(subtag_row).text, "also #产品/视觉/细节 and #项目");
+    });
+
+    // Enter at the END of a line after #tag still creates a new bullet instead of opening popover.
+    let end_caret = session.read_with(cx, |s, _| s.ws.tree.node(subtag_row).text.len());
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(subtag_row), end_caret, window, cx);
+        p.newline(window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(p.capsule_panel.is_none());
+        assert_ne!(p.editing_node(), Some(subtag_row));
+    });
+    let _ = (CapsuleError::TargetNotFound, page_a);
 }
 
 #[gpui::test]
@@ -5273,7 +8161,7 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (a, b) = session.update(cx, |s, cx| {
-        let a = s.ws.tree.create_at(ROOT, 0, "plan #work and #Work/sub");
+        let a = s.ws.tree.create_at(ROOT, 0, "plan #work and #Work/sub, not #workday");
         let b = s.ws.tree.create_at(ROOT, 1, "later #WORK");
         s.commit_structure(None, None, None, false, false, cx);
         (a, b)
@@ -5289,7 +8177,7 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
         let cap = p.capsule_at_caret(cx).expect("caret is in the tag");
         p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
         let panel = p.capsule_panel.as_ref().unwrap();
-        assert_eq!(panel.tag_usage, Some((2, 2)));
+        assert_eq!(panel.tag_usage, Some((3, 2)));
         let field = panel.fields[0].1.clone();
 
         // A tag with a space is refused and the panel stays open on it.
@@ -5305,13 +8193,13 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.node(a).text, "plan #job and #Work/sub");
+        assert_eq!(s.ws.tree.node(a).text, "plan #job and #job/sub, not #workday");
         assert_eq!(s.ws.tree.node(b).text, "later #job");
     });
 
     session.update(cx, |s, cx| s.undo(cx));
     session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub");
+        assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub, not #workday");
         assert_eq!(s.ws.tree.node(b).text, "later #WORK");
     });
 }
@@ -5368,6 +8256,76 @@ fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn displayed_mixed_text_dispatches_hits_across_math_and_uses_current_child_bounds(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleKind;
+    use super::popover::PopoverKind;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+    use std::time::Duration;
+
+    let mut tree = Tree::new();
+    let destination = tree.create_at(ROOT, 0, "目标页");
+    let link = format!("[目标页](flowie:{destination})");
+    let raw = format!("前，**重点** $x$ 后。{link} #标签");
+    let row = tree.create_at(ROOT, 1, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+
+    // Read independent hit positions from the unmodified segmented editor, then
+    // dismiss it before dispatching. Both sides of the math box are separate
+    // text pieces with local display offsets starting at zero.
+    let display = |cx: &mut gpui::VisualTestContext| {
+        page.update_in(cx, |p, _, cx| {
+            p.set_edit_only(None, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+    };
+    let click = |cx: &mut gpui::VisualTestContext, pos, button, mods| {
+        cx.simulate_mouse_down(pos, button, mods);
+        cx.simulate_mouse_up(pos, button, mods);
+        cx.run_until_parked();
+    };
+    for width in [1120., 840.] {
+        cx.simulate_resize(size(px(width), px(640.)));
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+        cx.run_until_parked();
+        let [first, after, label, tag] = page.read_with(cx, |p, app| {
+            let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+            let map = p.edit_map(app);
+            ["前", "后", "标页", "标签"].map(|s| {
+                let (pt, h) = layout.position_for_raw(raw.find(s).unwrap(), &map).unwrap();
+                point(pt.x + px(2.), pt.y + h * 0.5)
+            })
+        });
+        for (pos, raw_index) in [(first, 0), (after, raw.find('后').unwrap())] {
+            display(cx);
+            click(cx, pos, MouseButton::Left, Modifiers::none());
+            page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().unwrap().sel, raw_index..raw_index, "{pos:?} at width {width}"));
+        }
+        display(cx);
+        cx.simulate_mouse_move(label, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(p.popover.is_open(&PopoverKind::Link(destination))));
+        cx.simulate_mouse_move(first, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        page.read_with(cx, |p, _| assert!(!p.popover.any_open()));
+        click(cx, label, MouseButton::Left, Modifiers::alt());
+        let start = raw.find('[').unwrap();
+        page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().unwrap().sel, start..start + link.len()));
+        display(cx);
+        click(cx, tag, MouseButton::Right, Modifiers::none());
+        page.read_with(cx, |p, _| assert_eq!(p.capsule_panel.as_ref().unwrap().capsule.kind, CapsuleKind::Tag("#标签".into())));
+        page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
+    }
+}
+
+#[gpui::test]
 fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestAppContext) {
     use gpui::{point, px, size, MouseButton};
 
@@ -5407,4 +8365,2897 @@ fn right_to_left_drag_on_a_math_row_reaches_the_first_character(cx: &mut TestApp
         assert_eq!(e.sel, 0..end_of_jixian, "dragging left past 比 selects from the first character");
         assert!(e.reversed);
     });
+}
+
+#[gpui::test]
+fn displayed_cjk_drag_across_a_soft_wrap_preserves_raw_offsets(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    // Folded markers separate display and raw offsets. The tag forces the rich flex row.
+    let raw = format!("**起**点甲{}乙末 #复习", "换行".repeat(32));
+    let row = tree.create_at(ROOT, 0, &raw);
+    let start = raw.find('甲').unwrap();
+    let end = raw.find('乙').unwrap();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(440.), px(720.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+
+    // Obtain independent hit coordinates from the editor, not the display listener.
+    let [from, to] = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(app);
+        [start, end].map(|i| {
+            let (pt, h) = layout.position_for_raw(i, &map).unwrap();
+            let hit = point(pt.x + px(2.), pt.y + h * 0.5);
+            assert_eq!(p.index_for_point(hit, app), Some(i));
+            hit
+        })
+    });
+    assert!(to.y > from.y, "must cross a soft wrap");
+    page.update_in(cx, |p, _, cx| {
+        p.set_edit_only(None, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+
+    cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let edit = p.edit.as_ref().expect("display press enters editing");
+        assert_eq!(edit.target, Target::Text(row));
+        assert_eq!(edit.mouse_anchor, Some(start));
+        assert_eq!(edit.sel, start..start);
+    });
+    cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, app| {
+        let edit = p.edit.as_ref().unwrap();
+        assert_eq!(edit.sel, start..end);
+        assert!(!edit.reversed && !edit.selecting_with_mouse);
+        assert_eq!(p.edit_text(app), raw);
+    });
+}
+
+#[gpui::test]
+fn displayed_deep_cjk_link_navigates_at_a_wrap_edge(cx: &mut TestAppContext) {
+    use gpui::{point, px, size, MouseButton};
+
+    let mut tree = Tree::new();
+    let destination = tree.create_at(ROOT, 0, "目标页");
+    let mut parent = ROOT;
+    for _ in 0..10 {
+        parent = tree.create_at(parent, 0, "层");
+    }
+    // Above the atomic pill byte limit, but short enough to avoid display truncation.
+    let label = "链接".repeat(14);
+    let raw = format!("[{label}](flowie:{destination})");
+    let row = tree.create_at(parent, 0, &raw);
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(360.), px(960.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+
+    // Use the last visible glyph of line one, not the empty gap at the end of the row.
+    let edge = page.read_with(cx, |p, app| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(app);
+        let (first, h) = layout.position_for_raw(1, &map).unwrap();
+        let mut last = first;
+        for (i, _) in label.char_indices().skip(1) {
+            let (pt, _) = layout.position_for_raw(1 + i, &map).unwrap();
+            if pt.y > first.y {
+                let hit = point(last.x + px(2.), last.y + h * 0.5);
+                assert!(layout.bounds().contains(&hit));
+                assert_eq!(p.link_at_point(hit, app), Some(0..raw.len()));
+                return hit;
+            }
+            last = pt;
+        }
+        panic!("the indented link did not wrap");
+    });
+    page.update_in(cx, |p, _, cx| {
+        p.set_edit_only(None, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.edit.is_none()));
+    cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert_eq!(p.model.zoom, destination, "click at {edge:?} must follow the displayed link"));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[gpui::test]
+fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light_and_dark(cx: &mut TestAppContext) {
+    use flowie_core::images::ImageDir;
+    use flowie_core::BlockKind;
+    use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, Theme};
+    use gpui::{px, size, EntityInputHandler as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("outline.sqlite");
+    let (ws, _) = Workspace::open(&db, ImageDir::beside(&db), |_| {}).unwrap();
+    let session = cx.new(|_| DocumentSession::new(ws, Some(db.clone()), &[], None));
+    let (parent, child, todo, mirror) = session.update(cx, |s, cx| {
+        let parent = s.ws.tree.create_at(ROOT, 0, "Parent");
+        let child = s.ws.tree.create_at(parent, 0, "Child");
+        let todo = s.ws.tree.create_at(ROOT, 1, "Task");
+        s.ws.tree.set_kind(todo, BlockKind::Todo);
+        s.ws.tree.set_note(todo, "initial note");
+        let mirror = s.ws.tree.create_mirror(todo, ROOT, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        (parent, child, todo, mirror)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(640.)));
+    cx.run_until_parked();
+
+    // Multi-row frameless block selection renders cleanly in both light and dark themes.
+    for dark in [false, true] {
+        cx.update(|window, app| {
+            set_active_theme(if dark { Theme::dark() } else { Theme::light() }, app);
+            window.refresh();
+        });
+        page.update(cx, |p, cx| {
+            p.set_block_only(Some(BlockSel { anchor: parent, head: todo }), cx);
+            assert_eq!(cx.theme().dark, dark);
+        });
+        cx.run_until_parked();
+    }
+
+    // Fold and unfold keep indented subtree consistent.
+    page.update(cx, |p, cx| {
+        p.set_block_only(None, cx);
+        p.toggle_fold(parent, cx);
+        assert!(p.model.row_index(child).is_none());
+        p.toggle_fold(parent, cx);
+        assert!(p.model.row_index(child).is_some());
+    });
+    cx.run_until_parked();
+
+    // Indent moves `todo` under `parent`, then undo restores its level.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(todo), 0, window, cx);
+        p.handle_command(&CommandId::new("edit.indent"), &json!({}), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.parent(todo)), parent);
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.parent(todo)), ROOT);
+
+    // Todo checkbox updates source and mirror; IME composition in note commits, undoes/redoes, and persists.
+    page.update_in(cx, |p, window, cx| {
+        p.toggle_checkbox(todo, cx);
+        assert!(session.read(cx).ws.tree.content(mirror).completed);
+
+        let note_len = session.read(cx).ws.tree.content(todo).note.len();
+        p.start_edit(Target::Note(todo), note_len, window, cx);
+        window.refresh();
+        p.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+        assert!(p.marked_text_range(window, cx).is_some());
+        p.replace_text_in_range(None, "中文", window, cx);
+        assert!(p.marked_text_range(window, cx).is_none());
+        assert_eq!(session.read(cx).ws.tree.content(mirror).note, "initial note中文");
+    });
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+    });
+    assert!(session.read_with(cx, |s, _| s.ws.tree.content(mirror).note == "initial note"));
+    page.update_in(cx, |p, window, cx| {
+        p.handle_command(&CommandId::new("edit.redo"), &json!({}), window, cx).unwrap();
+    });
+    assert!(session.read_with(cx, |s, _| s.ws.tree.content(mirror).note == "initial note中文"));
+
+    session.update(cx, |s, _| s.ws.flush().unwrap());
+    let (reopened, _) = Workspace::open(&db, ImageDir::beside(&db), |_| {}).unwrap();
+    assert!(reopened.tree.content(todo).completed);
+    assert_eq!(reopened.tree.content(todo).note, "initial note中文");
+    assert_eq!(reopened.tree.content(mirror).note, "initial note中文");
+}
+
+#[gpui::test]
+fn capsule_panel_survives_zero_displacement_boundary_and_short_page_scrolls(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleField;
+    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let open_link_with_draft =
+        |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, node: NodeId, field_kind: CapsuleField, draft: &str| {
+            page.update_in(cx, |p, window, cx| {
+                let link_start = p
+                    .session
+                    .read(cx)
+                    .ws
+                    .tree
+                    .content(node)
+                    .text
+                    .find("[Alpha]")
+                    .or_else(|| p.session.read(cx).ws.tree.content(node).text.find("[Omega]"))
+                    .unwrap();
+                p.start_edit(Target::Text(node), link_start + 2, window, cx);
+                let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+                p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+                let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+                field.update(cx, |f, cx| {
+                    f.set_text(draft, false, cx);
+                    f.focus(window, cx);
+                });
+                field
+            })
+        };
+
+    // 1. Short page: zero displacement outward (both up and down, Pixels and Lines) keeps panel, focus, and draft.
+    let short_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let short_row = short_session.update(cx, |s, cx| {
+        let r = s.ws.tree.create_at(ROOT, 0, "see [Alpha](https://alpha.example)");
+        s.ws.tree.create_at(ROOT, 1, "second short row");
+        s.commit_structure(None, None, None, false, false, cx);
+        r
+    });
+    let short_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (short_page, cx) = cx.add_window_view(|_, cx| NodePage::new(short_session, short_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let field = open_link_with_draft(&short_page, cx, short_row, CapsuleField::Label, "DraftLabel");
+    cx.run_until_parked();
+    for delta in [
+        ScrollDelta::Pixels(point(px(0.), px(24.))),
+        ScrollDelta::Pixels(point(px(0.), px(-24.))),
+        ScrollDelta::Lines(point(0., 2.)),
+        ScrollDelta::Lines(point(0., -2.)),
+    ] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        short_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0, "short page must stay at 0px on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "short page no-op scroll {delta:?} must keep capsule panel open");
+            assert!(field.read(cx).is_focused(window), "short page no-op scroll {delta:?} must keep field focus");
+            assert_eq!(field.read(cx).text(), "DraftLabel");
+        });
+    }
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    field.read_with(cx, |f, _| assert_eq!(f.text(), "DraftLabelx", "continuing keystrokes must edit capsule field"));
+
+    // 2. Long page top and bottom boundaries: outward Pixels and Lines keep panel, focus, and draft.
+    let long_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (first_row, last_row) = long_session.update(cx, |s, cx| {
+        let first = s.ws.tree.create_at(ROOT, 0, "top [Alpha](https://alpha.example)");
+        for i in 1..79 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        let last = s.ws.tree.create_at(ROOT, 79, "bottom [Omega](https://omega.example)");
+        s.commit_structure(None, None, None, false, false, cx);
+        (first, last)
+    });
+    let long_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (long_page, cx) = cx.add_window_view(|_, cx| NodePage::new(long_session, long_cfg, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let top_field = open_link_with_draft(&long_page, cx, first_row, CapsuleField::Label, "TopDraft");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(24.))), ScrollDelta::Lines(point(0., 2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert_eq!(p.scroll_px(cx), 0.0);
+            assert!(p.capsule_panel.is_some(), "top outward scroll {delta:?} must keep capsule panel open");
+            assert!(top_field.read(cx).is_focused(window), "top outward scroll {delta:?} must keep field focus");
+            assert_eq!(top_field.read(cx).text(), "TopDraft");
+        });
+    }
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    top_field.read_with(cx, |f, _| assert_eq!(f.text(), "TopDraft1"));
+
+    // Bottom boundary.
+    long_page.update(cx, |p, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_bottom(cx);
+    });
+    cx.run_until_parked();
+    let bottom_px = long_page.read_with(cx, |p, cx| p.scroll_px(cx));
+    assert!(bottom_px > 200.0);
+    let bottom_field = open_link_with_draft(&long_page, cx, last_row, CapsuleField::Url, "https://omega-draft.example");
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-24.))), ScrollDelta::Lines(point(0., -2.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        long_page.update_in(cx, |p, window, cx| {
+            assert!((p.scroll_px(cx) - bottom_px).abs() < 0.5, "bottom must not move outward on {delta:?}");
+            assert!(p.capsule_panel.is_some(), "bottom outward scroll {delta:?} must keep capsule panel open");
+            assert!(bottom_field.read(cx).is_focused(window), "bottom outward scroll {delta:?} must keep field focus");
+            assert_eq!(bottom_field.read(cx).text(), "https://omega-draft.example");
+        });
+    }
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+    bottom_field.read_with(cx, |f, _| assert_eq!(f.text(), "https://omega-draft.examplea"));
+}
+
+#[gpui::test]
+fn capsule_panel_real_scroll_and_on_scroll_preserve_drafts_focus_and_ime_composition(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleError, CapsuleField};
+    use gpui::{point, px, size, EntityInputHandler as _, ScrollDelta, ScrollEvent};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row0 = session.update(cx, |s, cx| {
+        let r0 = s.ws.tree.create_at(ROOT, 0, "visit [Alpha](https://alpha.example)");
+        for i in 1..80 {
+            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        r0
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    let open_capsule = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, field_kind: CapsuleField| {
+        page.update_in(cx, |p, window, cx| {
+            p.scroll_to_top(cx);
+            let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+            p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+            let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
+            p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+            let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
+            field.update(cx, |f, cx| f.focus(window, cx));
+            field
+        })
+    };
+
+    // 1. Real scroll with a valid draft commits safely and restores focus to the outline editor.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("Docs", false, cx));
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window), "valid commit on scroll must return focus to page editor");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [Docs](https://alpha.example)");
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [Docs](https://alpha.example)!");
+    });
+
+    // 2. Real scroll (Pixels and Lines) with an invalid URL draft keeps panel, error, draft, and field focus.
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("not a url", false, cx));
+    cx.run_until_parked();
+    for delta in [ScrollDelta::Pixels(point(px(0.), px(-40.))), ScrollDelta::Lines(point(0., -1.))] {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.scroll_px(cx) > 20.0);
+            let panel = p.capsule_panel.as_ref().expect("invalid draft must keep capsule panel open on scroll");
+            assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+            assert!(url_field.read(cx).is_focused(window), "invalid draft must keep focus in URL field");
+            assert_eq!(url_field.read(cx).text(), "not a url");
+            assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("not a url"));
+        });
+    }
+    cx.simulate_keystrokes(".org");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "not a url.org"));
+
+    // 3. Real scroll during active IME composition must not force-write preedit text or drop focus.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.scroll_px(cx) > 20.0);
+        assert!(p.capsule_panel.is_some(), "IME composition must keep capsule panel open on scroll");
+        assert!(label_field.read(cx).is_composing(), "IME composition must not be cleared on scroll");
+        assert!(label_field.read(cx).is_focused(window), "IME composition must keep field focus");
+        assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("zhong"));
+    });
+    label_field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "中文", window, cx);
+        assert!(!f.is_composing());
+    });
+    cx.simulate_keystrokes("A");
+    cx.run_until_parked();
+    label_field.read_with(cx, |f, _| assert_eq!(f.text(), "中文A"));
+
+    // 4. `on_scroll` fallback path (when `heights.current_map` is unavailable) also preserves drafts, focus, and IME.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let url_field = open_capsule(&page, cx, CapsuleField::Url);
+    url_field.update(cx, |f, cx| f.set_text("bad url", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("on_scroll must keep invalid draft panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
+        assert!(url_field.read(cx).is_focused(window));
+        assert_eq!(url_field.read(cx).text(), "bad url");
+    });
+    cx.simulate_keystrokes("2");
+    cx.run_until_parked();
+    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "bad url2"));
+
+    // Valid draft through `on_scroll` fallback commits and returns focus to the bullet editor.
+    page.update(cx, |p, _| p.capsule_panel = None);
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update(cx, |f, cx| f.set_text("HomeLink", false, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)!");
+    });
+    cx.simulate_keystrokes("?");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)?!");
+    });
+
+    // `on_scroll` fallback during IME composition also preserves composing state and focus.
+    let label_field = open_capsule(&page, cx, CapsuleField::Label);
+    label_field.update_in(cx, |f, window, cx| {
+        f.set_text("", false, cx);
+        f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.run_until_parked();
+    page.update(cx, |p, _| p.heights.invalidate());
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.capsule_panel.is_some(), "on_scroll during IME must keep capsule panel open");
+        assert!(label_field.read(cx).is_composing());
+        assert!(label_field.read(cx).is_focused(window));
+    });
+
+    // 5. Internal link with unmatched Target search draft keeps panel, error, draft, and focus on scroll.
+    let target_page = session.update(cx, |s, cx| {
+        let t = s.ws.tree.create_at(ROOT, 80, "Target Page");
+        s.ws.tree.set_text(row0, &format!("link [Target Page](flowie:{t})"));
+        s.commit_structure(None, None, None, false, false, cx);
+        t
+    });
+    cx.run_until_parked();
+    let target_field = page.update_in(cx, |p, window, cx| {
+        p.capsule_panel = None;
+        p.scroll_to_top(cx);
+        let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
+        p.start_edit(Target::Text(row0), link_start + 2, window, cx);
+        let cap = p.capsule_at_caret(cx).expect("caret inside internal link capsule");
+        p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
+        let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
+        field.update(cx, |f, cx| {
+            f.set_text("", false, cx);
+            f.focus(window, cx);
+        });
+        field
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("n o s u c h p a g e");
+    cx.run_until_parked();
+    cx.simulate_event(ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let panel = p.capsule_panel.as_ref().expect("unmatched internal-link target draft must keep panel open");
+        assert_eq!(panel.error, Some((CapsuleField::Target, CapsuleError::TargetNotFound)));
+        assert!(target_field.read(cx).is_focused(window));
+        assert_eq!(target_field.read(cx).text(), "nosuchpage");
+        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, format!("link [Target Page](flowie:{target_page})"));
+    });
+    cx.simulate_keystrokes("!");
+    cx.run_until_parked();
+    target_field.read_with(cx, |f, _| assert_eq!(f.text(), "nosuchpage!"));
+}
+
+#[gpui::test]
+fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx: &mut TestAppContext) {
+    use super::capsule::CapsuleField;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, _target_page, row, second) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "Rich Spec");
+        let target_page = s.ws.tree.create_at(zoomed, 0, "Target");
+        let raw = format!(
+            "see **bold** *it* ~~del~~ ==hi== {{red}}co{{/}} `cd` [Docs](https://flowie.org) [Target](flowie:{target_page}) \\* end"
+        );
+        let row = s.ws.tree.create_at(zoomed, 1, &raw);
+        let second = s.ws.tree.create_at(zoomed, 2, "**tail**");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, target_page, row, second)
+    });
+    let initial_raw = session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone());
+    let expected_plain = "see bold it del hi co cd Docs Target * end";
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &serde_json::json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. Stepping right and left across every span keeps markers hidden at every stop with zero dead steps.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    cx.run_until_parked();
+    // Target is one atomic internal link, so cursor stops = chars("see bold it del hi co cd Docs ") + 1 (atom) + chars(" * end")
+    let expected_stops = "see bold it del hi co cd Docs ".chars().count() + 1 + " * end".chars().count();
+    let mut stops = 0;
+    loop {
+        let (caret, disp_len, at_end) = page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            (e.caret(), map.display_len(), map.is_at_visual_end(e.caret()))
+        });
+        assert_eq!(disp_len, expected_plain.len(), "marker leaked at caret {caret}");
+        if at_end {
+            break;
+        }
+        let before = caret;
+        run(&page, cx, "edit.right");
+        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+        assert!(after > before, "edit.right stalled at {before}");
+        stops += 1;
+    }
+    assert_eq!(stops, expected_stops);
+
+    let mut back_stops = 0;
+    loop {
+        let (caret, disp_len, at_start) = page.read_with(cx, |p, cx| {
+            let e = p.edit.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            (e.caret(), map.display_len(), map.is_at_visual_start(e.caret()))
+        });
+        assert_eq!(disp_len, expected_plain.len(), "marker leaked on reverse step at {caret}");
+        if at_start {
+            break;
+        }
+        let before = caret;
+        run(&page, cx, "edit.left");
+        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
+        assert!(after < before, "edit.left stalled at {before}");
+        back_stops += 1;
+    }
+    assert_eq!(back_stops, expected_stops);
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 2. Mouse drag across "**bold** *it*" selects balanced rich text; Copy preserves Markdown, Copy Plain strips it.
+    let pt_for = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().unwrap();
+            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).unwrap();
+            point(pt.x + px(1.), pt.y + lh * 0.5)
+        })
+    };
+    let drag_from = initial_raw.find("bold").unwrap() + 2; // bo|ld
+    let drag_to = initial_raw.find("it*").unwrap() + 1; // i|t
+    let p0 = pt_for(&page, cx, drag_from);
+    let p1 = pt_for(&page, cx, drag_to);
+    cx.simulate_mouse_down(p0, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(p1, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(p1, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    run(&page, cx, "edit.copy");
+    let copied_md = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied_md.as_deref(), Some("**ld** *i*"));
+
+    run(&page, cx, "edit.copy_plain");
+    let copied_plain = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied_plain.as_deref(), Some("ld i"));
+
+    // Deleting that cross-span selection keeps both surviving spans balanced (`**bo***t*`), and Undo restores `initial_raw`.
+    run(&page, cx, "edit.backspace");
+    let after_cross_del = session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone());
+    assert!(after_cross_del.starts_with("see **bo***t* ~~del~~"), "unexpected cross-span delete: {after_cross_del}");
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 3. Double-clicking "bold" selects it and `wrap("**", "**")` unwraps cleanly without stray asterisks.
+    let bold_mid = pt_for(&page, cx, initial_raw.find("bold").unwrap() + 2);
+    cx.simulate_click(bold_mid, Modifiers::none());
+    cx.simulate_mouse_down(bold_mid, MouseButton::Left, Modifiers::none()); // click_count 1; test explicit word_range + wrap
+    cx.simulate_mouse_up(bold_mid, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let bold_start = initial_raw.find("bold").unwrap();
+    page.update(cx, |p, cx| {
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = bold_start - 2..bold_start + 4; // half-wrapped `**bold` drag selection
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    assert!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.starts_with("see bold *it*")));
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 4. `link_or_edit_capsule` on plain text inserts `[label](https://)` and opens CapsulePanel on the URL field.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row), 0, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 0..3; // "see"
+        }
+        p.link_or_edit_capsule(window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let panel = p.capsule_panel.as_ref().expect("link capsule panel opened");
+        assert!(panel.fields.iter().any(|(f, _)| *f == CapsuleField::Url));
+        assert!(p.edit_text(cx).starts_with("[see](https://) **bold**"));
+    });
+    page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
+
+    // 5. Return mid-bold (`**ta|il**`) closes & reopens `**` across both bullets; Backspace at visual start merges back; Undo restores.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(second), 4, window, cx));
+    cx.run_until_parked();
+    run(&page, cx, "edit.newline");
+    let split_sib = page.read_with(cx, |p, _| p.editing_node().unwrap());
+    assert_ne!(split_sib, second);
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.node(second).text, "**ta**");
+        assert_eq!(s.ws.tree.node(split_sib).text, "**il**");
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(second).text.clone()), "**tail**");
+}
+
+#[gpui::test]
+fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyphs(cx: &mut TestAppContext) {
+    use gpui::{px, size, Bounds, EntityInputHandler};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, bold_end_row, bold_start_row, link_end_row, cross_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "IME Boundaries");
+        let bold_end_row = s.ws.tree.create_at(zoomed, 0, "**加粗边界**");
+        let bold_start_row = s.ws.tree.create_at(zoomed, 1, "**加粗边界**");
+        let link_end_row = s.ws.tree.create_at(zoomed, 2, "[外部链接](https://flowie.org)");
+        let cross_row = s.ws.tree.create_at(zoomed, 3, "**加粗边界**和*斜体*");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, bold_end_row, bold_start_row, link_end_row, cross_row)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    // Case 1: Trailing bold boundary `**加粗边界**|` (reproducing `/tmp/ime-inspect.jpg` pre / mid / post composition).
+    let end_len = "**加粗边界**".len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(bold_end_row), end_len, window, cx));
+    cx.run_until_parked();
+
+    let (pre_disp_len, pre_caret_x) = page.update_in(cx, |p, window, cx| {
+        let disp_len = p.edit_map(cx).display_len();
+        let sel16 = p.selected_text_range(false, window, cx).unwrap().range;
+        let caret_bounds = p.bounds_for_range(sel16, Bounds::default(), window, cx).unwrap();
+        (disp_len, caret_bounds.origin.x)
+    });
+    assert_eq!(pre_disp_len, "加粗边界".len(), "** must stay hidden before IME starts");
+
+    // Step 1a: Pinyin composition `nihao`
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+    });
+    cx.run_until_parked();
+    let (mid_disp_len, mid_comp_x) = page.update_in(cx, |p, window, cx| {
+        let marked16 = p.marked_text_range(window, cx).expect("marked IME range");
+        let comp_bounds = p.bounds_for_range(marked16.start..marked16.start, Bounds::default(), window, cx).unwrap();
+        (p.edit_map(cx).display_len(), comp_bounds.origin.x)
+    });
+    assert_eq!(mid_disp_len, "加粗边界nihao".len(), "** must stay hidden during IME composition");
+    assert!((mid_comp_x - pre_caret_x).abs() < px(0.5), "composition anchor jumped horizontally: {pre_caret_x:?} -> {mid_comp_x:?}");
+
+    // Step 1b: Multi-step pinyin update `nihao,ceshi` then commit `，测试`
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao,ceshi", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加粗边界nihao,ceshi".len());
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "，测试", window, cx);
+    });
+    cx.run_until_parked();
+    let (post_disp_len, post_commit_x) = page.update_in(cx, |p, window, cx| {
+        assert!(p.marked_text_range(window, cx).is_none());
+        // UTF-16 offset of `，` in `"**加粗边界**，测试"` is `"**加粗边界**".encode_utf16().count()` = 8
+        let comma_utf16 = "**加粗边界**".encode_utf16().count();
+        let comma_bounds = p.bounds_for_range(comma_utf16..comma_utf16, Bounds::default(), window, cx).unwrap();
+        (p.edit_map(cx).display_len(), comma_bounds.origin.x)
+    });
+    assert_eq!(post_disp_len, "加粗边界，测试".len(), "** must remain hidden after IME commit");
+    assert!((post_commit_x - pre_caret_x).abs() < px(0.5), "committed text shifted horizontally: {pre_caret_x:?} -> {post_commit_x:?}");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界**，测试");
+
+    // Case 2: Leading bold boundary `|**加粗边界**` and trailing link capsule boundary `[外部链接](https://flowie.org)|`
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_start_row), 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "qian", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "qian加粗边界".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "前缀", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀加粗边界".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_start_row).text.clone()), "前缀**加粗边界**");
+
+    let link_len = "[外部链接](https://flowie.org)".len();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(link_end_row), link_len, window, cx);
+        p.replace_and_mark_text_in_range(None, "hou", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "外部链接hou".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "后续", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "外部链接后续".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_end_row).text.clone()), "[外部链接](https://flowie.org)后续");
+
+    // Case 3: Cross-span selection replaced by IME composition balances `**` and `*` immediately during composition.
+    let cross_raw = "**加粗边界**和*斜体*";
+    let sel_s = cross_raw.find("粗边界").unwrap();
+    let sel_e = cross_raw.find("体*").unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(cross_row), sel_s, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = sel_s..sel_e;
+        }
+        p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加zhong体".len());
+    page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "中", window, cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加中体".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(cross_row).text.clone()), "**加**中*体*");
+}
+
+#[gpui::test]
+fn input_normalization_borrows_single_line_text_even_on_formula_rows(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let target = Target::Text(h.a);
+    h.edit(cx, target, 0..0);
+    let old = "公式 $x^2$ 与价格 $1,234.50 元。".repeat(128);
+    let end = old.len()..old.len();
+    h.page.read_with(cx, |p, cx| {
+        for input in ["zhong", "中文🌱", "$", " $5 ", "\t", "\u{2028}"] {
+            let clean = p.sanitize_edit_input(target, &old, &end, input, false, cx);
+            assert_eq!(clean, input);
+            assert_eq!(clean.as_ptr(), input.as_ptr(), "single-line input should reuse its buffer");
+        }
+        assert!(p.sanitize_edit_input(target, &old, &end, "", false, cx).is_empty());
+    });
+}
+
+#[gpui::test]
+fn input_normalization_keeps_line_break_policies(cx: &mut TestAppContext) {
+    use flowie_core::BlockKind;
+    let h = Harness::new(cx);
+    let (quote, code) = h.session.update(cx, |s, cx| {
+        let quote = s.ws.tree.create_at(h.zoomed, 2, "");
+        let code = s.ws.tree.create_at(h.zoomed, 3, "");
+        s.ws.tree.set_kind(quote, BlockKind::Quote);
+        s.ws.tree.set_kind(code, BlockKind::Code);
+        s.commit_structure(None, None, None, false, false, cx);
+        (quote, code)
+    });
+    let raw = "a\r\nb\rc\nd";
+    let lines = "a\nb\nc\nd";
+    let prose = "a  b c d"; // Ordinary bullets replace CR and LF separately, including CRLF.
+    for (target, old, pos, explicit, expected) in [
+        (Target::Text(h.a), "正文", 0, false, prose),
+        (Target::Text(h.a), "$x$", 3, false, prose),
+        (Target::Text(h.a), "$x$", 1, false, lines),
+        (Target::Text(h.a), "正文", 0, true, lines),
+        (Target::Note(h.a), "", 0, false, lines),
+        (Target::Text(quote), "", 0, false, lines),
+        (Target::Text(code), "", 0, false, lines),
+    ] {
+        h.edit(cx, target, pos..pos);
+        h.page.read_with(cx, |p, cx| assert_eq!(p.sanitize_edit_input(target, old, &(pos..pos), raw, explicit, cx), expected));
+    }
+}
+
+#[gpui::test]
+fn input_normalization_keeps_ime_commit_and_single_undo_on_formula_rows(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let h = Harness::new(cx);
+    let old = "公式 $x^2$ 结果：";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, old);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), old.len()..old.len());
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.replace_and_mark_text_in_range(None, "zh", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+                assert_eq!(p.edit_text(cx), format!("{old}zhong"));
+                assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, old);
+                p.replace_text_in_range(None, "中🌱", window, cx);
+                p.unmark_text(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), format!("{old}中🌱"));
+            });
+        })
+        .unwrap();
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, format!("{old}中🌱")));
+    h.command(cx, "edit.undo");
+    h.session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(h.a).text, old));
+}
+
+#[gpui::test]
+fn ime_marked_text_pauses_auto_conversions_commits_once_and_preserves_undo_redo_on_cancel(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (target, ref_row, empty_row) = h.session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 2, "旧标题");
+        let ref_row = s.ws.tree.create_at(ROOT, 3, &format!("[旧标题](flowie:{target})"));
+        let empty_row = s.ws.tree.create_at(ROOT, 4, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        // Create an undo + redo branch before IME starts so cancel proves redo stays intact.
+        s.ws.tree.set_text(target, "旧标题!");
+        s.ws.commit_typing(target, Some(flowie_core::Caret::text(target, 9)), Some(flowie_core::Caret::text(target, 10)));
+        s.ws.history.seal();
+        s.undo(cx);
+        (target, ref_row, empty_row)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. Marked text pauses backlink label sync, Tree/History mutation, and inline trigger conversion,
+    //    and canceling via setMarkedText("") / Escape / Cmd+Z restores state without touching undo/redo.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                let rev_before = h.session.read(cx).ws.tree.revision();
+                let target_len = "旧标题".len();
+                p.start_edit(Target::Text(target), target_len, window, cx);
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                assert!(p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题xin");
+                assert_eq!(h.session.read(cx).ws.tree.node(target).text, "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.node(ref_row).text, format!("[旧标题](flowie:{target})"));
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo(), "marked text must not clear redo stack");
+
+                // Commands during marked text must not mutate text or drop marked range.
+                p.handle_command(&CommandId::new("edit.backspace"), &json!({}), window, cx).unwrap();
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                p.handle_command(&CommandId::new("format.wrap"), &json!({"open":"**","close":"**"}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "旧标题xin");
+                assert!(p.is_composing());
+
+                // Cancel via Escape keeps edit mode, restores caret, preserves tree & redo.
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(p.edit.as_ref().unwrap().sel, target_len..target_len);
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Cancel via Cmd+Z (edit.undo) while composing drops only composition, not prior history.
+                p.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+                p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Cancel via setMarkedText("") also leaves tree & redo untouched.
+                p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "旧标题");
+                assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                assert!(h.session.read(cx).ws.history.can_redo());
+
+                // Commit updates Tree & backlink ONCE, and one Undo reverts the whole phrase.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                p.replace_text_in_range(None, "新", window, cx);
+                // Trailing unmark_text after replace_text_in_range must be a no-op.
+                p.unmark_text(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(target).text, "旧标题新");
+                assert_eq!(h.session.read(cx).ws.tree.node(ref_row).text, format!("[旧标题新](flowie:{target})"));
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    h.command(cx, "edit.undo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(target).text.clone()), "旧标题");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(ref_row).text.clone()), format!("[旧标题](flowie:{target})"));
+    h.command(cx, "edit.redo");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(target).text.clone()), "旧标题新");
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(ref_row).text.clone()), format!("[旧标题新](flowie:{target})"));
+
+    // 2. Bracket/slash triggers pause while marked, then normalize & open ONCE on commit
+    //    (both via replace_text_in_range + trailing unmark_text, and via set_marked_text + unmark_text).
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(empty_row), 0, window, cx);
+                p.replace_and_mark_text_in_range(None, "【【】】", None, window, cx);
+                assert!(p.inline.is_none(), "pair trigger must stay paused during marked text");
+                assert_eq!(p.edit_text(cx), "【【】】");
+
+                p.replace_text_in_range(None, "【【】】", window, cx);
+                p.unmark_text(window, cx);
+                assert_eq!(p.edit_text(cx), "[[]]");
+                assert_eq!(p.edit.as_ref().unwrap().caret(), 2);
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+
+                // Composing inside open `[[` pauses inline query filtering until commit.
+                let computes_before = p.inline_cache.borrow().computes;
+                p.replace_and_mark_text_in_range(None, "ziben", None, window, cx);
+                let _ = p.inline_entries(cx);
+                assert_eq!(p.inline_cache.borrow().computes, computes_before, "inline query must pause while marked");
+                // Canceling composition keeps `[[` link popup open.
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Link)));
+                assert_eq!(p.edit_text(cx), "[[]]");
+
+                // Commit via unmark_text alone processes commit once (here `、` at empty line).
+                p.close_inline();
+                p.replace_edit_text(0..4, "", false, cx);
+                p.replace_and_mark_text_in_range(None, "、", None, window, cx);
+                assert!(p.inline.is_none(), "slash trigger must pause while marked");
+                p.unmark_text(window, cx);
+                p.unmark_text(window, cx);
+                assert_eq!(p.edit_text(cx), "、");
+                assert!(matches!(p.inline.as_ref().map(|i| i.kind), Some(super::inline::InlineKind::Slash('、'))));
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_chars_and_layout_steady(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{px, size, Bounds, EntityInputHandler as _};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, row_a, row_math, row_b, empty_id, concept) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let concept = s.ws.tree.create_at(ROOT, 1, "概念");
+        let row_a = s.ws.tree.create_at(zoomed, 0, "**加粗**");
+        let row_math = s.ws.tree.create_at(zoomed, 1, "$x^2$");
+        let row_b = s.ws.tree.create_at(zoomed, 2, &format!("[概念](flowie:{concept})"));
+        let empty_id = s.ws.tree.create_at(zoomed, 3, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, row_a, row_math, row_b, empty_id, concept)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // 1. At `**加粗**|`: markers stay folded throughout marked text (no fold jump),
+    //    and Chinese punctuation `，测试` commits cleanly without exposing asterisks.
+    let bold_end = "**加粗**".len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_a), bold_end, window, cx));
+    cx.run_until_parked();
+
+    let x_before_ime = page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden before IME");
+        layout.position_for_raw(bold_end, &map).unwrap().0.x
+    });
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "nihao", Some(2..2), window, cx);
+        assert_eq!(p.edit.as_ref().unwrap().sel, (bold_end + 2)..(bold_end + 2));
+        assert_eq!(p.edit.as_ref().unwrap().marked, Some(bold_end..(bold_end + 5)));
+    });
+    cx.run_until_parked();
+
+    let x_during_ime = page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden while composing");
+        layout.position_for_raw(bold_end, &map).unwrap().0.x
+    });
+    assert_eq!(x_before_ime, x_during_ime, "bold boundary must not jump horizontally during composition");
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "，测试", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "**加粗**，测试");
+        assert!(p.edit.as_ref().unwrap().marked.is_none());
+        let map = p.edit_map(cx);
+        assert_eq!(map.to_display(bold_end), "加粗".len(), "markers stay folded after commit");
+    });
+
+    // 2. The rendered formula stays atomic before, during and after composition.
+    //    Its trailing edge must not move when the preedit appears or commits.
+    let math_edge = |p: &NodePage, cx: &gpui::App| {
+        let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+        assert!(matches!(layout, EditLayout::Segmented(_)), "formula must never unfold to source text");
+        layout.position_for_raw("$x^2$".len(), &p.edit_map(cx)).unwrap().0.x
+    };
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_math), "$x^2$".len(), window, cx));
+    cx.run_until_parked();
+    let edge_before = page.read_with(cx, math_edge);
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx);
+        let b = p.bounds_for_range(5..13, Bounds::default(), window, cx);
+        assert!(b.is_some());
+    });
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, math_edge), edge_before, "formula edge shifted during preedit");
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "$x^2$zhongwen");
+        assert_eq!(p.edit.as_ref().unwrap().marked, Some(5..13));
+        assert_eq!(p.session.read(cx).ws.tree.node(row_math).text, "$x^2$");
+    });
+
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "、", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "$x^2$、");
+        assert_eq!(math_edge(p, cx), edge_before, "formula edge shifted on commit");
+        assert!(!p.is_composing());
+        assert!(p.inline.is_none(), "ideographic comma after math must not falsely open slash menu");
+    });
+
+    // Append Chinese IME text after internal link `[概念](flowie:<id>)|`, plus reconversion.
+    let link_end = format!("[概念](flowie:{concept})").len();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_b), link_end, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "jieshu", None, window, cx);
+        assert!(p.bounds_for_range(link_end..(link_end + 6), Bounds::default(), window, cx).is_some());
+        p.replace_text_in_range(None, "结束。", window, cx);
+        assert_eq!(p.edit_text(cx), format!("[概念](flowie:{concept})结束。"));
+        // Reconvert "结束" via explicit UTF-16 range and commit "结尾".
+        let full_u16 = flowie_doc::utf16::to_utf16(&p.edit_text(cx), p.edit_text(cx).len());
+        p.replace_and_mark_text_in_range(Some((full_u16 - 3)..(full_u16 - 1)), "jiewei", None, window, cx);
+        p.replace_text_in_range(None, "结尾", window, cx);
+        assert_eq!(p.edit_text(cx), format!("[概念](flowie:{concept})结尾。"));
+    });
+    cx.run_until_parked();
+
+    // 3. Empty bullet `bounds_for_range` stays at left edge before re-render (no jump past placeholder space).
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(empty_id), 0, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let origin_b = p.bounds_for_range(0..0, Bounds::default(), window, cx).unwrap();
+        p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        let during_b = p.bounds_for_range(0..2, Bounds::default(), window, cx).unwrap();
+        assert_eq!(during_b.origin.x, origin_b.origin.x, "empty row bounds_for_range must not jump past placeholder space");
+    });
+}
+
+#[gpui::test]
+fn input_bounds_use_the_painted_map_until_the_next_frame(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler, Pixels};
+
+    fn caret(p: &mut NodePage, at: usize, window: &mut Window, cx: &mut Context<NodePage>) -> Bounds<Pixels> {
+        p.bounds_for_range(at..at, Bounds::default(), window, cx).unwrap()
+    }
+
+    let measure = std::env::var_os("FLOWIE_MEASURE_INPUT_BOUNDS").is_some();
+    let extra = " **标记**".repeat(if measure { 128 } else { 0 });
+    let mut tree = Tree::new();
+    let empty = tree.create_at(ROOT, 0, "");
+    let plain = tree.create_at(ROOT, 1, &format!("**ABCD**中文{extra}\nאבג 结尾"));
+    let math = tree.create_at(ROOT, 2, &format!("**ABCD**中文 $x^2$ {extra}\nאבג 结尾"));
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(800.)));
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(empty), 0, window, cx);
+        assert!(p.bounds_for_range(0..0, Bounds::default(), window, cx).is_none());
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let origin = caret(p, 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        assert_eq!(p.edit.as_ref().unwrap().layout_raw_len, 0);
+        assert_eq!(caret(p, 2, window, cx), origin, "do not advance past the placeholder space");
+        p.cancel_composition(Some(window), cx);
+    });
+
+    for (row, segmented) in [(plain, false), (math, true)] {
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(matches!(e.layout, Some(EditLayout::Segmented(_))), segmented);
+            assert_eq!(e.layout_map.as_ref().unwrap().to_display(4), 2);
+            let old = caret(p, 4, window, cx);
+            assert!(old.left() > caret(p, 2, window, cx).left());
+            let tail = caret(p, usize::MAX, window, cx);
+            assert!(tail.top() > old.top());
+            let across = p.bounds_for_range(4..usize::MAX, Bounds::default(), window, cx).unwrap();
+            assert_eq!(across, old, "a multiline candidate rect stays at the first character");
+            let han = p.bounds_for_range(9..10, Bounds::default(), window, cx).unwrap();
+            assert_eq!(p.character_index_for_point(point(han.left() + px(0.5), han.center().y), window, cx), Some(9));
+
+            let rtl = p.edit_text(cx).split_once('\n').unwrap().0.encode_utf16().count() + 1;
+            let start = caret(p, rtl, window, cx);
+            let end = caret(p, rtl + 3, window, cx);
+            let rect = p.bounds_for_range(rtl..rtl + 3, Bounds::default(), window, cx).unwrap();
+            assert_eq!(rect.origin, start.origin);
+            assert_eq!(rect.right(), end.left().max(start.left() + px(1.)));
+
+            if measure {
+                use std::hint::black_box;
+                let mut samples = [std::time::Duration::ZERO; 5];
+                for sample in &mut samples {
+                    let start = flowie_ui::platform::Instant::now();
+                    for _ in 0..32 {
+                        black_box(caret(p, 0, window, cx));
+                    }
+                    *sample = start.elapsed();
+                }
+                samples.sort_unstable();
+                eprintln!("input bounds segmented={segmented}, median of five batches of 32: {:?}", samples[2]);
+            }
+
+            // A layout without a stored map still recovers it from the unchanged buffer.
+            let e = p.edit.as_mut().unwrap();
+            let painted = e.layout_map.take().unwrap();
+            e.cached_map = None;
+            assert_eq!(caret(p, 4, window, cx), old);
+            assert!(p.edit.as_ref().unwrap().cached_map.is_some());
+            p.edit.as_mut().unwrap().layout_map = Some(painted);
+
+            // Without another frame, UTF-16 2 now means byte 4 in the live buffer.
+            // The painted layout still hides **, so it must use display byte 2, not 4.
+            p.replace_and_mark_text_in_range(None, "😀", Some(2..2), window, cx);
+            assert_eq!(p.edit_map(cx).to_display(4), 4);
+            assert_eq!(caret(p, 1, window, cx), old);
+            assert_eq!(caret(p, 2, window, cx), old);
+            assert_eq!(caret(p, usize::MAX, window, cx), tail);
+            assert!(p.edit.as_ref().unwrap().cached_map.is_none());
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.layout_raw_len, p.edit_text(cx).len());
+            assert_eq!(e.layout_map.as_ref().unwrap().to_display(4), 4);
+            assert_eq!(caret(p, 1, window, cx), caret(p, 2, window, cx));
+            p.cancel_composition(Some(window), cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn ime_plain_editor_bounds_and_hit_test_use_real_raw_len_across_hidden_markup_and_links(cx: &mut TestAppContext) {
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler as _};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, bold_row, link_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "page");
+        let bold_row = s.ws.tree.create_at(zoomed, 0, "**加粗**末尾中文");
+        let link_row = s.ws.tree.create_at(zoomed, 1, "[外链](https://example.com)结尾");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, bold_row, link_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    for (row_id, raw) in [(bold_row, "**加粗**末尾中文"), (link_row, "[外链](https://example.com)结尾")] {
+        let raw_len = raw.len();
+        let u16_len = flowie_doc::utf16::to_utf16(raw, raw_len);
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_id), raw_len, window, cx));
+        cx.run_until_parked();
+
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, raw_len, "Plain editor must store raw byte len, not folded display len");
+
+            let b_prev = p.bounds_for_range((u16_len - 2)..(u16_len - 1), Bounds::default(), window, cx).unwrap();
+            let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+            let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+            assert!(b_last.origin.x > b_prev.origin.x, "trailing multibyte char must advance past previous char");
+            assert!(b_end.origin.x > b_last.origin.x, "line end must advance past last multibyte char");
+
+            let hit_end = p.character_index_for_point(point(b_end.right() + px(24.), b_end.center().y), window, cx);
+            assert_eq!(hit_end, Some(u16_len), "point past line end must map to full UTF-16 length");
+
+            // Also verify during active IME preedit at the end of folded markup/link.
+            p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+        });
+        cx.run_until_parked();
+
+        let composed = format!("{raw}nihao");
+        let comp_u16 = flowie_doc::utf16::to_utf16(&composed, composed.len());
+        page.update_in(cx, |p, window, cx| {
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, composed.len());
+            let b_pre_end = p.bounds_for_range(comp_u16..comp_u16, Bounds::default(), window, cx).unwrap();
+            let hit_pre_end = p.character_index_for_point(point(b_pre_end.right() + px(24.), b_pre_end.center().y), window, cx);
+            assert_eq!(hit_pre_end, Some(comp_u16));
+            p.cancel_composition(Some(window), cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_rejects_retargeted_text_and_empty_notes(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for (note, event_first) in [(false, true), (true, true), (false, false), (true, false)] {
+        let h = Harness::new(cx);
+        let mirror = h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.a, "同文");
+            s.ws.tree.set_text(h.b, "同文");
+            let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+            s.commit_structure(None, None, None, false, false, cx);
+            mirror
+        });
+        cx.run_until_parked();
+        let target = if note { Target::Note(mirror) } else { Target::Text(mirror) };
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(target, 0, window, cx);
+                    let end = p.edit_text(cx).len();
+                    p.edit.as_mut().unwrap().sel = 0..end;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    assert!(p.is_composing());
+                });
+            })
+            .unwrap();
+        let revision = h.session.update(cx, |s, cx| {
+            let mut row = s.ws.tree.node(mirror).clone();
+            row.mirror = h.b;
+            s.ws.tree.apply_remote([Remote::Put(row)]);
+            assert_eq!(s.ws.tree.source(mirror), h.b);
+            if event_first {
+                cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+            }
+            s.ws.tree.revision()
+        });
+        if event_first {
+            cx.run_until_parked();
+        }
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    // Neither completion path may write the old composition to the new source.
+                    if note {
+                        p.unmark_text(window, cx);
+                    } else {
+                        p.replace_text_in_range(None, "拼", window, cx);
+                    }
+                    p.unmark_text(window, cx);
+                    assert!(!p.is_composing());
+                    for id in [h.a, h.b] {
+                        let n = h.session.read(cx).ws.tree.node(id);
+                        assert_eq!((n.text.as_str(), n.note.as_str()), ("同文", ""), "note={note}, event_first={event_first}");
+                    }
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), revision);
+
+                    // Explicitly editing the new mirror still works, including a trailing unmark.
+                    p.start_edit(target, 0, window, cx);
+                    p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                    p.replace_text_in_range(None, "新", window, cx);
+                    p.unmark_text(window, cx);
+                    assert_eq!(p.edit_text(cx), if note { "新" } else { "新同文" });
+                });
+            })
+            .unwrap();
+        h.command(cx, "edit.undo");
+        h.session.read_with(cx, |s, _| {
+            assert_eq!(s.ws.tree.source(mirror), h.b);
+            let n = s.ws.tree.node(h.b);
+            assert_eq!((n.text.as_str(), n.note.as_str()), ("同文", ""));
+        });
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_reconciles_a_rewrite_before_commit_or_undo(cx: &mut TestAppContext) {
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for action in ["unmark", "empty mark", "undo", "insert"] {
+        let h = Harness::new(cx);
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(h.a), 1, window, cx);
+                    p.edit.as_mut().unwrap().sel = 1..5;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    h.session.update(cx, |s, _| {
+                        let mut changed = s.ws.tree.node(h.a).clone();
+                        changed.text = "😀外部".into();
+                        s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    });
+                    // The old selection starts inside the new emoji. Only an explicit insert
+                    // can add confirmed text, at the clamped caret rather than over the selection.
+                    match action {
+                        "unmark" => p.unmark_text(window, cx),
+                        "empty mark" => p.replace_and_mark_text_in_range(None, "", None, window, cx),
+                        "undo" => assert!(p.handle_command(&CommandId::new("edit.undo"), &json!({}), window, cx).unwrap()),
+                        _ => p.replace_text_in_range(Some(1..4), "拼", window, cx),
+                    }
+                    assert!(!p.is_composing());
+                    assert_eq!(h.session.read(cx).history_seq(), 0, "{action} must not undo the previous step");
+                    let expected = if action == "insert" { "拼😀外部" } else { "😀外部" };
+                    assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, expected, "{action}");
+                    assert_eq!(p.edit_text(cx), expected);
+                    let at = expected.find('😀').unwrap();
+                    assert_eq!(p.edit.as_ref().unwrap().sel, at..at);
+                    p.replace_text_in_range(None, "。", window, cx);
+                    assert_eq!(p.edit_text(cx), format!("{}。😀外部", &expected[..at]));
+                });
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_distinguishes_old_marked_ranges_from_new_selections(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    for action in ["confirm", "empty mark", "new selection", "new range"] {
+        let h = Harness::new(cx);
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.start_edit(Target::Text(h.a), 1, window, cx);
+                    p.edit.as_mut().unwrap().sel = 1..5;
+                    p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+                    assert_eq!(p.marked_text_range(window, cx), Some(1..4));
+                });
+            })
+            .unwrap();
+        h.session.update(cx, |s, cx| {
+            let mut changed = s.ws.tree.node(h.a).clone();
+            changed.text = "😀外部".into();
+            s.ws.tree.apply_remote([Remote::Put(changed)]);
+            cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+        });
+        cx.run_until_parked();
+        // Harness has processed the event but not mounted the page for its next draw.
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    assert!(!p.is_composing() && p.pending_text_input_sync);
+                    let expected = match action {
+                        "empty mark" => {
+                            p.replace_and_mark_text_in_range(Some(1..4), "", None, window, cx);
+                            "😀外部"
+                        }
+                        "new selection" => {
+                            p.set_selected_text_range(1..4, window, cx);
+                            p.replace_text_in_range(Some(1..4), "拼", window, cx);
+                            "😀拼"
+                        }
+                        "new range" => {
+                            p.replace_text_in_range(Some(2..3), "拼", window, cx);
+                            "😀拼部"
+                        }
+                        _ => {
+                            p.replace_text_in_range(Some(1..4), "拼", window, cx);
+                            "拼😀外部"
+                        }
+                    };
+                    assert_eq!(h.session.read(cx).ws.tree.node(h.a).text, expected, "{action}");
+                });
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn ime_source_guard_preserves_other_fields_and_the_first_keystroke_after_idle(cx: &mut TestAppContext) {
+    use crate::services::session::SessionEvent;
+    use flowie_core::tree::Remote;
+    use gpui::{px, size, EntityInputHandler};
+
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, "标题");
+    let b = tree.create_at(ROOT, 1, "标题");
+    let mirror = tree.create_mirror(a, ROOT, 2).unwrap();
+    tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(mirror), 0, window, cx);
+        p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+    });
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_note(a, "备注");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.is_composing());
+        p.replace_text_in_range(None, "新", window, cx);
+        p.move_caret(0, false, cx);
+        p.replace_and_mark_text_in_range(None, "pin", None, window, cx);
+    });
+    session.update(cx, |s, cx| {
+        let mut row = s.ws.tree.node(mirror).clone();
+        row.mirror = b;
+        s.ws.tree.apply_remote([Remote::Put(row)]);
+        cx.emit(SessionEvent::TreeChanged { origin: None, outcome: s.ws.take_remote_outcome(), animate: false, follow: false });
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _| assert!(!p.is_composing() && p.focus.is_focused(window)));
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        let first = s.ws.tree.node(a);
+        assert_eq!((first.text.as_str(), first.note.as_str()), ("新标题", "备注"));
+        assert_eq!(s.ws.tree.node(b).text, "x标题");
+    });
+}
+
+#[gpui::test]
+fn ime_reconcile_external_update_drops_marked_and_stale_ranges_without_overwriting_new_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (row_caret, row_sel) = h.session.update(cx, |s, cx| {
+        let row_caret = s.ws.tree.create_at(h.zoomed, 2, "旧文本");
+        let row_sel = s.ws.tree.create_at(h.zoomed, 3, "旧选区");
+        s.commit_structure(None, None, None, false, false, cx);
+        (row_caret, row_sel)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. External update while composing at caret drops preedit AND marked range, restores base_sel,
+    //    and subsequent IME commit inserts without overwriting the external text.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row_caret), "旧文本".len(), window, cx);
+                p.replace_and_mark_text_in_range(None, "pingyin", None, window, cx);
+                assert!(p.is_composing());
+                assert_eq!(p.edit.as_ref().unwrap().marked, Some(9..16));
+            });
+        })
+        .unwrap();
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(row_caret, "外部更新后的全新内容");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                assert!(!p.is_composing(), "external update must clear both preedit and marked");
+                assert_eq!(p.marked_text_range(window, cx), None);
+                assert_eq!(p.edit_text(cx), "外部更新后的全新内容");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 9..9, "caret must not keep stale preedit offset 16");
+                p.replace_text_in_range(None, "。", window, cx);
+                assert_eq!(p.edit_text(cx), "外部更。新后的全新内容");
+            });
+        })
+        .unwrap();
+
+    // 2. External update while composing over an initial selection collapses base_sel rather than selecting new text.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row_sel), 0, window, cx);
+                p.edit.as_mut().unwrap().sel = 0.."旧选区".len();
+                p.replace_and_mark_text_in_range(None, "xuanqu", None, window, cx);
+                assert!(p.is_composing());
+            });
+        })
+        .unwrap();
+
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(row_sel, "全新的外部文本");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                assert!(!p.is_composing());
+                assert_eq!(p.edit.as_ref().unwrap().marked, None);
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0, "must not leave stale 0..9 selection over external text");
+                p.replace_text_in_range(None, "前-", window, cx);
+                assert_eq!(p.edit_text(cx), "前-全新的外部文本");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_page_switch_reading_mode_selection_and_empty_marked_text_protect_confirmed_text(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let row = h.a;
+    let page = h.page.clone();
+
+    // 1. Page switch (on_deactivate), reading mode, and nav/search commands must cancel uncommitted pinyin,
+    //    protecting confirmed text and capturing clean view state.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(row), 0, window, cx);
+                p.replace_edit_text(0.."héllo wörld".len(), "已确认", false, cx);
+                let confirmed_len = "已确认".len();
+
+                // on_deactivate
+                p.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                let state = p.capture_view_state(cx);
+                assert_eq!(state.edit.as_ref().map(|s| s.selection.clone()), Some(confirmed_len..confirmed_len));
+                p.on_deactivate(window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+
+                // Reading mode
+                p.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+                p.set_reading_mode(true, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+                p.set_reading_mode(false, cx);
+
+                // Non-editing command while composing (e.g. search.find)
+                p.start_edit(Target::Text(row), confirmed_len, window, cx);
+                p.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+                p.handle_command(&CommandId::new("search.find"), &json!({}), window, cx).unwrap();
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+
+                // 2. Empty setMarkedText when NOT composing must not delete selected text or collapse caret.
+                p.start_edit(Target::Text(row), confirmed_len, window, cx);
+                p.edit.as_mut().unwrap().sel = 0..confirmed_len;
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..confirmed_len);
+
+                // 3. Selection replacement with IME: Escape restores selection, commit replaces once, undo restores.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                assert_eq!(p.edit_text(cx), "xin");
+                p.handle_command(&CommandId::new("search.escape"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "已确认");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..confirmed_len);
+
+                // Explicit empty-range setMarkedText("") during active composition must not commit marked pinyin.
+                p.replace_and_mark_text_in_range(None, "xin", None, window, cx);
+                p.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row).text, "已确认");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_inline_confirm_and_empty_marked_text_keep_popup_and_caret_consistent(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (target, row_link, row_new, row_empty_sel) = h.session.update(cx, |s, cx| {
+        let target = s.ws.tree.create_at(ROOT, 1, "概念");
+        let row_link = s.ws.tree.create_at(h.zoomed, 2, "[[概念 尾");
+        let row_new = s.ws.tree.create_at(h.zoomed, 3, "[[新页 尾");
+        let row_empty_sel = s.ws.tree.create_at(h.zoomed, 4, "[[old");
+        s.commit_structure(None, None, None, false, false, cx);
+        (target, row_link, row_new, row_empty_sel)
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                // 1. inline_confirm while composing LinkNode must cancel uncommitted pinyin and preserve trailing text.
+                let query_end = "[[概念".len();
+                p.start_edit(Target::Text(row_link), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2..query_end, "概念", false, cx);
+                assert!(p.inline.is_some());
+                p.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(p.inline_confirm(Some(0), window, cx));
+                assert!(!p.is_composing());
+                assert_eq!(h.session.read(cx).ws.tree.node(row_link).text, format!("[概念](flowie:{target}) 尾"));
+
+                // 2. inline_confirm while composing LinkNewPage must cancel uncommitted pinyin and preserve trailing text.
+                let new_end = "[[新页".len();
+                p.start_edit(Target::Text(row_new), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2..new_end, "新页", false, cx);
+                assert!(p.inline.is_some());
+                p.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(p.inline_confirm(Some(0), window, cx));
+                assert!(!p.is_composing());
+                let new_text = &h.session.read(cx).ws.tree.node(row_new).text;
+                assert!(new_text.ends_with(" 尾") && !new_text.contains("pinyin"), "got {new_text:?}");
+
+                // 3. Empty setMarkedText after deleting inline query must update/close popup and place caret cleanly.
+                p.start_edit(Target::Text(row_empty_sel), 0, window, cx);
+                p.replace_edit_text(0..2, "[[", false, cx);
+                p.replace_edit_text(2.."[[old".len(), "old", false, cx);
+                assert!(p.inline.is_some());
+                p.edit.as_mut().unwrap().sel = 0.."[[old".len();
+                p.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert!(!p.is_composing());
+                assert_eq!(p.edit_text(cx), "");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert!(p.inline.is_none(), "inline popup must close when empty setMarkedText clears trigger");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn rich_wrap_and_insert_link_preserve_styles_reject_invalid_nesting_and_undo_cleanly(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, red_row, code_row, bold_row, link_bold_row, link_row) = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, "Rich Format Guards");
+        let red_row = s.ws.tree.create_at(zoomed, 0, "see {red}hello{/} end");
+        let code_row = s.ws.tree.create_at(zoomed, 1, "see `code` end");
+        let bold_row = s.ws.tree.create_at(zoomed, 2, "see **hello** end");
+        let link_bold_row = s.ws.tree.create_at(zoomed, 3, "see **bold** end");
+        let link_row = s.ws.tree.create_at(zoomed, 4, "see [Docs](https://a.com) end");
+        s.commit_structure(None, None, None, false, false, cx);
+        (zoomed, red_row, code_row, bold_row, link_bold_row, link_row)
+    });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &serde_json::json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. `see {red}hello{/} end` 10..13 bold keeps `{red}...{/}` intact around `**ell**` and undoes in one step.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(red_row), 10, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 10..13;
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see {red}h**ell**o{/} end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 12..15);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(red_row).text.clone()), "see {red}hello{/} end");
+
+    // 2. `see `code` end` 6..8 bold/link are refused as no-ops without collapsing reversed selection or dirtying tree revision.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(code_row), 6, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 6..8;
+            e.reversed = true;
+        }
+        let rev_before = p.session.read(cx).ws.tree.revision();
+        p.wrap("**", "**", cx);
+        p.insert_markdown_link(cx);
+        p.link_or_edit_capsule(window, cx);
+        assert_eq!(p.session.read(cx).ws.tree.revision(), rev_before);
+        assert!(p.capsule_panel.is_none());
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!(e.sel, 6..8);
+        assert!(e.reversed);
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(code_row).text.clone()), "see `code` end");
+
+    // 3. `see **hello** end` 7..10 italic and bold both produce clean markers and undo cleanly.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_row), 7, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 7..10;
+        }
+        p.wrap("*", "*", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see **h*ell*o** end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 8..11);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_row).text.clone()), "see **hello** end");
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(bold_row), 7, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 7..10;
+        }
+        p.wrap("**", "**", cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), "see **h**ell**o** end");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 9..12);
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_row).text.clone()), "see **hello** end");
+
+    // 4. `see **bold** end` 6..10 insert link keeps bold outside and selects `https://`, undoing in one step.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(link_bold_row), 6, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            e.sel = 6..10;
+        }
+        p.insert_markdown_link(cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let text = p.edit_text(cx);
+        assert_eq!(text, "see **[bold](https://)** end");
+        assert_eq!(&text[p.edit.as_ref().unwrap().sel.clone()], "https://");
+    });
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_bold_row).text.clone()), "see **bold** end");
+
+    // 5. `see [Docs](https://a.com) end` 0..7 reversed & 6..8 refuse nesting/splitting without losing selection or URL.
+    for (sel, reversed) in [(0..7, true), (6..8, false)] {
+        page.update_in(cx, |p, window, cx| {
+            p.start_edit(Target::Text(link_row), sel.start, window, cx);
+            if let Some(e) = p.edit.as_mut() {
+                e.sel = sel.clone();
+                e.reversed = reversed;
+            }
+            let rev_before = p.session.read(cx).ws.tree.revision();
+            p.insert_markdown_link(cx);
+            p.link_or_edit_capsule(window, cx);
+            p.wrap("**", "**", cx);
+            assert_eq!(p.session.read(cx).ws.tree.revision(), rev_before);
+            assert!(p.capsule_panel.is_none());
+            let e = p.edit.as_ref().unwrap();
+            assert_eq!(e.sel, sel);
+            assert_eq!(e.reversed, reversed);
+        });
+        assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(link_row).text.clone()), "see [Docs](https://a.com) end");
+    }
+}
+
+#[gpui::test]
+fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket_links(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let h = Harness::new(cx);
+    let (
+        r_ime_a,
+        r_ime_b,
+        r_ime_c,
+        r_ime_d,
+        r_dwl,
+        r_dwl_nested,
+        r_esc,
+        r_esc_bold,
+        r_split,
+        r_split_nested,
+        r_split_outside,
+        r_br_plain,
+        r_br_bold,
+        r_br_esc,
+    ) = h.session.update(cx, |s, cx| {
+        let r_ime_a = s.ws.tree.create_at(h.zoomed, 2, "**a**🎉");
+        let r_ime_b = s.ws.tree.create_at(h.zoomed, 3, "**a**🎉");
+        let r_ime_c = s.ws.tree.create_at(h.zoomed, 4, "**b**🎉");
+        let r_ime_d = s.ws.tree.create_at(h.zoomed, 5, "**a**");
+        let r_dwl = s.ws.tree.create_at(h.zoomed, 6, "{red}a{/} **bold**");
+        let r_dwl_nested = s.ws.tree.create_at(h.zoomed, 7, "{red}a **bold**{/}");
+        let r_esc = s.ws.tree.create_at(h.zoomed, 8, "price \\$5");
+        let r_esc_bold = s.ws.tree.create_at(h.zoomed, 9, "a **\\$5**");
+        let r_split = s.ws.tree.create_at(h.zoomed, 10, "**tail**");
+        let r_split_nested = s.ws.tree.create_at(h.zoomed, 11, "see **{red}bold world{/}** end");
+        let r_split_outside = s.ws.tree.create_at(h.zoomed, 12, "hello **world**");
+        let r_br_plain = s.ws.tree.create_at(h.zoomed, 13, "见 [示例] 文");
+        let r_br_bold = s.ws.tree.create_at(h.zoomed, 14, "见 **[示例]** 文");
+        let r_br_esc = s.ws.tree.create_at(h.zoomed, 15, "见 \\[示例\\] 文");
+        s.commit_structure(None, None, None, false, false, cx);
+        (
+            r_ime_a,
+            r_ime_b,
+            r_ime_c,
+            r_ime_d,
+            r_dwl,
+            r_dwl_nested,
+            r_esc,
+            r_esc_bold,
+            r_split,
+            r_split_nested,
+            r_split_outside,
+            r_br_plain,
+            r_br_bold,
+            r_br_esc,
+        )
+    });
+    h.page.update(cx, |p, cx| p.refresh(false, cx));
+    cx.run_until_parked();
+
+    let page = h.page.clone();
+
+    // 1. `**a**🎉` deleting `a` + empty setMarkedText + UTF16 0..0 keeps selection on valid UTF-8 boundaries and in-bounds.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_ime_a), 3, window, cx);
+                p.handle_command(&CommandId::new("edit.backspace"), &json!({}), window, cx).unwrap();
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                p.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
+                let t = p.edit_text(cx);
+                let sel = p.edit.as_ref().unwrap().sel.clone();
+                assert_eq!(t, "🎉");
+                assert_eq!(sel, 0..0);
+                assert!(t.is_char_boundary(sel.start) && sel.end <= t.len());
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+
+                p.start_edit(Target::Text(r_ime_b), 3, window, cx);
+                p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+
+                p.start_edit(Target::Text(r_ime_c), 2, window, cx);
+                p.edit.as_mut().unwrap().sel = 2..3;
+                p.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
+                p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+
+                p.start_edit(Target::Text(r_ime_d), 3, window, cx);
+                p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
+                assert_eq!(p.edit_text(cx), "");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+            });
+        })
+        .unwrap();
+
+    // 2. `{red}a{/} **bold**` at 12: `edit.delete_word` removes `{red}a{/} ` and lands at `**|bold**` (byte 2), not inside `**`.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_dwl), 12, window, cx);
+                p.handle_command(&CommandId::new("edit.delete_word"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "**bold**");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**xbold**");
+
+                p.start_edit(Target::Text(r_dwl_nested), 9, window, cx);
+                p.handle_command(&CommandId::new("edit.delete_word"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit_text(cx), "{red}**bold**{/}");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 7..7);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "{red}**xbold**{/}");
+            });
+        })
+        .unwrap();
+
+    // 3. `price \$5` after `$` (byte 8): `edit.left` steps before `\$` (byte 6) so typing `x` does not tear the escape.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_esc), 8, window, cx);
+                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 6..6);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "price x\\$5");
+
+                p.start_edit(Target::Text(r_esc_bold), 6, window, cx);
+                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 4..4);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "a **x\\$5**");
+            });
+        })
+        .unwrap();
+
+    // 4. Splitting mid-format (`**ta|il**` at 4, nested at 15) places caret inside reopened format on new bullet;
+    //    splitting outside format (`hello |**world**` at 6) keeps caret outside `**world**`.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.start_edit(Target::Text(r_split), 4, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**xil**");
+
+                p.start_edit(Target::Text(r_split_nested), 15, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 7..7);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "**{red}x world{/}** end");
+
+                p.start_edit(Target::Text(r_split_outside), 6, window, cx);
+                p.handle_command(&CommandId::new("edit.newline"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                p.replace_text_in_range(None, "x", window, cx);
+                assert_eq!(p.edit_text(cx), "x**world**");
+            });
+        })
+        .unwrap();
+
+    // 5. Literal `[示例]` in plain, bold, and escaped paths refuses link insertion without losing brackets or reversed selection.
+    h.window
+        .update(cx, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                for (row, expected, sel, reversed) in [
+                    (r_br_plain, "见 [示例] 文", 4..12, true),
+                    (r_br_bold, "见 **[示例]** 文", 6..14, true),
+                    (r_br_bold, "见 **[示例]** 文", 4..16, false),
+                    (r_br_esc, "见 \\[示例\\] 文", 4..14, true),
+                ] {
+                    p.start_edit(Target::Text(row), sel.start, window, cx);
+                    if let Some(e) = p.edit.as_mut() {
+                        e.sel = sel.clone();
+                        e.reversed = reversed;
+                    }
+                    let rev_before = h.session.read(cx).ws.tree.revision();
+                    p.insert_markdown_link(cx);
+                    p.link_or_edit_capsule(window, cx);
+                    assert_eq!(h.session.read(cx).ws.tree.revision(), rev_before);
+                    assert!(p.capsule_panel.is_none());
+                    assert_eq!(p.edit_text(cx), expected);
+                    let e = p.edit.as_ref().unwrap();
+                    assert_eq!(e.sel, sel);
+                    assert_eq!(e.reversed, reversed);
+                }
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_coords(cx: &mut TestAppContext) {
+    use flowie_doc::utf16::{from_utf16, to_utf16};
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, Bounds, EntityInputHandler as _};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (zoomed, _target_page, plain_cross, seg_cross, ext_rewrite_row, focus_row, coords_plain, coords_seg) =
+        session.update(cx, |s, cx| {
+            let zoomed = s.ws.tree.create_at(ROOT, 0, "Combined Rich + IME Regression");
+            let target_page = s.ws.tree.create_at(ROOT, 1, "内链目标");
+            let plain_cross = s.ws.tree.create_at(zoomed, 0, "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀");
+            let seg_cross = s.ws.tree.create_at(zoomed, 1, "前缀 **加粗🎉中文** 与 *斜体🚀片段* #标签 后缀");
+            let ext_rewrite_row = s.ws.tree.create_at(zoomed, 2, "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀");
+            let focus_row = s.ws.tree.create_at(zoomed, 3, "已确认🎉");
+            let coords_plain = s.ws.tree.create_at(zoomed, 4, "**加粗🎉** *斜体* 末尾🚀中文");
+            let coords_seg = s.ws.tree.create_at(
+                zoomed,
+                5,
+                &format!("**前导** [外链🌐](https://flowie.org/long/url/path) [内链目标](flowie:{target_page}) 末尾🎉中文"),
+            );
+            s.commit_structure(None, None, None, false, false, cx);
+            (zoomed, target_page, plain_cross, seg_cross, ext_rewrite_row, focus_row, coords_plain, coords_seg)
+        });
+
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, zoomed, Default::default(), cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+
+    let run = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, id: &str| {
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &json!({}), window, cx).unwrap(), "unhandled command {id}");
+        });
+        cx.run_until_parked();
+    };
+
+    // 1. Reversed cross-bold/italic Chinese+emoji selection: multi-round preedit keeps markers balanced & hidden,
+    //    aligns UTF-16 ranges with `inserted_range`, and cancelling restores exact reversed selection.
+    let orig_plain = "前缀 **加粗🎉中文** 与 *斜体🚀片段* 后缀";
+    let sel_s = orig_plain.find("🎉中文").unwrap();
+    let sel_e = orig_plain.find("片段*").unwrap();
+
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(plain_cross), sel_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = sel_s..sel_e;
+        e.reversed = true;
+    });
+    cx.run_until_parked();
+
+    let rev_before = session.read_with(cx, |s, _| s.ws.tree.revision());
+
+    // Round 1 -> Round 2 -> Round 3 preedit, then cancel via Escape restores reversed selection.
+    for (preedit_str, caret_u16, expected_rev) in [("ni", 2usize, 1u64), ("nihao✨", 7usize, 2u64), ("你好🌟世界", 2usize, 3u64)] {
+        page.update_in(cx, |p, window, cx| {
+            p.replace_and_mark_text_in_range(None, preedit_str, Some(caret_u16..caret_u16), window, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.is_composing());
+            let expected_raw = format!("前缀 **加粗**{preedit_str}*片段* 后缀");
+            let expected_disp = format!("前缀 加粗{preedit_str}片段 后缀");
+            assert_eq!(p.edit_text(cx), expected_raw);
+            assert_eq!(p.edit_map(cx).display_len(), expected_disp.len(), "markers must stay hidden during preedit");
+
+            let e = p.edit.as_ref().unwrap();
+            assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+            assert_eq!(e.layout_raw_len, expected_raw.len());
+            assert_eq!(e.cached_map.as_ref().map(|c| c.1), Some(expected_rev), "cached_map must track preedit_rev");
+
+            let ins_start = "前缀 **加粗**".len();
+            let ins_end = ins_start + preedit_str.len();
+            assert_eq!(e.marked, Some(ins_start..ins_end));
+            let expected_caret = ins_start + from_utf16(preedit_str, caret_u16);
+            assert_eq!(e.sel, expected_caret..expected_caret);
+
+            let marked_u16 = p.marked_text_range(window, cx).expect("marked UTF-16 range");
+            assert_eq!(marked_u16, to_utf16(&expected_raw, ins_start)..to_utf16(&expected_raw, ins_end));
+            let sel_u16 = p.selected_text_range(false, window, cx).expect("selected UTF-16 range");
+            assert_eq!(sel_u16.range, to_utf16(&expected_raw, expected_caret)..to_utf16(&expected_raw, expected_caret));
+            assert!(p.bounds_for_range(marked_u16, Bounds::default(), window, cx).is_some());
+        });
+    }
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.revision()), rev_before);
+
+    run(&page, cx, "search.escape");
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+        assert_eq!(p.edit_text(cx), orig_plain);
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!(e.sel, sel_s..sel_e);
+        assert!(e.reversed, "cancel must restore reversed selection direction");
+        let sel_u16 = p.selected_text_range(false, window, cx).unwrap();
+        assert!(sel_u16.reversed);
+    });
+
+    // 2. Multi-round composition -> commit -> duplicate `unmark_text` -> single-step Undo (`撤销一次`) & Redo.
+    page.update_in(cx, |p, window, cx| {
+        p.replace_and_mark_text_in_range(None, "kua", Some(3..3), window, cx);
+        p.replace_and_mark_text_in_range(None, "kuageshi🎯", Some(10..10), window, cx);
+        p.replace_and_mark_text_in_range(None, "跨格式🎯预编", Some(3..3), window, cx);
+        p.replace_text_in_range(None, "跨格式🎯完成", window, cx);
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+    });
+    cx.run_until_parked();
+
+    let committed_plain = "前缀 **加粗**跨格式🎯完成*片段* 后缀";
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), committed_plain);
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀 加粗跨格式🎯完成片段 后缀".len());
+
+    // Single Undo restores the entire pre-IME cross-format text in one step; Redo reapplies it.
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), orig_plain);
+    run(&page, cx, "edit.redo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), committed_plain);
+
+    // Also verify Segmented cross-style row committed via `unmark_text` alone + duplicate `unmark_text` + single Undo.
+    let orig_seg = "前缀 **加粗🎉中文** 与 *斜体🚀片段* #标签 后缀";
+    let seg_s = orig_seg.find("🎉中文").unwrap();
+    let seg_e = orig_seg.find("片段*").unwrap();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(seg_cross), seg_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = seg_s..seg_e;
+        e.reversed = true;
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))));
+        p.replace_and_mark_text_in_range(None, "fen", Some(3..3), window, cx);
+        p.replace_and_mark_text_in_range(None, "分段✨确认", Some(6..6), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Segmented(_))));
+        assert_eq!(e.layout_raw_len, p.edit_text(cx).len());
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        p.unmark_text(window, cx);
+        assert!(!p.is_composing());
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(seg_cross).text.clone()), "前缀 **加粗**分段✨确认*片段* #标签 后缀");
+    run(&page, cx, "edit.undo");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(seg_cross).text.clone()), orig_seg);
+
+    // 3. External rewrite during active cross-style composition drops stale preedit/marked ranges
+    //    and allows continued IME typing without overwriting external text or breaking markers.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(ext_rewrite_row), sel_s, window, cx);
+        let e = p.edit.as_mut().unwrap();
+        e.sel = sel_s..sel_e;
+        e.reversed = true;
+        p.replace_and_mark_text_in_range(None, "zhongwen🎈", Some(9..9), window, cx);
+        assert!(p.is_composing());
+    });
+    session.update(cx, |s, cx| {
+        s.ws.tree.set_text(ext_rewrite_row, "外部🚀**新加粗**与*新斜体*内容");
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    cx.run_until_parked();
+
+    page.update_in(cx, |p, window, cx| {
+        assert!(!p.is_composing());
+        assert_eq!(p.marked_text_range(window, cx), None);
+        let cur = p.edit_text(cx);
+        assert_eq!(cur, "外部🚀**新加粗**与*新斜体*内容");
+        let sel = p.edit.as_ref().unwrap().sel.clone();
+        assert!(sel.is_empty() && cur.is_char_boundary(sel.start) && sel.end <= cur.len());
+
+        // Continue typing with IME at the reconciled caret and verify balanced rich text.
+        p.replace_and_mark_text_in_range(None, "jixu", Some(4..4), window, cx);
+        p.replace_text_in_range(None, "继续✨", window, cx);
+        p.unmark_text(window, cx);
+    });
+    cx.run_until_parked();
+    let after_ext_type = session.read_with(cx, |s, _| s.ws.tree.node(ext_rewrite_row).text.clone());
+    assert_eq!(after_ext_type, "外部🚀**新继续✨加粗**与*新斜体*内容");
+    assert_eq!(flowie_core::markup::plain_text(&after_ext_type), "外部🚀新继续✨加粗与新斜体内容");
+
+    // 4. Focus switch while composing cancels uncommitted pinyin without leaking into either field.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(focus_row), "已确认🎉".len(), window, cx);
+        p.replace_and_mark_text_in_range(None, "weishangping", Some(12..12), window, cx);
+        assert!(p.is_composing());
+        p.search_field.update(cx, |f, cx| f.focus(window, cx));
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        assert!(!p.is_composing(), "focus switch must cancel uncommitted composition");
+        assert_eq!(p.edit_text(cx), "已确认🎉");
+        let end = "已确认🎉".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, end..end, "caret must return to the confirmed UTF-8 boundary");
+        assert_eq!(p.session.read(cx).ws.tree.node(focus_row).text, "已确认🎉");
+        assert_eq!(p.search_field.read(cx).text(), "");
+    });
+
+    // 5. Link and line-end coordinates across both Plain and Segmented layouts (idle + during preedit).
+    let plain_str = "**加粗🎉** *斜体* 末尾🚀中文";
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(coords_plain), plain_str.len(), window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
+        assert_eq!(e.layout_raw_len, plain_str.len());
+        let u16_len = to_utf16(plain_str, plain_str.len());
+        let b_bold_end = p.bounds_for_range(to_utf16(plain_str, 12)..to_utf16(plain_str, 12), Bounds::default(), window, cx).unwrap();
+        let b_prev = p.bounds_for_range((u16_len - 2)..(u16_len - 1), Bounds::default(), window, cx).unwrap();
+        let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+        let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+        assert!(b_prev.origin.x > b_bold_end.origin.x);
+        assert!(b_last.origin.x > b_prev.origin.x);
+        assert!(b_end.origin.x > b_last.origin.x);
+        assert_eq!(p.character_index_for_point(point(b_end.right() + px(32.), b_end.center().y), window, cx), Some(u16_len));
+    });
+
+    let seg_str = session.read_with(cx, |s, _| s.ws.tree.node(coords_seg).text.clone());
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(coords_seg), seg_str.len(), window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_ref().unwrap();
+        assert!(matches!(e.layout, Some(EditLayout::Segmented(_))));
+        assert_eq!(e.layout_raw_len, seg_str.len());
+
+        let ext_s = seg_str.find("[外链🌐]").unwrap();
+        let ext_e = seg_str.find(" [内链目标]").unwrap();
+        let int_s = ext_e + 1;
+        let int_e = seg_str.find(" 末尾🎉中文").unwrap();
+        let u16_len = to_utf16(&seg_str, seg_str.len());
+
+        let b_ext_s = p.bounds_for_range(to_utf16(&seg_str, ext_s)..to_utf16(&seg_str, ext_s), Bounds::default(), window, cx).unwrap();
+        let b_ext_e = p.bounds_for_range(to_utf16(&seg_str, ext_e)..to_utf16(&seg_str, ext_e), Bounds::default(), window, cx).unwrap();
+        let b_int_s = p.bounds_for_range(to_utf16(&seg_str, int_s)..to_utf16(&seg_str, int_s), Bounds::default(), window, cx).unwrap();
+        let b_int_e = p.bounds_for_range(to_utf16(&seg_str, int_e)..to_utf16(&seg_str, int_e), Bounds::default(), window, cx).unwrap();
+        let b_last = p.bounds_for_range((u16_len - 1)..u16_len, Bounds::default(), window, cx).unwrap();
+        let b_end = p.bounds_for_range(u16_len..u16_len, Bounds::default(), window, cx).unwrap();
+
+        let ext_pill_w = b_ext_e.origin.x - b_ext_s.origin.x;
+        assert!(ext_pill_w > px(20.) && ext_pill_w < px(140.), "external link bounds must wrap visible pill, got {ext_pill_w:?}");
+        assert!(b_int_s.origin.x >= b_ext_e.origin.x);
+        assert!(b_int_e.origin.x > b_int_s.origin.x);
+        assert!(b_last.origin.x > b_int_e.origin.x);
+        assert!(b_end.origin.x > b_last.origin.x);
+        assert_eq!(p.character_index_for_point(point(b_end.right() + px(32.), b_end.center().y), window, cx), Some(u16_len));
+
+        p.replace_and_mark_text_in_range(None, "wei✨", Some(5..5), window, cx);
+    });
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let comp = p.edit_text(cx);
+        let comp_u16 = to_utf16(&comp, comp.len());
+        assert_eq!(p.edit.as_ref().unwrap().layout_raw_len, comp.len());
+        let b_comp_end = p.bounds_for_range(comp_u16..comp_u16, Bounds::default(), window, cx).unwrap();
+        assert_eq!(p.character_index_for_point(point(b_comp_end.right() + px(32.), b_comp_end.center().y), window, cx), Some(comp_u16));
+        p.cancel_composition(Some(window), cx);
+    });
+}
+
+#[gpui::test]
+fn paper_math_bar_covers_click_drag_arrows_preview_errors_ime_and_undo(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleError, CapsuleKind};
+    use super::math_bar::MathMenuAction;
+    use flowie_ui::components::outline::math_bar::MathBarMetrics;
+    use flowie_ui::text::editor::EditLayout;
+    use gpui::{point, px, size, ClipboardItem, EntityInputHandler, Modifiers, MouseButton};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (inline_row, display_row, create_row, code_row) = session.update(cx, |s, cx| {
+        let inline_row = s.ws.tree.create_at(ROOT, 0, "公式 $x^2$ 与 $unclosed");
+        let display_row = s.ws.tree.create_at(ROOT, 1, "$$\\int_0^1 x\\,dx$$");
+        let create_row = s.ws.tree.create_at(ROOT, 2, "推导 y^2");
+        let code_row = s.ws.tree.create_at(ROOT, 3, "code $x$");
+        s.ws.tree.set_kind(code_row, flowie_core::BlockKind::Code);
+        s.commit_structure(None, None, None, false, false, cx);
+        (inline_row, display_row, create_row, code_row)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    let math_bounds = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_start: usize| {
+        page.read_with(cx, |p, app| {
+            let e = p.edit.as_ref().expect("editing row");
+            let layout = e.layout.as_ref().expect("edit layout");
+            let map = p.edit_map(app);
+            let (left, lh) = layout.position_for_raw(raw_start, &map).expect("math left");
+            let end = p.capsule_for_raw(e.target, raw_start, app).expect("math capsule").raw_range.end;
+            let (right, _) = layout.position_for_raw(end, &map).expect("math right");
+            (left, right, lh)
+        })
+    };
+
+    // 1. Arrow keys passing across a formula and multi-text drag selection never open bottom bar.
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(inline_row), 0, window, cx));
+    cx.run_until_parked();
+    let m_start = page.read_with(cx, |p, cx| p.edit_text(cx).find("$x^2$").unwrap());
+    let m_end = m_start + "$x^2$".len();
+    page.update_in(cx, |p, window, cx| {
+        p.right(window, cx);
+        p.right(window, cx);
+        p.right(window, cx);
+        p.right(window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.math_bar.is_none(), "arrow traversal must never open MathBar"));
+
+    let (left, right, lh) = math_bounds(&page, cx, m_start);
+    let cy = left.y + lh * 0.5;
+    // Cross-text drag selection ("式 $x^2$") keeps focus in NodePage.
+    cx.simulate_mouse_down(point(left.x - px(10.), cy), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(right.x + px(4.), cy), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(right.x + px(4.), cy), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _cx| {
+        assert!(p.math_bar.is_none(), "cross-text multi-selection must not steal focus");
+        assert!(p.focus.is_focused(window));
+    });
+
+    // Drag-selecting ONLY the complete math capsule opens MathBar on release.
+    cx.simulate_mouse_down(point(left.x - px(1.), cy), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(right.x + px(1.), cy), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(right.x + px(1.), cy), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let bar = p.math_bar.as_ref().expect("drag-selecting whole math opens MathBar");
+        assert_eq!(bar.capsule.kind, CapsuleKind::Math { source: "x^2".into(), display: false });
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))));
+    });
+
+    // Esc restores bullet and NodePage focus; caret lands after the capsule.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.math_bar.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.edit_text(cx), "公式 $x^2$ 与 $unclosed");
+        assert_eq!(p.edit.as_ref().unwrap().sel, m_end..m_end);
+    });
+
+    // 2. Single left-click enters bottom bar; invalid preview preserves draft + last valid layout + concise warning.
+    let m_mid = point((left.x + right.x) * 0.5, cy);
+    cx.simulate_mouse_down(m_mid, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(m_mid, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let field = page.read_with(cx, |p, _| {
+        let bar = p.math_bar.as_ref().expect("click opens MathBar");
+        assert!(bar.last_valid.is_some());
+        bar.field.clone()
+    });
+    let prior_layout = page.read_with(cx, |p, _| p.math_bar.as_ref().unwrap().last_valid.as_ref().unwrap().clone());
+
+    field.update_in(cx, |f, window, cx| {
+        let len = f.text().len();
+        f.replace_text_in_range(Some(0..len), "a + $b", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        let bar = p.math_bar.as_ref().expect("bar stays open on invalid preview");
+        assert!(bar.live_warning.is_some());
+        assert!(std::sync::Arc::ptr_eq(bar.live_layout.as_ref().unwrap(), &prior_layout));
+    });
+    // Click outside & scroll must never drop invalid draft!
+    cx.simulate_mouse_down(point(px(24.), px(24.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(px(24.), px(24.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let bar = p.math_bar.as_ref().expect("click outside keeps invalid draft");
+        assert_eq!(bar.field.read(cx).text(), "a + $b");
+    });
+
+    // Submitting invalid delimiter sets commit_error and keeps draft + field focused.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let bar = p.math_bar.as_ref().unwrap();
+        assert_eq!(bar.commit_error.as_ref().map(|e| e.0), Some(CapsuleError::InvalidFormulaDelimiter { display: false }));
+        assert_eq!(bar.field.read(cx).text(), "a + $b");
+    });
+
+    // 3. Chinese IME composition inside MathBar: Enter during composition must not commit,
+    // and committing `\text{你好}` updates in ONE undo step.
+    field.update_in(cx, |f, window, cx| {
+        f.set_text("\\text{", false, cx);
+        f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+        assert!(f.is_composing());
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| assert!(p.math_bar.is_some(), "Enter during IME must not close bar"));
+    field.update_in(cx, |f, window, cx| {
+        f.replace_text_in_range(None, "你好", window, cx);
+        let end = f.text().len();
+        f.replace_text_in_range(Some(end..end), "}", window, cx);
+        assert!(!f.is_composing());
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.math_bar.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.edit_text(cx), "公式 $\\text{你好}$ 与 $unclosed");
+    });
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 $x^2$ 与 $unclosed"));
+
+    // 4. Right-click opens math context menu (`Unwrap` strips delimiters in one undo step).
+    cx.simulate_mouse_down(m_mid, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(m_mid, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    page.read_with(cx, |p, _| {
+        assert!(p.math_menu.is_some(), "right click on math opens context menu");
+        assert!(p.math_bar.is_none());
+    });
+    page.update_in(cx, |p, window, cx| p.run_math_menu_action(MathMenuAction::Unwrap, window, cx));
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 x^2 与 $unclosed"));
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 $x^2$ 与 $unclosed"));
+
+    // 5. Alt-click selects display math; Enter opens MathBar; long formula & narrow window 320x320 stay bounded.
+    cx.simulate_resize(size(px(320.), px(320.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(display_row), 0, window, cx));
+    cx.run_until_parked();
+    let (dl, dr, dlh) = math_bounds(&page, cx, 0);
+    let d_pt = point((dl.x + dr.x) * 0.5, dl.y + dlh * 0.5);
+    cx.simulate_mouse_down(d_pt, MouseButton::Left, Modifiers::alt());
+    cx.simulate_mouse_up(d_pt, MouseButton::Left, Modifiers::alt());
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.math_bar.is_none());
+        assert_eq!(p.edit.as_ref().unwrap().sel, 0.."$$\\int_0^1 x\\,dx$$".len());
+        p.newline(window, cx);
+    });
+    cx.run_until_parked();
+    let d_field = page.read_with(cx, |p, _| {
+        let bar = p.math_bar.as_ref().expect("Enter on selected math opens MathBar");
+        assert!(bar.display);
+        bar.field.clone()
+    });
+    let long_src = "a_1 + a_2 + a_3 + a_4 + a_5 + \\frac{\\sum_{i=1}^n x_i}{\\sqrt{1 + x_i^2}} + \\alpha + \\beta + \\gamma";
+    d_field.update_in(cx, |f, window, cx| {
+        let len = f.text().len();
+        f.replace_text_in_range(Some(0..len), long_src, window, cx);
+    });
+    cx.run_until_parked();
+    let narrow = MathBarMetrics::compute(px(900.), true, px(320.), px(320.), 1.0);
+    assert!(narrow.width <= px(304.));
+    assert!(narrow.max_field_height <= px(112.));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(display_row).text, format!("$${long_src}$$")));
+
+    // 6. `format.wrap("$", "$")` on selection creates new math via MathBar; Esc restores plain text cleanly.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(create_row), 0, window, cx);
+        if let Some(e) = p.edit.as_mut() {
+            let start = "推导 ".len();
+            e.sel = start..start + "y^2".len();
+        }
+        p.math_or_edit_capsule(false, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(create_row).text, "推导 y^2"));
+
+    // 7. Code block / escaped \$ / paste preserve literal `$` cleanly without hijacking to MathBar.
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(code_row), 0, window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        assert!(p.math_bar.is_none(), "code block must keep `$` literal");
+        p.start_edit(Target::Text(create_row), "推导 y^2".len(), window, cx);
+        <_ as EntityInputHandler>::paste(&mut *p, ClipboardItem::new_string(" $5".into()), window, cx);
+        assert!(p.math_bar.is_none(), "paste must keep `$5` literal");
+    });
+    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(create_row).text, "推导 y^2 $5"));
+}
+
+#[gpui::test]
+fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut TestAppContext) {
+    use super::math_bar::MathMenuAction;
+    use flowie_core::tree::Remote;
+    use gpui::{point, px, size, Modifiers, MouseButton};
+
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let raw = "ab $x$";
+    let mut tree = Tree::new();
+    let a = tree.create_at(ROOT, 0, raw);
+    let b = tree.create_at(ROOT, 1, raw);
+    tree.set_note(a, raw);
+    tree.set_note(b, raw);
+    let mirror = tree.create_mirror(a, ROOT, 2).unwrap();
+    let _ = tree.take_journal();
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+
+    for (target, source, other) in [(Target::Text(mirror), a, b), (Target::Note(mirror), b, a)] {
+        page.update_in(cx, |p, window, cx| p.start_edit(target, 0, window, cx));
+        cx.run_until_parked();
+        let pos = page.read_with(cx, |p, cx| {
+            let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            let (left, height) = layout.position_for_raw(3, &map).unwrap();
+            let (right, _) = layout.position_for_raw(raw.len(), &map).unwrap();
+            point((left.x + right.x) * 0.5, left.y + height * 0.5)
+        });
+        cx.simulate_mouse_down(pos, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(pos, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.math_bar.is_none());
+            let cap = p.math_menu.as_ref().unwrap().capsule.clone();
+            assert_eq!(cap.target, target);
+
+            // The formula, byte range and occurrence still match, but not the source.
+            session.update(cx, |s, _| {
+                let mut changed = s.ws.tree.node(mirror).clone();
+                assert_eq!(changed.mirror, source);
+                changed.mirror = other;
+                s.ws.tree.apply_remote([Remote::Put(changed)]);
+                assert_eq!(s.ws.tree.source(mirror), other);
+            });
+            p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
+            assert!(p.math_menu.is_none());
+            for id in [a, b] {
+                let node = session.read(cx).ws.tree.node(id);
+                assert_eq!(node.text, raw, "do not unwrap another source's text");
+                assert_eq!(node.note, raw, "do not unwrap another source's note");
+            }
+            assert!(!session.read(cx).ws.history.can_undo());
+        });
+        cx.run_until_parked();
+    }
+
+    // A fresh menu may still edit its own note after the title changes.
+    page.update_in(cx, |p, window, cx| {
+        let cap = p.capsule_for_raw(Target::Note(mirror), 3, cx).unwrap();
+        p.open_math_context_menu(cap, point(px(40.), px(40.)), false, cx);
+        session.update(cx, |s, _| {
+            let mut changed = s.ws.tree.node(a).clone();
+            changed.text = "new title".into();
+            s.ws.tree.apply_remote([Remote::Put(changed)]);
+        });
+        p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
+        assert_eq!(p.edit_text(cx), "ab x");
+    });
+    session.update(cx, |s, cx| s.undo(cx));
+    session.read_with(cx, |s, _| {
+        assert!(!s.ws.history.can_undo());
+        let node = s.ws.tree.node(a);
+        assert_eq!((node.text.as_str(), node.note.as_str()), ("new title", raw));
+    });
+}
+
+#[gpui::test]
+fn math_menu_keeps_bar_drafts_when_the_mirror_source_changes(cx: &mut TestAppContext) {
+    use super::math_bar::MathMenuAction;
+    use flowie_core::tree::Remote;
+    use gpui::EntityInputHandler as _;
+
+    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
+    let h = Harness::new(cx);
+    let raw = "ab $x$";
+    let mirror = h.session.update(cx, |s, cx| {
+        s.ws.tree.set_note(h.a, raw);
+        s.ws.tree.set_note(h.b, raw);
+        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
+        s.commit_structure(None, None, None, false, false, cx);
+        mirror
+    });
+    cx.run_until_parked();
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let target = Target::Note(mirror);
+                for (action, other) in [(MathMenuAction::Unwrap, h.b), (MathMenuAction::KeepLiteralDollar, h.a)] {
+                    p.start_edit(target, 0, window, cx);
+                    if action == MathMenuAction::Unwrap {
+                        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+                    } else {
+                        p.replace_text_in_range(None, "$", window, cx);
+                    }
+                    p.replace_text_in_range(None, "9", window, cx);
+                    let cap = p.math_bar.as_ref().unwrap().capsule.clone();
+                    p.open_math_context_menu(cap, Default::default(), true, cx);
+                    h.session.update(cx, |s, _| {
+                        let mut changed = s.ws.tree.node(mirror).clone();
+                        changed.mirror = other;
+                        s.ws.tree.apply_remote([Remote::Put(changed)]);
+                    });
+                    p.run_math_menu_action(action, window, cx);
+                    for id in [h.a, h.b] {
+                        assert_eq!(h.session.read(cx).ws.tree.node(id).note, raw);
+                    }
+                    assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "9");
+                    p.cancel_math_bar(window, cx);
+                }
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn stale_math_bar_refuses_changed_text_but_preserves_the_draft(cx: &mut TestAppContext) {
+    use gpui::{px, size, EntityInputHandler};
+    let host = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+    });
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let (row, other) = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, "ab $x$");
+        let other = s.ws.tree.create_at(ROOT, 1, "other");
+        s.commit_structure(None, None, None, false, false, cx);
+        (row, other)
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(960.), px(700.)));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let target = Target::Text(row);
+        p.start_edit(target, 3, window, cx);
+        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+        p.replace_text_in_range(None, "y", window, cx);
+        // A different writer replaced the row before its session event arrived.
+        // The old 3..6 is still valid UTF-8, but now addresses the middle character.
+        session.update(cx, |s, _| s.ws.tree.set_text(row, "新数据"));
+        assert!(p.live_math_preview(cx).is_none(), "do not hide the new text behind an old preview");
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "新数据", "a stale formula must not overwrite unrelated text");
+        let bar = p.math_bar.as_ref().expect("keep the draft available to copy");
+        assert_eq!(bar.field.read(cx).text(), "y");
+        p.open_math_context_menu(bar.capsule.clone(), gpui::point(px(20.), px(20.)), true, cx);
+        p.run_math_menu_action(super::math_bar::MathMenuAction::Unwrap, window, cx);
+        assert_eq!(p.edit_text(cx), "新数据");
+        assert!(p.cancel_math_bar(window, cx));
+
+        // Cancelling an insertion with a stale byte offset must not strand the caret inside an emoji.
+        p.start_edit(target, 3, window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "z", window, cx);
+        session.update(cx, |s, _| s.ws.tree.set_text(row, "😀 test"));
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "😀 test");
+        assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "z");
+        p.cancel_math_bar(window, cx);
+        assert!(p.edit_text(cx).is_char_boundary(p.edit.as_ref().unwrap().caret()));
+
+        // An unrelated change in the same document is not a conflict.
+        p.start_edit(target, "😀".len(), window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "v", window, cx);
+        session.update(cx, |s, _| s.ws.tree.set_text(other, "changed"));
+        p.commit_math_bar(window, cx);
+        assert_eq!(p.edit_text(cx), "😀$v$ test");
+        assert!(p.math_bar.is_none());
+    });
+}
+
+#[gpui::test]
+fn paper_math_bar_direct_dollar_typing_display_switch_backspace_and_continue_writing(cx: &mut TestAppContext) {
+    use super::math_bar::MathMenuAction;
+    use gpui::{px, size, EntityInputHandler};
+
+    let cfg = AppConfig::default();
+    let host_plat = flowie_ui::platform::create_host();
+    cx.update(|cx| {
+        flowie_ui::platform::install_platform(host_plat.clone(), cx);
+        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+    });
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, "设 ");
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+
+    // 1. Typing single `$` directly in bullet text opens MathBar without dropping burst-typed characters;
+    // pressing Enter commits `$x^2$` without splitting the bullet, puts caret AFTER capsule, and continues typing!
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row), "设 ".len(), window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        // Immediate keystrokes arriving even before next paint frame must go straight into MathBar!
+        p.replace_text_in_range(None, "x^2", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let bar = p.math_bar.as_ref().expect("typing `$` opened MathBar");
+        assert!(!bar.display);
+        assert!(bar.is_new);
+        assert_eq!(bar.field.read(cx).text(), "x^2");
+        assert_eq!(bar.live_source.as_ref(), "x^2");
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.math_bar.is_none());
+        assert!(p.focus.is_focused(window));
+        assert_eq!(p.edit_text(cx), "设 $x^2$");
+        let after = "设 $x^2$".len();
+        assert_eq!(p.edit.as_ref().unwrap().sel, after..after);
+        // Continue writing normal prose immediately after capsule without reopening MathBar!
+        p.replace_text_in_range(None, " 成立", window, cx);
+        assert!(p.math_bar.is_none());
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立");
+
+    // 2. Typing `$` then a second `$` when bar is empty switches to block `$$` formula.
+    page.update_in(cx, |p, window, cx| {
+        let len = p.edit_text(cx).len();
+        p.start_edit(Target::Text(row), len, window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "a = b", window, cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let bar = p.math_bar.as_ref().expect("second `$` stayed open in MathBar");
+        assert!(bar.display, "second `$` on empty input switches to block display math");
+        assert_eq!(bar.field.read(cx).text(), "a = b");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
+
+    // Now let the field mount before pressing the second dollar. This dispatches
+    // via GPUI rather than forwarding two updates through a still-active NodePage.
+    page.update_in(cx, |p, window, cx| {
+        p.replace_text_in_range(None, "$", window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("$");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        let bar = p.math_bar.as_ref().expect("formula field survives a second dollar after paint");
+        assert!(bar.display && bar.field.read(cx).allow_newlines);
+        assert!(bar.field.read(cx).text().is_empty(), "the mode key is not part of the source");
+        assert!(bar.field.read(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
+
+    // 3. Backspace on empty newly-opened MathBar exits cleanly back to bullet without leaving `$`.
+    page.update_in(cx, |p, window, cx| {
+        let len = p.edit_text(cx).len();
+        p.start_edit(Target::Text(row), len, window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, _cx| {
+        assert!(p.math_bar.is_none());
+        assert!(p.focus.is_focused(window));
+    });
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
+
+    // 4. Escaped `\$` and Keep-literal-`$` fallback preserve literal prices (`\$5`).
+    page.update_in(cx, |p, window, cx| {
+        let len = p.edit_text(cx).len();
+        p.start_edit(Target::Text(row), len, window, cx);
+        p.replace_text_in_range(None, " \\", window, cx);
+        p.replace_text_in_range(None, "$", window, cx);
+        assert!(p.math_bar.is_none(), "escaped \\$ must stay literal");
+        p.replace_text_in_range(None, "5 ", window, cx);
+        // Also verify context menu KeepLiteralDollar converts typed `$9` -> `\$9`.
+        p.replace_text_in_range(None, "$", window, cx);
+        p.replace_text_in_range(None, "9", window, cx);
+        let cap = p.math_bar.as_ref().unwrap().capsule.clone();
+        p.open_math_context_menu(cap, gpui::point(gpui::px(40.), gpui::px(40.)), true, cx);
+        p.run_math_menu_action(MathMenuAction::KeepLiteralDollar, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$ \\$5 \\$9");
 }

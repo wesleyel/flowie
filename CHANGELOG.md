@@ -12,30 +12,135 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Added
 
+- **Outline**
+  - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
+  - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
+  - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
+  - **One level at a time**: In Outline or the command palette, choose “Show one more level” to open folded branches one level at a time or “Show one fewer level” to hide the deepest layer. Undo each step separately. In a mirror, the cursor stays in the same copy. Assign your own shortcuts in Settings.
+  - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
+- **Editor**
+  - **Floating format bar**: Select text with the mouse or keyboard to apply bold, italic, strikethrough, highlighting, inline code or a link. Press Esc once to hide the bar without losing your selection.
+  - **Nested tags**: organize tags into hierarchies with `/` (such as `#work/design` or `#项目/设计`). Searching or clicking a parent tag also finds its subtags, tag completion displays the tree with indented children, and renaming a parent tag updates all of its subtags together.
 - **Agent**
   - **Write in several places at once**: hand the agent one outline and say whether it goes under an existing bullet, right after one, or at a position — no more counting depths and indexes.
   - **Mirrors, stars and folds on creation**: a new bullet can be a live mirror of another, join the starred list, start folded, or be created as a heading, todo or quote.
   - **Many small edits in one go**: send scattered changes across the outline (text, notes, stars, folds, moves, deletes, turning a bullet into a mirror) and either all of them land or none do — one undo restores everything. Inside a bullet you can also replace just a few words instead of rewriting it.
   - **Pictures included**: bullets can point at images in the image folder, and adding, swapping or deleting pictures can ship in the same batch.
+  - **Read outline images**: agents can inspect photos, screenshots and vector diagrams already inside your outline (including in read-only mode, without setting an image folder), automatically rendered and scaled to a comfortable size.
+  - **Custom agent instructions**: add your own rules in Settings → Agent (such as which page to check first or when to ask before deleting); Flowie appends them to its default MCP instructions whenever agent access is enabled.
+  - **Built-in HTTP MCP server**: connect remote or local HTTP/SSE AI clients directly from Settings → Agent (with port selection, loopback-only default, optional remote access, and a copyable Bearer token) without running a separate bridge script.
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
+- **Reading**
+  - **Resize outline text**: use the keyboard to increase, decrease or reset text size without scaling the rest of the interface. In the Windows app, you can also hold Ctrl and turn the mouse wheel over the active outline.
+- **UI**
+  - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
 
 ### Changed
 
+- **Agent**
+  - **Breaking change: six MCP tools**: Refresh the tool list and update saved prompts. Search and favorites now use `read`, which returns compact JSON and can include links to open a node in Flowie. Send edits together with `write` for one-step undo. The old tool names are no longer available.
+  - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
+- **UI**
+  - **Paper Trash**: A clear title and empty state explain where deleted bullets go. Hovering over Restore or Delete highlights that bullet’s entire row.
+  - **Steady Home label**: The Home label stays aligned when you switch between an outline and built-in pages such as Trash.
+  - **Gentler page changes**: Only the new content fades in when you open Trash, What's New or Settings. Back and Forward restore your place immediately. With Reduce Motion on, all three pages appear instantly.
+  - **Shared outline sidebar across Trash and What's New**: opening Trash or What's New now keeps your outline sidebar right where it was—preserving its open or collapsed state, width, expanded folders, and scroll position—so you can toggle or resize it, use the narrow-window drawer, or click Home, a starred page, or any outline page to jump straight back.
+  - **Smooth Paper motion**: Opening and closing the sidebar glides smoothly without shifting or rewrapping outline text, narrow windows slide the sidebar drawer with a fading backdrop, and menus, popovers, the command palette, dialogs, folds, checkboxes, page zooms, and scrolling settle gently while staying immediately responsive to typing and clicks and snapping instantly when Reduce Motion is enabled.
+  - **Comfortable page margins at every width**: Narrow, Medium, and Full reading widths now keep generous horizontal margins on both sides—never sitting flush against the sidebar or window edge—even on narrow windows or zoomed pages, with rounded editing and selection bands tucked inside the margins while the scrollbar stays at the window edge.
+  - **Unified top bar**: On Mac, the window controls, sidebar toggle, and Back and Forward arrows now share the top row of the sidebar, while the page header gives the full breadcrumb trail from Home on the left and Star and Calendar on the right. Collapsing the sidebar or narrowing the window moves those navigation buttons smoothly into the page header, and Settings, Trash, and What's New use the same top bar with a one-click Home link.
+  - **Cleaner, scrollable context and format menus**: Right-click bullet menus now open straight to the block-type icon bar and a single scrollable list of actions without repeating the bullet text or timestamps, dock directly above or below the row without covering it, scroll smoothly with the mouse wheel, arrow keys, or by resting the pointer near the top or bottom edge with subtle fade hints, and highlight the active item across the full row.
+  - **Update dot on collapsed sidebar toggle**: When a desktop update is available while the sidebar is collapsed or in narrow-window mode, a subtle accent dot now appears on the sidebar toggle button in the top bar.
+  - **Paper palette and seamless sidebar**: Updated Flowie Light and Flowie Dark to warm paper surfaces with pine-green accents, separated the sidebar and editor purely by background tone without a divider line, and softened the editing row highlight across light and dark themes.
+  - **Heading fonts**: Page titles and H1–H3 headings default to a serif face on desktop. The web app uses the bundled IBM Plex Sans in bold instead of requesting an unavailable font. Your custom heading font still takes precedence.
+  - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
+  - **Sunrise and moonrise**: When you switch between light and dark modes, the sun and moon take turns rising over the sidebar hills as birds and ripples drift gently.
+  - **Sidebar search box, landscape, and tool dock**: The sidebar now leads with a "Search & Jump" box as the unified search entry, removes the border between sidebar and page, extends the mountain landscape seamlessly behind a left-aligned icon-only tool dock (Settings, Trash, Today, Command Palette) with shortcut tooltips, and falls back to a plain hairline-divided dock on short windows.
+  - **Saved searches in Starred**: Star a query directly in Search & Jump or its results to save it under Starred in the sidebar with a search icon; clicking a saved search runs it across the entire outline, and starred pages now use page icons.
+- **Updates**
+  - **Quiet update indicator in the sidebar dock**: Available updates now appear as a compact version pill on the right side of the sidebar dock (with download progress while updating) instead of a top banner, opening the release notes dialog on click while keeping Check for Updates available from the command palette and Settings → About.
+- **Editor**
+  - **In-place math rendering with a bottom LaTeX bar**: Inline (`$…$`) and display (`$$…$$`) formulas always stay rendered in the outline with atomic cursor navigation and a subtle outline while editing. Type `$` directly in text (or a second `$` for display math), click or drag-select a formula, or press F2 / `/math` to open the compact bottom LaTeX bar—which widens before wrapping, scrolls internally when tall, keeps the last valid in-place render on syntax errors, commits on Enter with focus returning after the formula, cancels cleanly on Esc or empty Backspace, and puts copy/unwrap actions in the right-click menu while leaving escaped `\$`, pasted prices, code blocks, and IME intact.
+  - **Always-rendered rich text while editing**: Bold, italic, underline, strikethrough, colored text, inline code, and links now stay styled with their syntax hidden as you click, move the cursor, select across styles, type with an input method, split bullets, copy, or undo—without text jumping sideways when entering or leaving formatted words.
+  - **Edit inline capsules without losing their pill styling**: dates, internal and external links, `@mentions`, `#tags`, and `==highlights==` now stay rendered as styled capsules while editing a bullet. Clicking a capsule (or pressing Enter or F2 on it) opens a compact popover directly beneath it to edit dates on a month calendar with Today, search pages or URLs and unlink links, pick `@mentions`, rename nested `#tags` with affected-count previews, or edit and clear highlights—with full Chinese IME support and single-step undo on commit.
+  - **Frameless selection and calm editing**: selected bullets highlight seamlessly without borders, and the bullet being edited shows a full-width light tint with no outline across both light and dark themes.
+- **Settings**
+  - **Switching sections**: The new form fades in gently and is ready to use right away. Previewing a section in the drawer keeps your place in the current form. Reduce Motion skips the fade.
+  - **Unified Paper sidebar in Settings**: opening Settings now automatically shows its section list in the same sidebar frame as your outline—complete with the mountain landscape, bottom tool dock, resizable width, and narrow-window drawer—and restores your outline sidebar exactly as you left it when you return.
+  - **Clearer tab and section organization**: opening Settings now lands on General with Language right at the top, moves Data and the settings file into General, groups Editor options into Writing and Layout, and places About at the bottom of the sidebar.
+  - **More room on narrow screens**: use the section picker to give forms the full width. In settings search, use the arrow keys to move through matching sections and Enter to open your choice.
+- **Search**
+  - **See why a command or template matched**: The command palette highlights the match and shows an English command name if that is what matched in a different display language. Template results show the matching text or path.
+  - **See the match in context**: Search & Jump shows the matching line of a multiline bullet. Long lines shift to show the hit without splitting accented letters or emoji. Opening the result still takes you to the original bullet.
+  - **Page through visible results**: In Search & Jump and the command palette, Page Up and Page Down move by the number of full rows that fit, even after you resize the window or change the text size.
+  - **A gentler command palette entrance**: the backdrop fades in briefly without moving the panel or delaying typing, and stays still with reduced motion.
+  - **A steadier command palette**: switch between bullets and commands without the search box shifting sideways. On narrow windows, results give the label and shortcut priority.
+  - **Match count at a glance**: the in-page search box shows how many bullets match, and tells you when it is still searching.
+  - **Refine page searches in large outlines**: Adding to a search updates the existing matches in batches, leaving time for typing and painting between batches. Enter, Next and Previous wait for the updated results. If you press several keys, Flowie goes straight to the final match.
+- **Outline**
+  - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
+  - **Inline query sources**: A fine line below a source name connects consecutive results from the same parent. Hover over the line to see the name.
+- **iOS**
+  - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
+  - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.
 - **macOS**
   - **Separate DMG installers**: Mac releases now ship as separate Apple Silicon and Intel `.dmg` disk images instead of a universal `.zip`.
 
 ### Fixed
 
+- **Search**
+  - **Keep your place in Jump**: After you star or unstar a search, Enter still opens the page you highlighted.
+  - **Time filters**: Adding a word to `changed:1m` now drops bullets that have just passed the one-minute mark. With `-changed:1m`, those bullets now appear.
+  - **Clearer matches**: Highlighted words and command descriptions are easier to read in dark themes, even on the selected row.
+  - **Template abbreviations**: The template list now highlights matching text in abbreviations like `/weekly`, even near the end of a long one.
+- **macOS**
+  - **Clean IME reset on cancel**: Canceling Chinese IME composition via external updates or shortcuts while staying in the same field now reliably clears the macOS input-method candidate state without interrupting active composition or leaking into the next keystroke or field.
+  - **Quit on first ⌘Q**: Pressing `⌘Q` (or choosing Quit from the menu or command palette, including from Quick Capture) now quits Flowie immediately instead of only closing the main window, while still prompting if saving fails.
+  - **Crisper small app icon**: Removed a light-gray outer rim around the app icon on standard-resolution Mac displays.
 - **Updates**
   - **macOS auto-update**: In-app updates on Mac now pick the package matching your chip architecture and install directly from the `.dmg` disk image.
 - **Browser**
+  - **Browser navigation**: The web app leaves `⌘⌥←/→` on Mac and `Alt+←/→` on Windows and Linux to the browser. Use the page arrows or command palette to go back and forward in Flowie, or set your own shortcuts in Settings.
+  - **Follow the system selection**: Type, paste or start composing immediately after selecting text in the outline or Find. The edit now replaces the selected text, even next to emoji, instead of landing at the previous caret.
+  - **Select All after pasting**: After pasting with a custom shortcut, you can use the system’s Select All and type to replace the entire field.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Inserting images**: If you switch bullets or the insertion point moves while you choose images, Flowie cancels the insertion instead of adding the images in the wrong place.
+  - **Replacing images**: If the original picture is removed or replaced while the image menu or file picker is open, Flowie leaves the newer changes alone. You can still change the caption while choosing a file.
+  - **Keep the link selected**: Press Esc after opening a link with F2 to discard changes and keep the whole link selected. Enter still saves and leaves the caret after the link.
+  - **Chinese punctuation**: In entries with tags or formulas, sentence-ending punctuation stays with the preceding Chinese character, and opening brackets wrap with the following one. Clicking just before a full stop keeps the caret outside a preceding bold span.
+  - **Keep a stale formula draft from overwriting edits**: If the original text changes or a mirror points elsewhere while the LaTeX bar is open, Flowie blocks the save and keeps the draft available to copy.
+  - **Formulas in mirrors**: If a mirror switches to another bullet while the formula menu is open, converting to plain text no longer changes the new bullet or its note.
+  - **Steadier Chinese IME input**: While composing with an input method, Flowie pauses automatic formatting, inline link popups, and fullwidth bracket conversions until you commit your text, aligns the candidate window beside bold markers, links, and formulas, and drops unfinished composition without committing stray pinyin or overwriting newer edits when you press Esc, switch windows or pages, or open a menu or palette.
+  - **Typing in mirrors**: If a mirror switches to a different bullet while you compose text, unfinished input no longer carries over to the new bullet or its note.
+  - **Nested formatting and link creation while editing**: Toggling bold, italic, or other inline styles inside colored or styled text no longer duplicates outer markers or produces malformed asterisks, creating a link from styled text keeps its label clean without leaking formatting symbols, and formatting or link actions over bracketed labels or unsupported partial ranges inside inline code, formulas, or existing links are safely ignored without losing brackets, breaking URLs, or clearing your selection.
   - **Checking stays put**: Checking off a todo in an inline query, or anywhere else on the page, no longer scrolls the page back to the bullet you were editing.
+  - **Checking a task while it changes**: If a task disappears, changes source or is checked elsewhere during a click, releasing the mouse no longer crashes Flowie, checks another task or reverses the change. This also applies to inline query results.
   - **Selecting beside formulas**: Selecting text with the mouse on a line that contains a formula now lands on the character under the pointer, so dragging leftwards reaches the first Chinese or Japanese character.
+  - **Dollar signs in prices and links**: Pasting a list after a price or URL containing `$` now creates separate bullets as usual. Selecting text after such a URL also brings up the format bar.
+  - **Delayed pastes**: If you change the selection, start composing text, or switch to another field while Flowie reads the clipboard, the paste is canceled. It also stops if the original text changes or a selected mirror is removed or points elsewhere.
+  - **Capsule drafts survive scrolling**: Scrolling past the top, bottom, or on a short page no longer closes an open link or capsule editor, and scrolling a longer page safely saves valid changes without snapping back while preserving invalid drafts, active IME composition, and focus.
+- **iOS & Browser**
+  - **Deleting a mirror**: Deleting a mirror now removes only that mirror; the original bullet and everything under it stay.
 - **Quick Capture**
   - **Floating window border**: Fixed doubled outlines at rounded corners, the footer background extending beyond the rounded corners, and a dark rectangular frame remaining on Windows 10.
   - **Floating window appearance**: Unified rounded corners and shadows for the Quick Capture window on Windows and Linux.
+- **UI**
+  - **Template confirmations**: Saving or removing a template with a long name now shows a short preview instead of repeating the whole first line.
+  - **Template list paging**: Page Up and Page Down now move by the number of templates that fit on screen. Resizing keeps your selection visible, and filtering brings the first match back into view.
+  - **Clearer search prompts**: The hints in Search & Jump, Commands, and Templates are easier to read before you start typing.
+  - **Text fields keep confirmed text on IME blur**: Unfinished input-method composition in search, settings, and dialog text fields no longer overwrites the existing value or leaks stray pinyin when focus moves away; canceling restores the previous text and selection, while committing updates the field once.
+  - **Pasting in text fields**: If you start typing, change the selection or leave a field before a paste arrives, it no longer overwrites your new input.
+  - **Calendar opens right beneath its button**: Clicking the top-right calendar button (or opening it via shortcut) now fades the calendar in directly below the button from the very first frame—never flashing in the top-left corner—across sidebar toggles, in-page find, and window resizing.
+  - **Inline capsules stay clear of surrounding text**: dates, links, `@mentions`, `#tags`, and highlights now reserve their horizontal padding and leading icon width in layout, so text immediately before or after a pill (such as `!!` before a date) is never covered in either reading or editing view.
+  - **Quick Capture from command palette**: Choosing Quick Capture from the command palette, menu bar, or in-window shortcut now opens the panel reliably instead of crashing.
+  - **Long command names**: When a match falls near the end of a long name, the command palette now shows the matching words and nearby text instead of just the beginning.
+  - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
+- **Outline**
+  - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
+  - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted. Jumping to a distant match now brings it into view even when nearby bullets wrap across several lines.
+  - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.
+  - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
+  - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 
 ## [1.2.3] - 2026-12-10
 

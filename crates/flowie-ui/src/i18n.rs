@@ -116,7 +116,7 @@ pub fn languages() -> impl Iterator<Item = (&'static str, &'static str)> {
     catalogs().iter().map(|c| (c.code, c.name.as_str()))
 }
 
-/// Switch the UI language: a locale code, or "" to follow macOS.
+/// Switch the UI language: a locale code, or "" to follow the platform.
 pub fn set(code: &str) {
     let all = catalogs();
     let ix = if code.is_empty() {
@@ -226,8 +226,25 @@ pub fn placeholders(template: &str) -> std::collections::BTreeSet<&str> {
 }
 
 /// System preferred languages, most preferred first.
+#[cfg(not(target_family = "wasm"))]
 fn preferred_languages() -> Vec<String> {
     sys_locale::get_locales().collect()
+}
+
+/// A browser supplies its own ordered preferences. Fall back to the single
+/// language only if the list is unavailable, not after an unsupported list.
+#[cfg(target_family = "wasm")]
+fn preferred_languages() -> Vec<String> {
+    let Some(window) = web_sys::window() else { return Vec::new() };
+    let navigator = window.navigator();
+    let languages = navigator.languages();
+    if js_sys::Array::is_array(&languages) {
+        let tags: Vec<_> = languages.iter().filter_map(|tag| tag.as_string()).filter(|tag| !tag.is_empty()).collect();
+        if !tags.is_empty() {
+            return tags;
+        }
+    }
+    navigator.language().into_iter().collect()
 }
 
 #[cfg(test)]

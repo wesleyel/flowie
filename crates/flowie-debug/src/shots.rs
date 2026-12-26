@@ -6,11 +6,11 @@ use flowie_core::{markup, BlockKind, Caret, NodeId, ROOT};
 use gpui::{point, px, Context, SharedString};
 use serde_json::{json, Value};
 
+use flowie_app::command_schema::{BindingTarget, CommandId, SettingsTabId};
 use flowie_app::outline::node_page::popover::PopoverKind;
 use flowie_app::outline::node_page::{BlockSel, Target, HEAD};
 use flowie_app::page::PageRoute;
 use flowie_app::shell::app_shell::AppShell;
-use flowie_ui::command_schema::{BindingTarget, CommandId, SettingsTabId};
 use flowie_ui::config::{ContentWidth, LineSpacing, ThemeMode};
 use flowie_ui::text::rich;
 use flowie_ui::ui::probe::idle;
@@ -585,7 +585,7 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
                 return Err("bullet not visible on this page".into());
             };
             let depth = info.model.display.get(row).map_or(0, |r| r.row.depth);
-            let Some(b) = info.list.bounds_for_item(row + HEAD) else {
+            let Some(b) = info.row_bounds(id, cx) else {
                 return Err("bullet row not laid out yet".into());
             };
             Ok(json!({
@@ -752,14 +752,11 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
             let x = f(p, "x")?;
             let y = f(p, "y")?;
             shell.shot_clear_overlays_and_toasts(cx);
-            let zoom = shell.page_host.read(cx).current_zoom(cx);
             shell.page_host.update(cx, |ph, cx| {
                 ph.node_page.update(cx, |np, cx| {
-                    np.set_edit_only(None, cx);
-                    np.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
+                    np.open_bullet_menu(id, point(px(x), px(y)), cx);
                 });
             });
-            shell.shot_open_bullet_menu(point(px(x), px(y)), zoom, id, cx);
             Ok("menu".into())
         }
         "package_export" => {

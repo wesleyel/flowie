@@ -8,7 +8,7 @@ use flowie_core::BlockKind;
 
 use crate::actions::actions;
 use crate::actions::targets::parse_block_kind;
-use flowie_ui::command_schema::{BindingTarget, SettingsTabId};
+use crate::command_schema::{BindingTarget, SettingsTabId};
 use flowie_ui::ui::icons::VisualIcon;
 
 pub const HOME: VisualIcon = VisualIcon::Svg("house");

@@ -351,9 +351,10 @@ impl Outline {
         })
     }
 
-    /// Move a bullet and what is under it to the Trash. An undo step.
+    /// Move a bullet and what is under it to the Trash; a mirror goes alone, its source stays.
+    /// An undo step.
     pub fn delete(&mut self, id: &str) -> Result<EditOutcome, Error> {
-        self.edit(id, |ws, id| {
+        self.edit_row(id, |ws, id| {
             ws.tree.trash(id);
             ws.commit_with_imports(None, None, None);
             None

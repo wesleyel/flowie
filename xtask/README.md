@@ -40,6 +40,15 @@ cargo xtask check-formats               # CI mode: check against Cargo.toml and 
 cargo xtask check-formats <version>     # Release mode: validate rules for tag X.Y.Z or X.Y.Z-rc.N
 ```
 
+### `check-private-apis`
+
+Verify that `Cargo.toml` wires `third_party/gpui_platform_macos` via `[patch.crates-io]` and that neither the patched sources nor (when `--binary` is given) a compiled binary reference stripped AppKit/CoreAnimation private APIs.
+
+```bash
+cargo xtask check-private-apis                           # Source & Cargo.toml guard
+cargo xtask check-private-apis --binary <path>           # Also scan compiled binary bytes
+```
+
 ### `smoke-mcp`
 
 Smoke-test a compiled `flowie` executable over MCP stdio JSON-RPC (`initialize` + `ping`, 60 s timeout).

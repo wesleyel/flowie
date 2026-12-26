@@ -10,6 +10,30 @@ use serde_json::{json, Value};
 
 pub use super::ipc::{claim, Claim, Listener};
 
+/// Result of an agent request over the local IPC socket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// Plain text reply (serialized as `"result": "..."` for backward compatibility).
+    Plain(String),
+    /// Structured MCP `content` blocks (serialized as `"result": {"content": [...]}`).
+    Content(Vec<Value>),
+}
+
+impl Reply {
+    pub fn into_text(self) -> Result<String, String> {
+        match self {
+            Reply::Plain(text) => Ok(text),
+            Reply::Content(_) => Err("expected text reply, got structured content".into()),
+        }
+    }
+}
+
+/// Result produced off the UI thread by [`Prepare`].
+pub enum Prepared {
+    File(Vec<u8>),
+    Reply(Reply),
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Request {
     #[serde(default)]
@@ -20,9 +44,12 @@ pub struct Request {
     /// A file the request names, read off the UI thread by [`Prepare`] before the handler runs.
     #[serde(skip)]
     pub file: Option<Vec<u8>>,
+    /// A complete reply prepared off the UI thread by [`Prepare`] (e.g. `read_image`).
+    #[serde(skip)]
+    pub prepared_reply: Option<Reply>,
 }
 
-pub type Job = (Request, std::sync::mpsc::Sender<Result<String, String>>);
+pub type Job = (Request, std::sync::mpsc::Sender<Result<Reply, String>>);
 
 /// The app's own requests, which work whatever the agent mode: a second
 /// launch sends `app.activate` to bring this window forward.
@@ -48,19 +75,21 @@ pub fn hand_off(running: LocalSocketStream, background: bool, capture: bool, ope
 
 /// Answers one request on the UI thread. The app supplies it, so this module stays
 /// below the shell it drives.
-pub type Handler = Rc<dyn Fn(&Request, &mut App) -> Result<String, String>>;
+pub type Handler = Rc<dyn Fn(&Request, &mut App) -> Result<Reply, String>>;
 
-/// Blocking work a request needs before its handler, such as reading a file: run on the
-/// background executor, and its bytes become the request's `file`.
-pub type FileRead = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
+/// Blocking work a request needs before its handler, such as reading or encoding images:
+/// run on the background executor, and its output populates `req.file` or `req.prepared_reply`.
+pub type FileRead = Box<dyn FnOnce() -> Result<Prepared, String> + Send>;
 
 /// Looks at a request on the UI thread and returns the [`FileRead`] it needs, if any.
 pub type Prepare = Rc<dyn Fn(&Request, &mut App) -> Option<FileRead>>;
 
-/// Answer requests on `listener` with `handler`.
-pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut App) {
+/// Answer requests on `listener` with `handler`, returning a job sender that additional
+/// transports (such as the built-in MCP HTTP server) can also dispatch through.
+pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut App) -> futures::channel::mpsc::UnboundedSender<Job> {
     let cleanup = listener.socket_cleanup();
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Job>();
+    let tx_out = tx.clone();
     std::thread::Builder::new()
         .name("flowie-agent".into())
         .spawn(move || {
@@ -76,7 +105,8 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
         while let Some((mut req, reply)) = rx.next().await {
             if let Some(read) = cx.update(|cx| prepare(&req, cx)) {
                 match cx.background_executor().spawn(async move { read() }).await {
-                    Ok(bytes) => req.file = Some(bytes),
+                    Ok(Prepared::File(bytes)) => req.file = Some(bytes),
+                    Ok(Prepared::Reply(r)) => req.prepared_reply = Some(r),
                     Err(e) => {
                         let _ = reply.send(Err(e));
                         continue;
@@ -95,6 +125,7 @@ pub fn start(listener: Listener, handler: Handler, prepare: Prepare, cx: &mut Ap
         async {}
     })
     .detach();
+    tx_out
 }
 
 /// Spawn socket listener threads that forward incoming IPC jobs onto a synchronous channel
@@ -142,7 +173,8 @@ fn serve(stream: LocalSocketStream, tx: futures::channel::mpsc::UnboundedSender<
                     json!({"id": id, "error": "Flowie is not running"})
                 } else {
                     match rrx.recv_timeout(Duration::from_secs(20)) {
-                        Ok(Ok(text)) => json!({"id": id, "result": text}),
+                        Ok(Ok(Reply::Plain(text))) => json!({"id": id, "result": text}),
+                        Ok(Ok(Reply::Content(blocks))) => json!({"id": id, "result": {"content": blocks}}),
                         Ok(Err(e)) => json!({"id": id, "error": e}),
                         Err(_) => json!({"id": id, "error": "Flowie did not answer in time"}),
                     }
@@ -173,7 +205,7 @@ mod tests {
         let handler = std::thread::spawn(move || {
             let (req, reply) = futures::executor::block_on(rx.next()).expect("job");
             assert_eq!(req.method, APP_ACTIVATE);
-            let _ = reply.send(Ok("ok".into()));
+            let _ = reply.send(Ok(Reply::Plain("ok".into())));
         });
 
         let Claim::Running(stream) = claim(&db) else { panic!("second claim should find the owner") };

@@ -1,5 +1,5 @@
 //! Flowie's UI foundation, the bottom layers of the app (see `docs/dev/workspace.md`, "Module
-//! layering"): localization (`t!`), the platform seam, command schema data, image decoding,
+//! layering"): localization (`t!`), the platform seam, command schema data, image display,
 //! visual tokens and controls, text editing helpers, components and typed config. Nothing here
 //! can import the app's pages, services or shell: the crate graph enforces it.
 

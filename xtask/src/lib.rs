@@ -6,6 +6,7 @@ pub mod crates_release;
 pub mod formats;
 pub mod notes;
 pub mod package;
+pub mod private_apis;
 pub mod smoke;
 pub mod tap_update;
 pub mod web;
@@ -13,14 +14,98 @@ pub mod web;
 use std::cmp::Ordering;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
 
 use anyhow::{bail, Context, Result};
 
-/// Returns the workspace root directory containing `Cargo.toml`.
+/// Returns the Flowie workspace root directory containing `Cargo.toml`, resolved at runtime
+/// from the caller's current working directory.
 pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask crate sits directly under workspace root").to_path_buf()
+    try_repo_root().unwrap_or_else(|err| panic!("{err:#}"))
+}
+
+/// Locates the Flowie workspace root directory from the caller's current working directory.
+pub fn try_repo_root() -> Result<PathBuf> {
+    let cwd = std::env::current_dir().context("determining current working directory")?;
+    repo_root_from(&cwd)
+}
+
+/// Locates the Flowie workspace root starting from `start` by walking ancestor directories.
+pub fn repo_root_from(start: &Path) -> Result<PathBuf> {
+    let abs = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir().context("determining current working directory")?.join(start)
+    };
+
+    let has_parent_dir = abs.components().any(|c| matches!(c, Component::ParentDir));
+    if has_parent_dir {
+        if let Ok(canonical) = fs::canonicalize(&abs) {
+            if let Some(root) = find_workspace_root_in_ancestors(&canonical) {
+                return Ok(root);
+            }
+        }
+    } else {
+        let normalized = normalize_lexical(&abs);
+        if let Some(root) = find_workspace_root_in_ancestors(&normalized) {
+            return Ok(root);
+        }
+        if let Ok(canonical) = fs::canonicalize(&normalized) {
+            if canonical != normalized {
+                if let Some(root) = find_workspace_root_in_ancestors(&canonical) {
+                    return Ok(root);
+                }
+            }
+        }
+    }
+
+    bail!("could not locate Flowie workspace root from '{}' (run xtask from inside a Flowie checkout)", start.display())
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn find_workspace_root_in_ancestors(start: &Path) -> Option<PathBuf> {
+    start.ancestors().find(|dir| is_flowie_workspace_root(dir)).map(Path::to_path_buf)
+}
+
+fn is_flowie_workspace_root(dir: &Path) -> bool {
+    let root_manifest = dir.join("Cargo.toml");
+    let xtask_manifest = dir.join("xtask/Cargo.toml");
+    let core_manifest = dir.join("crates/flowie-core/Cargo.toml");
+    if !root_manifest.is_file() || !xtask_manifest.is_file() || !core_manifest.is_file() {
+        return false;
+    }
+
+    let Ok(root_raw) = fs::read_to_string(&root_manifest) else {
+        return false;
+    };
+    let Ok(root_doc) = toml_span::parse(&root_raw) else {
+        return false;
+    };
+    let Some(members) = root_doc.pointer("/workspace/members").and_then(toml_span::Value::as_array) else {
+        return false;
+    };
+    let has_member = |needle: &str| members.iter().any(|v| v.as_str() == Some(needle));
+    has_member("xtask")
+        && has_member("crates/flowie-core")
+        && manifest_package_name(&xtask_manifest).as_deref() == Some("xtask")
+        && manifest_package_name(&core_manifest).as_deref() == Some("flowie-core")
+}
+
+fn manifest_package_name(manifest_path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(manifest_path).ok()?;
+    let doc = toml_span::parse(&raw).ok()?;
+    doc.pointer("/package/name").and_then(toml_span::Value::as_str).map(str::to_owned)
 }
 
 /// Reads `[workspace.package].version` from `<root>/Cargo.toml`.
@@ -291,5 +376,66 @@ midrank = { version = "0.1.0", path = "crates/midrank" }
 "#;
         assert_eq!(parse_workspace_package_version(toml).unwrap(), "1.2.3");
         assert!(parse_workspace_package_version("[workspace]\nmembers=[]\n").is_err());
+    }
+
+    fn write_synthetic_workspace(root: &Path, version: &str) -> Result<()> {
+        fs::create_dir_all(root.join("xtask"))?;
+        fs::create_dir_all(root.join("crates/flowie-core"))?;
+        fs::create_dir_all(root.join("crates/flowie-app/src"))?;
+        fs::create_dir_all(root.join("wiki/.git"))?;
+        fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [\"crates/flowie-core\", \"crates/flowie-app\", \"xtask\"]\n\n[workspace.package]\nversion = \"{version}\"\n"
+            ),
+        )?;
+        fs::write(root.join("xtask/Cargo.toml"), "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\n")?;
+        fs::write(root.join("crates/flowie-core/Cargo.toml"), "[package]\nname = \"flowie-core\"\nversion = \"0.1.0\"\n")?;
+        fs::write(root.join("crates/flowie-app/Cargo.toml"), "[package]\nname = \"flowie-app\"\nversion = \"0.1.0\"\n")?;
+        Ok(())
+    }
+
+    #[test]
+    fn repo_root_from_resolves_caller_workspace_and_subdirectories() {
+        let tmp = TempDirGuard::new("flowie-repo-root-unit").unwrap();
+        let ws_a = tmp.path.join("ws-a");
+        let ws_b = tmp.path.join("ws-b");
+        let nested_wt = ws_a.join("nested/wt");
+        let unrelated = tmp.path.join("unrelated");
+        let other_rust_ws = tmp.path.join("other-rust-ws");
+
+        write_synthetic_workspace(&ws_a, "1.0.0").unwrap();
+        write_synthetic_workspace(&ws_b, "2.0.0").unwrap();
+        write_synthetic_workspace(&nested_wt, "3.0.0").unwrap();
+
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::create_dir_all(other_rust_ws.join("xtask")).unwrap();
+        fs::write(other_rust_ws.join("Cargo.toml"), "[workspace]\nmembers = [\"xtask\"]\n").unwrap();
+        fs::write(other_rust_ws.join("xtask/Cargo.toml"), "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\n").unwrap();
+
+        assert_eq!(repo_root_from(&ws_a).unwrap(), ws_a);
+        assert_eq!(repo_root_from(&ws_a.join("crates/flowie-app/src")).unwrap(), ws_a);
+        assert_eq!(repo_root_from(&ws_a.join("xtask")).unwrap(), ws_a);
+        assert_eq!(repo_root_from(&ws_a.join("wiki/.git")).unwrap(), ws_a);
+        assert_eq!(repo_root_from(&ws_b).unwrap(), ws_b);
+        assert_eq!(repo_root_from(&ws_b.join("crates/flowie-app/src")).unwrap(), ws_b);
+        assert_eq!(repo_root_from(&nested_wt.join("xtask")).unwrap(), nested_wt);
+
+        assert_eq!(repo_root_from(&ws_a.join("crates/..")).unwrap(), fs::canonicalize(&ws_a).unwrap());
+        assert!(repo_root_from(&ws_a.join("../unrelated")).is_err());
+        assert!(repo_root_from(&unrelated).is_err());
+        assert!(repo_root_from(&other_rust_ws).is_err());
+        assert!(repo_root_from(&other_rust_ws.join("xtask")).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_in = unrelated.join("link-to-b-sub");
+            std::os::unix::fs::symlink(ws_b.join("crates/flowie-app"), &link_in).unwrap();
+            assert_eq!(repo_root_from(&link_in).unwrap(), fs::canonicalize(&ws_b).unwrap());
+
+            let link_out = ws_a.join("link-to-unrelated");
+            std::os::unix::fs::symlink(&unrelated, &link_out).unwrap();
+            assert!(repo_root_from(&link_out.join("..")).is_err());
+        }
     }
 }

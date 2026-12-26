@@ -10,7 +10,7 @@ use std::sync::Arc;
 use flowie_core::search::{OutlineCursor, Query, SearchScratch, TextMatcher};
 use flowie_core::{markup, NodeId, NodeIdSet, Tree, ROOT};
 
-pub use index::FindIndex;
+pub use index::{order_tags_hierarchically, FindIndex};
 
 use index::{compute_base_score, get_quick_corpus, QuickCorpus, FLAT_CORPUS_THRESHOLD};
 

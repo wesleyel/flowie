@@ -23,8 +23,8 @@ wildcards = "allow"
 # Crate boundaries: only the listed crates may depend
 # on these *directly*. A crate that reaches one through another workspace crate isn't caught here.
 deny = [
-    { crate = "gpui-pre", wrappers = ["flowie-app", "flowie-debug", "flowie-ui", "mathglyph", "scrollmap", "gpui-pre-platform", "gpui-pre-web", "gpui-pre-wgpu", "gpui-pre-macos", "gpui-pre-apple", "gpui-pre-windows", "gpui-pre-linux"], reason = "the UI stays out of the model crates" },
-    { crate = "gpui-pre-web", wrappers = ["flowie-app", "gpui-pre-platform"], reason = "the UI stays out of the model crates" },
+    { crate = "gpui", wrappers = ["flowie-app", "flowie-debug", "flowie-ui", "mathglyph", "scrollmap", "gpui_platform", "gpui_platform_apple", "gpui_platform_ios", "gpui_platform_linux", "gpui_platform_macos", "gpui_platform_web", "gpui_platform_windows", "gpui_renderer_d3d11", "gpui_renderer_wgpu"], reason = "the UI stays out of the model crates" },
+    { crate = "gpui_platform_web", wrappers = ["flowie-app", "gpui_platform"], reason = "the UI stays out of the model crates" },
     # flowie-ffi: a dev-dependency only, to forge a too-new database in a test.
     { crate = "rusqlite", wrappers = ["flowie-core", "flowie-server", "flowie-ffi"], reason = "SQL lives in flowie-core's store and the sync server" },
     # flowie-doc: optional, behind its `uniffi` feature, which only flowie-ffi turns on, so the

@@ -6,24 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use flowie_core::{markup, template::sanitize_template_abbr, NodeId};
-use gpui::{
-    div, prelude::*, px, App, Context, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton, Render, ScrollHandle, SharedString,
-    Window,
-};
+use gpui::{prelude::*, App, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, SharedString, Window};
 
-use crate::actions::icons;
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::components::{
-    Button, EscapePolicy, IconButton, Overline, Scrim, ScrollArea, Sheet, TextField, TextFieldEvent, VisualIcon, VisualIconSlot,
+use flowie_ui::components::search::{command_result_label, result_label};
+use flowie_ui::components::templates_modal::{
+    template_query, TemplateEditorConflict, TemplateEditorView, TemplateIntent, TemplateItemView, TemplateLayout, TemplatesSheet,
 };
+use flowie_ui::components::{EscapePolicy, TextField, TextFieldEvent};
 use flowie_ui::i18n::t;
-use flowie_ui::ui::icons::MD;
-use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt};
+use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
-
-const ROW_H: f32 = 46.;
-const EDIT_ROW_H: f32 = 96.;
-const EDIT_ROW_CONFLICT_EXTRA_H: f32 = 22.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplatesEvent {
@@ -50,6 +43,13 @@ impl TemplateRowItem {
     }
 }
 
+#[derive(Clone)]
+struct TemplatePreview {
+    title: SharedString,
+    source: SharedString,
+    abbr: SharedString,
+}
+
 pub struct TemplatesModal {
     session: Entity<DocumentSession>,
     pub query_field: Entity<TextField>,
@@ -58,10 +58,14 @@ pub struct TemplatesModal {
     name_fallback_placeholder: Rc<RefCell<Option<String>>>,
     pub selected: usize,
     pub items: Vec<TemplateRowItem>,
+    // Only while filtering. A long source line is scanned once per refresh, not on every paint.
+    previews: HashMap<NodeId, TemplatePreview>,
     pub total_count: usize,
     pub editing_id: Option<NodeId>,
     pub scroll: ScrollHandle,
+    last_layout: Option<TemplateLayout>,
     focus: FocusHandle,
+    pub(crate) entrance: EnterAnim,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -88,9 +92,8 @@ impl TemplatesModal {
         let entity = cx.weak_entity();
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
-            TextField::new(cx)
+            TextField::palette_query(cx)
                 .with_placeholder_fn(|| t!("templates.placeholder").into())
-                .with_embedded(true)
                 .with_escape_policy(EscapePolicy::ClearThenPropagate)
                 .on_key_intercept(move |ev, window, cx| {
                     let ks = &ev.keystroke;
@@ -105,11 +108,11 @@ impl TemplatesModal {
                                 return true;
                             }
                             "pageup" => {
-                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(-6, cx));
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_page(-1, cx));
                                 return true;
                             }
                             "pagedown" => {
-                                let _ = entity_for_key.update(cx, |this, cx| this.move_selection(6, cx));
+                                let _ = entity_for_key.update(cx, |this, cx| this.move_page(1, cx));
                                 return true;
                             }
                             "f2" => {
@@ -142,6 +145,7 @@ impl TemplatesModal {
                         .map(|s| SharedString::from(s.to_string()))
                         .unwrap_or_else(|| t!("templates.name_placeholder").into())
                 })
+                .with_placeholder_when_focused(true)
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_1, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_1, cx))
         });
@@ -151,7 +155,7 @@ impl TemplatesModal {
         let abbr_field = cx.new(|cx| {
             TextField::new(cx)
                 .with_placeholder_fn(|| t!("templates.abbr_placeholder").into())
-                .with_width(150.)
+                .with_placeholder_when_focused(true)
                 .on_submit(move |_, window, cx| window.focus(&qf_focus_sub_2, cx))
                 .on_escape(move |window, cx| window.focus(&qf_focus_esc_2, cx))
         });
@@ -176,11 +180,7 @@ impl TemplatesModal {
         });
 
         let sub_q = cx.subscribe(&query_field, |this, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Changed(_) => {
-                this.selected = 0;
-                this.refresh(cx);
-                cx.notify();
-            }
+            TextFieldEvent::Changed(_) => this.refresh_filter(cx),
             TextFieldEvent::Submitted(_) => this.confirm_jump(cx),
             TextFieldEvent::Escape => cx.emit(TemplatesEvent::Closed),
             TextFieldEvent::Blurred => {}
@@ -222,10 +222,13 @@ impl TemplatesModal {
             name_fallback_placeholder,
             selected: 0,
             items: Vec::new(),
+            previews: HashMap::new(),
             total_count: 0,
             editing_id: None,
             scroll: ScrollHandle::new(),
+            last_layout: None,
             focus,
+            entrance: EnterAnim::start(cx),
             _subscriptions: vec![sub_q, sub_name, sub_abbr, sub_sess],
         };
         modal.refresh(cx);
@@ -255,13 +258,18 @@ impl TemplatesModal {
 
     pub fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.query_field.update(cx, |f, cx| f.set_text(query, false, cx));
+        self.refresh_filter(cx);
+    }
+
+    fn refresh_filter(&mut self, cx: &mut Context<Self>) {
         self.selected = 0;
         self.refresh(cx);
+        self.scroll.scroll_to_item(0);
         cx.notify();
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let q = self.query_field.read(cx).text().trim().trim_start_matches(['/', '、']).to_lowercase();
+        let q = template_query(self.query_field.read(cx).text());
         let all_entries = {
             let s = self.session.read(cx);
             let entries = s.active_template_entries();
@@ -282,6 +290,7 @@ impl TemplatesModal {
                 self.editing_id = None;
             }
         }
+        self.previews.clear();
         self.items = if q.is_empty() {
             all_entries
         } else {
@@ -293,6 +302,19 @@ impl TemplatesModal {
                         || it.node_label.to_lowercase().contains(&q)
                         || it.path.to_lowercase().contains(&q)
                 })
+                .inspect(|it| {
+                    let terms = std::slice::from_ref(&q);
+                    let title = result_label(it.display_title(), terms);
+                    // Search includes the entire path, even when the resting row shows only the last parent.
+                    let source = if it.custom_name.is_empty() {
+                        result_label(&it.path, terms)
+                    } else {
+                        result_label(&format!("{} · {}", it.node_label, it.path), terms)
+                    };
+                    // Like commands, two abbreviations may differ just after the matching word.
+                    let abbr = command_result_label(&it.abbr, terms);
+                    self.previews.insert(it.id, TemplatePreview { title: title.into(), source: source.into(), abbr: abbr.into() });
+                })
                 .collect()
         };
         if self.items.is_empty() {
@@ -300,6 +322,24 @@ impl TemplatesModal {
         } else if self.selected >= self.items.len() {
             self.selected = self.items.len() - 1;
         }
+    }
+
+    fn move_page(&mut self, direction: isize, cx: &mut Context<Self>) {
+        // An open name/abbreviation editor can be taller than a normal row.
+        // Count full rows from the selection, not partially visible edge rows.
+        let mut remaining = self.scroll.bounds().size.height;
+        let mut index = self.selected;
+        let mut rows = 0;
+        while let Some(row) = self.scroll.bounds_for_item(index) {
+            if row.size.height > remaining {
+                break;
+            }
+            remaining -= row.size.height;
+            rows += 1;
+            let Some(next) = index.checked_add_signed(direction) else { break };
+            index = next;
+        }
+        self.move_selection(direction * rows.max(1), cx);
     }
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -409,259 +449,84 @@ impl TemplatesModal {
     }
 }
 
+impl TemplatesModal {
+    fn on_intent(&mut self, intent: &TemplateIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match *intent {
+            TemplateIntent::FocusQuery => {
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::Jump(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.selected = ix;
+                    self.jump_to(id, cx);
+                }
+            }
+            TemplateIntent::BeginEdit(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.begin_inline_edit(id, Some(window), cx);
+                }
+            }
+            TemplateIntent::Remove(ix) => {
+                if let Some(id) = self.items.get(ix).map(|it| it.id) {
+                    self.remove_template(id, cx);
+                    self.query_field.update(cx, |f, cx| f.focus(window, cx));
+                }
+            }
+            TemplateIntent::SaveEdit => {
+                self.save_inline_edit(cx);
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::CancelEdit => {
+                self.cancel_inline_edit(cx);
+                self.query_field.update(cx, |f, cx| f.focus(window, cx));
+            }
+            TemplateIntent::Dismiss => cx.emit(TemplatesEvent::Closed),
+        }
+    }
+}
+
 impl Render for TemplatesModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let vh = f32::from(window.viewport_size().height);
-        let top = px((vh * 0.13).clamp(36., 110.));
-        let max_height = px((vh - f32::from(top) - 36.).clamp(240., 560.));
+        let layout = TemplateLayout::measure(window.viewport_size(), cx.theme().ui_scale);
+        if self.last_layout.replace(layout).is_some_and(|old| old.row != layout.row || old.body_limit != layout.body_limit) {
+            self.scroll.scroll_to_item(self.selected);
+        }
+        let duplicates = if self.items.is_empty() { Default::default() } else { self.duplicate_abbrs(cx) };
+        let mut editing = None;
+        let items = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                if self.editing_id == Some(item.id) {
+                    let conflict = self
+                        .abbr_conflict(item.id, self.abbr_field.read(cx).text(), cx)
+                        .map(|(abbr, name)| TemplateEditorConflict { abbr: abbr.into(), name: name.into() });
+                    editing =
+                        Some(TemplateEditorView { index: ix, source: format!("{} · {}", item.node_label, item.path).into(), conflict });
+                }
+                let TemplatePreview { title, source, abbr } = self.previews.get(&item.id).cloned().unwrap_or_else(|| {
+                    let path = if layout.stacked { item.path.rsplit(" › ").next().unwrap_or(&item.path) } else { &item.path };
+                    let source = if item.custom_name.is_empty() { path.to_owned() } else { format!("{} · {path}", item.node_label) };
+                    TemplatePreview { title: item.display_title().to_owned().into(), source: source.into(), abbr: item.abbr.clone().into() }
+                });
+                let duplicate = !item.abbr.is_empty() && duplicates.contains(&item.abbr.to_lowercase());
+                TemplateItemView { key: item.id.as_usize(), title, source, abbr, duplicate }
+            })
+            .collect();
 
-        let duplicate_abbrs = self.duplicate_abbrs(cx);
-        let mut list_h = 0.0_f32;
-        let rows: Vec<gpui::AnyElement> = if self.items.is_empty() {
-            list_h = ROW_H;
-            let msg = if self.total_count == 0 { t!("templates.empty") } else { t!("templates.no_matches") };
-            vec![h_flex()
-                .h(px(ROW_H))
-                .px_3()
-                .text_size(theme.font_size.caption)
-                .text_color(theme.colors.muted)
-                .child(msg)
-                .into_any_element()]
-        } else {
-            self.items
-                .iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let id = item.id;
-                    let on = ix == self.selected;
-                    let is_editing = self.editing_id == Some(id);
-                    if is_editing {
-                        let conflict = self.abbr_conflict(id, self.abbr_field.read(cx).text(), cx);
-                        list_h += EDIT_ROW_H + if conflict.is_some() { EDIT_ROW_CONFLICT_EXTRA_H } else { 0. };
-                        let border_color =
-                            if conflict.is_some() { theme.colors.danger.opacity(0.6) } else { theme.colors.accent.opacity(0.45) };
-                        let qf_save = self.query_field.clone();
-                        let qf_cancel = self.query_field.clone();
-                        return v_flex()
-                            .id(("tpl-edit-row", id.as_usize()))
-                            .w_full()
-                            .p_2()
-                            .gap_2()
-                            .rounded(theme.radius.md)
-                            .bg(theme.colors.input_bg)
-                            .border_1()
-                            .border_color(border_color)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                h_flex().gap_2().items_center().child(VisualIconSlot::new(icons::TEMPLATE).size(MD)).child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(theme.font_size.caption)
-                                        .text_color(theme.colors.muted)
-                                        .child(format!("{} · {}", item.node_label, item.path)),
-                                ),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(self.name_field.clone()))
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .items_center()
-                                            .child(div().text_size(theme.font_size.sub).text_color(theme.colors.muted).child("/"))
-                                            .child(self.abbr_field.clone()),
-                                    )
-                                    .child(Button::primary("tpl-save", t!("templates.save")).on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.save_inline_edit(cx);
-                                            qf_save.update(cx, |f, cx| f.focus(window, cx));
-                                        },
-                                    )))
-                                    .child(Button::secondary("tpl-cancel", t!("templates.cancel")).on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.cancel_inline_edit(cx);
-                                            qf_cancel.update(cx, |f, cx| f.focus(window, cx));
-                                        },
-                                    ))),
-                            )
-                            .when_some(conflict, |d, (abbr, other_name)| {
-                                d.child(div().text_size(theme.font_size.xs).text_color(theme.colors.danger).truncate_line().child(t!(
-                                    "templates.abbr_conflict",
-                                    abbr = abbr,
-                                    name = other_name
-                                )))
-                            })
-                            .into_any_element();
-                    }
-
-                    list_h += ROW_H;
-                    let title = item.display_title().to_string();
-                    let subtitle =
-                        if item.custom_name.is_empty() { item.path.clone() } else { format!("{} · {}", item.node_label, item.path) };
-                    let is_dup_abbr = !item.abbr.is_empty() && duplicate_abbrs.contains(&item.abbr.to_lowercase());
-                    let abbr_badge = (!item.abbr.is_empty()).then(|| {
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(theme.radius.sm)
-                            .bg(if is_dup_abbr { theme.colors.danger.opacity(0.12) } else { theme.colors.code_bg })
-                            .when(is_dup_abbr, |d| d.border_1().border_color(theme.colors.danger.opacity(0.5)))
-                            .font_family(theme.fonts.mono)
-                            .text_size(theme.font_size.xs)
-                            .text_color(if is_dup_abbr { theme.colors.danger } else { theme.colors.accent })
-                            .child(format!("/{}", item.abbr))
-                    });
-                    let dup_label = is_dup_abbr.then(|| {
-                        div()
-                            .flex_none()
-                            .text_size(theme.font_size.xs)
-                            .text_color(theme.colors.danger)
-                            .child(t!("templates.abbr_duplicate"))
-                    });
-
-                    h_flex()
-                        .id(("tpl-row", id.as_usize()))
-                        .group("tpl-row")
-                        .w_full()
-                        .h(px(ROW_H))
-                        .px_2()
-                        .gap_2()
-                        .items_center()
-                        .rounded(theme.radius.md)
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(theme.colors.hover))
-                        .hover(|s| s.bg(theme.colors.hover))
-                        .child(VisualIconSlot::new(icons::TEMPLATE).size(MD))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_size(theme.font_size.body)
-                                                .text_color(theme.colors.text)
-                                                .child(title),
-                                        )
-                                        .children(abbr_badge)
-                                        .children(dup_label),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(theme.font_size.xs)
-                                        .text_color(theme.colors.muted)
-                                        .child(subtitle),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .items_center()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(IconButton::tool(("tpl-edit", id.as_usize()), "notebook-pen").color(theme.colors.muted).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.begin_inline_edit(id, Some(window), cx);
-                                    }),
-                                ))
-                                .child(
-                                    IconButton::tool(("tpl-jump", id.as_usize()), "corner-down-right").color(theme.colors.muted).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.jump_to(id, cx);
-                                        }),
-                                    ),
-                                )
-                                .child(IconButton::tool(("tpl-remove", id.as_usize()), "trash-2").color(theme.colors.muted).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.remove_template(id, cx);
-                                        this.query_field.update(cx, |f, cx| f.focus(window, cx));
-                                    }),
-                                )),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = ix;
-                            this.jump_to(id, cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect()
-        };
-
-        Scrim::new()
-            .track_focus(&self.focus)
-            .items_start()
-            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(TemplatesEvent::Closed)))
-            .child(
-                Sheet::new("templates-card")
-                    .mt(top)
-                    .w(px(580.))
-                    .max_w(gpui::relative(0.95))
-                    .max_h(max_height)
-                    .v_flex()
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .pt(px(6.))
-                            .v_flex()
-                            .child(
-                                h_flex()
-                                    .px_2()
-                                    .pt_1()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(Overline::new(t!("templates.title")))
-                                    .child(div().text_size(theme.font_size.xs).text_color(theme.colors.faint).child(t!("templates.hint"))),
-                            )
-                            .child(
-                                h_flex()
-                                    .px_2()
-                                    .py_2()
-                                    .gap_2()
-                                    .child(VisualIconSlot::new(VisualIcon::Svg("search")).size(MD))
-                                    .child(div().flex_1().min_w_0().child(self.query_field.clone())),
-                            ),
-                    )
-                    .child(div().w_full().h(px(1.)).bg(theme.colors.divider))
-                    .child(
-                        div().v_flex().min_h_0().px(px(6.)).pt(px(4.)).pb(px(6.)).child(
-                            ScrollArea::new(
-                                "templates-bar",
-                                &self.scroll,
-                                div()
-                                    .id("templates-list")
-                                    .absolute()
-                                    .inset_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .v_flex()
-                                    .gap(px(2.))
-                                    .children(rows),
-                            )
-                            .h(px((list_h + 8.).min(400.)))
-                            .min_h_0(),
-                        ),
-                    ),
-            )
+        let motion = self.entrance.sample(window, cx);
+        TemplatesSheet { items, total_count: self.total_count, selected: self.selected, editing }.paint_modal_with_motion(
+            layout,
+            &self.focus,
+            self.query_field.clone(),
+            self.name_field.clone(),
+            self.abbr_field.clone(),
+            &self.scroll,
+            motion,
+            cx,
+            cx.listener(Self::on_intent),
+        )
     }
 }
 
@@ -669,9 +534,295 @@ impl Render for TemplatesModal {
 mod tests {
     use flowie_core::{Tree, ROOT};
     use flowie_doc::Workspace;
-    use gpui::TestAppContext;
+    use gpui::{px, size, TestAppContext};
 
     use super::*;
+
+    fn open_many_templates(cx: &mut TestAppContext) -> (Entity<TemplatesModal>, &mut gpui::VisualTestContext) {
+        use crate::actions::keymap::KeymapEngine;
+        use crate::config::AppConfig;
+        use flowie_ui::platform;
+
+        cx.update(|cx| {
+            let host = platform::create_host();
+            platform::install_platform(host.clone(), cx);
+            KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
+        });
+        let mut tree = Tree::new();
+        let ids: Vec<_> = (0..26).map(|i| tree.create_at(ROOT, i, &format!("Template {i:02}"))).collect();
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, cx| {
+            for id in ids {
+                s.toggle_template(id, cx);
+            }
+        });
+        let (modal, cx) = cx.add_window_view(|window, cx| TemplatesModal::new(session, None, window, cx));
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        (modal, cx)
+    }
+
+    fn assert_selection_visible(modal: &Entity<TemplatesModal>, cx: &gpui::VisualTestContext, expected: usize) {
+        modal.read_with(cx, |m, _| {
+            let viewport = m.scroll.bounds();
+            let row = m.scroll.bounds_for_item(expected).expect("template row measured");
+            let y = m.scroll.offset().y;
+            assert_eq!(m.selected, expected, "list {:?}, row {:?}", viewport.size.height, row.size.height);
+            assert!(
+                row.top() + y >= viewport.top() && row.bottom() + y <= viewport.bottom(),
+                "selection {expected}: {row:?} + {y:?} in {viewport:?}"
+            );
+        });
+    }
+
+    #[derive(Clone, Copy)]
+    enum TemplateClick {
+        Row,
+        Edit,
+        Remove,
+    }
+
+    fn check_template_release(cx: &mut TestAppContext, button: TemplateClick, redraw: bool) {
+        use gpui::{point, MouseButton};
+
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.update(|window, app| window.draw(app).clear(app));
+        let (session, first, next, other, at) = modal.read_with(cx, |m, app| {
+            let theme = app.theme();
+            let k = theme.ui_scale;
+            let btn = theme.control.large;
+            let row = m.scroll.bounds_for_item(0).expect("first template measured");
+            assert_eq!(m.scroll.offset().y, px(0.));
+            assert!(!m.last_layout.unwrap().stacked);
+            let right = row.right() - px(9. * k);
+            let x = match button {
+                TemplateClick::Row => row.left() + px(48. * k),
+                TemplateClick::Edit => right - btn * 2.5 - px(4. * k),
+                TemplateClick::Remove => right - btn * 0.5,
+            };
+            (m.session.clone(), m.items[0].id, m.items[1].id, m.items[2].id, point(x, row.center().y))
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+
+        // The session can update between a press and the next display frame.
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        session.update(cx, |s, cx| assert!(!s.toggle_template(first, cx)));
+        modal.read_with(cx, |m, _| assert_eq!(m.items[0].id, next));
+        if redraw {
+            cx.update(|window, app| window.draw(app).clear(app));
+        }
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        assert!(events.borrow().is_empty(), "stale jump: {:?}", events.borrow());
+        modal.read_with(cx, |m, _| assert_eq!(m.editing_id, None, "edited the replacement"));
+        session.read_with(cx, |s, _| assert!(s.is_template(next), "removed the replacement"));
+
+        // A fresh click on the same spot still works across an unrelated refresh.
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        session.update(cx, |s, cx| assert!(s.set_template_meta(other, "Updated", "", cx)));
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.items[0].id, next);
+            assert_eq!(m.items[1].custom_name, "Updated");
+        });
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        match button {
+            TemplateClick::Row => assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(next)]),
+            TemplateClick::Edit => modal.read_with(cx, |m, _| assert_eq!(m.editing_id, Some(next))),
+            TemplateClick::Remove => session.read_with(cx, |s, _| assert!(!s.is_template(next))),
+        }
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_remove_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Remove, false);
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_edit_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Edit, false);
+    }
+
+    #[gpui::test]
+    fn template_release_before_redraw_does_not_jump_to_the_replacement(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Row, false);
+    }
+
+    #[gpui::test]
+    fn template_release_after_redraw_requires_a_new_press_to_remove(cx: &mut TestAppContext) {
+        check_template_release(cx, TemplateClick::Remove, true);
+    }
+
+    #[gpui::test]
+    fn template_page_keys_follow_the_visible_rows_after_resize(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        assert_selection_visible(&modal, cx, 0);
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        cx.simulate_resize(size(px(900.), px(800.)));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        for (key, expected) in [("pagedown", 11), ("pagedown", 20), ("pagedown", 25), ("pagedown", 25), ("pageup", 16)] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
+        }
+        cx.simulate_resize(size(px(400.), px(320.)));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 16);
+        for expected in [14, 12, 10, 8, 6, 4, 2, 0, 0] {
+            cx.simulate_keystrokes("pageup");
+            cx.run_until_parked();
+            assert_selection_visible(&modal, cx, expected);
+        }
+    }
+
+    #[gpui::test]
+    fn template_filter_returns_to_first_result_after_paging(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown pagedown pagedown");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 0);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        let target = modal.read_with(cx, |m, _| {
+            assert_eq!(m.items.len(), 12);
+            m.items[2].id
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(target)]);
+        modal.update(cx, |m, cx| m.set_query("missing".into(), cx));
+        cx.simulate_keystrokes("pageup pagedown enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().len(), 1);
+        modal.update(cx, |m, cx| m.set_query(String::new(), cx));
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 0);
+    }
+
+    #[gpui::test]
+    fn filtering_can_reposition_an_open_template_editor_without_stealing_selection(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown pagedown pagedown pagedown pagedown pagedown f2");
+        cx.run_until_parked();
+        cx.simulate_input("unsaved");
+        let editing = modal.update_in(cx, |m, window, cx| {
+            m.on_intent(&TemplateIntent::FocusQuery, window, cx);
+            m.items[12].id
+        });
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, cx| {
+            assert_eq!(m.editing_id, Some(editing));
+            assert_eq!(m.items[3].id, editing); // 01, 10, 11, 12, ...
+            assert_eq!(m.name_field.read(cx).text(), "unsaved");
+        });
+        assert_selection_visible(&modal, cx, 0);
+    }
+
+    #[gpui::test]
+    fn template_paging_follows_the_expanded_editor_and_large_type(cx: &mut TestAppContext) {
+        use flowie_ui::ui::theme::{set_active_theme, ThemeOptions, ThemeRegistry};
+
+        let (modal, cx) = open_many_templates(cx);
+        cx.simulate_keystrokes("pagedown f2");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+        modal.update_in(cx, |m, window, cx| {
+            assert_eq!(m.editing_id, Some(m.items[2].id));
+            m.on_intent(&TemplateIntent::FocusQuery, window, cx);
+        });
+        // The expanded editor takes up the bulk of this page.
+        cx.simulate_keystrokes("pagedown");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 3);
+        modal.update(cx, |m, cx| m.cancel_inline_edit(cx));
+        cx.update(|window, app| {
+            let theme = ThemeRegistry::builtin().resolve(&ThemeOptions { ui_size: 18, ..Default::default() });
+            set_active_theme(theme, app);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 3);
+        cx.simulate_keystrokes("pageup");
+        cx.run_until_parked();
+        assert_selection_visible(&modal, cx, 2);
+    }
+
+    #[gpui::test]
+    fn template_abbr_hit_edits_and_opens_the_original_template(cx: &mut TestAppContext) {
+        let (modal, cx) = open_many_templates(cx);
+        let (session, first, second) = modal.read_with(cx, |m, _| (m.session.clone(), m.items[0].id, m.items[1].id));
+        let prefix = "文👨‍👩‍👧‍👦".repeat(66);
+        let target = format!("{prefix}归档乙");
+        session.update(cx, |s, cx| {
+            s.set_template_meta(first, "本周纪要", &format!("{prefix}归档甲"), cx);
+            s.set_template_meta(second, "本周纪要", &target, cx);
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let _sub = cx.update(|_, cx| cx.subscribe(&modal, move |_, ev: &TemplatesEvent, _| observed.borrow_mut().push(ev.clone())));
+        cx.simulate_input("、归档");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, _| {
+            assert_eq!(m.items.len(), 2);
+            assert_eq!(m.items[1].id, second);
+            assert_eq!(m.items[1].abbr, target);
+            let preview = &m.previews[&second].abbr;
+            assert!(preview.starts_with('…') && preview.ends_with("归档乙") && preview.len() < target.len());
+        });
+        cx.simulate_keystrokes("down f2 tab");
+        cx.run_until_parked();
+        modal.read_with(cx, |m, cx| {
+            assert_eq!(m.editing_id, Some(second));
+            assert_eq!(m.abbr_field.read(cx).text(), target);
+        });
+        cx.simulate_keystrokes("escape enter");
+        cx.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), &[TemplatesEvent::Jump(second)]);
+        session.read_with(cx, |s, _| assert_eq!(s.template_entry(second).unwrap().abbr, target));
+    }
+
+    #[gpui::test]
+    fn template_filter_keeps_deep_source_hits_and_identity_after_rename(cx: &mut TestAppContext) {
+        let mut tree = Tree::new();
+        let root = tree.create_at(ROOT, 0, "冬季计划");
+        let shelf = tree.create_at(root, 0, "橘灯书屋");
+        let parent = tree.create_at(shelf, 0, "周三校读");
+        let source = format!("{}帆影", "雨落在檐下".repeat(100));
+        let leaf = tree.create_at(parent, 0, &source);
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        session.update(cx, |s, cx| {
+            s.toggle_template(leaf, cx);
+            s.set_template_meta(leaf, "本周纪要", "weekly", cx);
+        });
+        let (modal, cx) = cx.add_window_view(|window, cx| TemplatesModal::new(session.clone(), None, window, cx));
+        modal.update(cx, |m, cx| {
+            for query in ["帆影", "橘灯", "冬季", "、WEEKLY", "纪要"] {
+                m.set_query(query.into(), cx);
+                assert_eq!(m.items.len(), 1);
+                assert_eq!(m.items[0].id, leaf);
+                assert_eq!(m.items[0].node_label, source);
+                assert_eq!(m.items[0].display_title(), "本周纪要");
+                let detail = &m.previews[&leaf].source;
+                if ["帆影", "橘灯", "冬季"].contains(&query) {
+                    assert!(detail.contains(query), "{query}: {detail}");
+                }
+            }
+            m.set_query(String::new(), cx);
+            assert!(m.previews.is_empty());
+        });
+    }
 
     #[gpui::test]
     fn templates_modal_filters_renames_jumps_and_removes_without_trashing_node(cx: &mut TestAppContext) {

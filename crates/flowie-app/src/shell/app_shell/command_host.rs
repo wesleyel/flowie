@@ -5,18 +5,18 @@ use gpui::{prelude::*, App, Entity, Window};
 
 use super::AppShell;
 use crate::actions::{keymap, parse_block_kind};
+use crate::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot};
 use crate::commands::tutorial::append_and_commit_tutorial;
 use crate::commands::{ActiveRouteKind, CommandHost, ExportKind, ShellRoute};
 use crate::overlays::calendar::CalendarOverlay;
 use crate::overlays::palette::{PaletteModal, PaletteMode};
 use crate::overlays::quick_capture::QuickCapturePanel;
 use crate::overlays::templates::TemplatesModal;
-use crate::page::PageRoute;
+use crate::page::{OverlayRequest, PageRoute, PaletteRequest};
+use crate::services::config_store::ConfigStore;
 use crate::services::file_service::{FileEvent, FileService};
 use crate::services::session::DocumentSession;
 use crate::share::export::PackageExportModal;
-use flowie_ui::command_schema::{CommandArgs, CommandId, CommandState, ContextSnapshot, OverlayRequest, PaletteRequest};
-use flowie_ui::config::ConfigStore;
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, OpenSpec};
 
@@ -134,10 +134,12 @@ impl CommandHost for AppShell {
     }
 
     fn open_overlay(&mut self, overlay: OverlayRequest, window: &mut Window, cx: &mut App) {
+        self.cancel_active_composition(Some(window), cx);
         match overlay {
             OverlayRequest::Calendar => {
                 let menu_bar_h = platform::host(cx).menu_bar_height();
-                let cal = cx.new(|cx| CalendarOverlay::new(self.session.clone(), menu_bar_h, window, cx));
+                let anchor_bounds = self.page_host.read(cx).calendar_button_bounds(cx);
+                let cal = cx.new(|cx| CalendarOverlay::new(self.session.clone(), menu_bar_h, window, cx).with_anchor_bounds(anchor_bounds));
                 self.overlays.update(cx, |ov, cx| ov.push_calendar(cal, cx));
             }
             OverlayRequest::ExportPackage => {
@@ -164,9 +166,10 @@ impl CommandHost for AppShell {
     }
 
     fn open_palette(&mut self, request: PaletteRequest, window: &mut Window, cx: &mut App) {
+        self.cancel_active_composition(Some(window), cx);
         // Snapshot live command states before opening the palette steals focus from the active page.
         let commands_snapshot = if matches!(request, PaletteRequest::Jump | PaletteRequest::Commands) {
-            let os = platform::host(cx).capabilities().shortcut_os;
+            let os = platform::host(cx).capabilities().os;
             let cfg = self.config.read(cx).config().clone();
             let reg = crate::commands::commands(cx);
             Some(crate::commands::catalog::build_command_catalog(os, &cfg, |bt| reg.evaluate(bt, self, cx)))
@@ -352,7 +355,7 @@ impl CommandHost for AppShell {
         if !platform::host(cx).capabilities().supports_updates() {
             return;
         }
-        if let Some(release) = self.updater.read(cx).banner_release(cx).cloned() {
+        if let Some(release) = self.updater.read(cx).indicator_release(cx).cloned() {
             self.pending_ops.push(super::PendingWindowOp::OpenUpdateDialog(release));
             return;
         }
@@ -361,12 +364,12 @@ impl CommandHost for AppShell {
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(quit) = self.external_quit.clone() {
+            quit(cx);
+            return;
+        }
         if self.request_quit(window, cx) {
-            if platform::host(cx).capabilities().os == platform::Os::Mac {
-                window.remove_window();
-            } else {
-                cx.quit();
-            }
+            cx.quit();
         }
     }
 

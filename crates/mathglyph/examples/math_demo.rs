@@ -34,7 +34,7 @@ fn main() {
         cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
             cx.new(|_| Demo)
         })
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

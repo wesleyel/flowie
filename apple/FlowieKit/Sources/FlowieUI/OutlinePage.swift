@@ -3650,7 +3650,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
                 check.lineWidth = max(1.6, 1.8 * scale)
                 check.lineCapStyle = .round
                 check.lineJoinStyle = .round
-                UIColor.white.setStroke()
+                FlowieTheme.onAccent.setStroke()
                 check.stroke()
             } else {
                 let strokeWidth: CGFloat = 1.5
@@ -3688,7 +3688,7 @@ final class SlotView: UIView, UIPointerInteractionDelegate {
                 check.lineWidth = max(1.6, 1.8 * scale)
                 check.lineCapStyle = .round
                 check.lineJoinStyle = .round
-                UIColor.white.setStroke()
+                FlowieTheme.onAccent.setStroke()
                 check.stroke()
             } else {
                 let strokeWidth: CGFloat = 1.5

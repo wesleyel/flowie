@@ -3,9 +3,11 @@
 use flowie_core::{NodeId, ROOT};
 use gpui::{Bounds, Context, Pixels, Window};
 
-use crate::page::{PageEvent, INDENT, PAD_X};
+use crate::page::{OutlineGrid, PageEvent};
 use flowie_ui::i18n::t;
+use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
+use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target};
 
@@ -111,12 +113,26 @@ pub(crate) struct ActiveDragState {
 
 impl NodePage {
     pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.math_bar.is_some() {
+            self.commit_math_bar(window, cx);
+            return;
+        }
+        if self.capsule_panel.is_some() {
+            self.commit_capsule_panel(false, window, cx);
+            return;
+        }
         if self.inline.is_some() && self.inline_confirm(None, window, cx) {
             return;
         }
         if let Some(cap) = self.selected_capsule(cx) {
-            if cap.is_link() {
-                let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
+            self.open_capsule_panel(cap, fallback, window, cx);
+            return;
+        }
+        if let Some((target, caret, fallback)) =
+            self.edit.as_ref().filter(|e| e.sel.is_empty()).map(|e| (e.target, e.sel.start, e.bounds.map(|b| b.origin).unwrap_or_default()))
+        {
+            if let Some(cap) = self.capsule_for_raw(target, caret, cx).filter(|c| c.raw_range.start < caret && caret < c.raw_range.end) {
                 self.open_capsule_panel(cap, fallback, window, cx);
                 return;
             }
@@ -132,8 +148,64 @@ impl NodePage {
             Some((Target::Text(id), sel)) => {
                 let before = self.caret();
                 let zoom = self.model.zoom;
-                let para_enter = self.config.read(cx).config().paragraph_enter;
-                let caret = self.session.update(cx, |s, _| flowie_doc::keys::enter_with(&mut s.ws.tree, id, sel, zoom, para_enter));
+                let para_enter = match self.config.read(cx).config().paragraph_enter {
+                    crate::config::ParagraphEnter::Newline => flowie_doc::keys::ParagraphEnter::Newline,
+                    crate::config::ParagraphEnter::Split => flowie_doc::keys::ParagraphEnter::Split,
+                };
+                let caret = self.session.update(cx, |s, _| {
+                    let tree = &mut s.ws.tree;
+                    if id == zoom || tree.node(id).mirror != ROOT || tree.node(id).kind == flowie_core::BlockKind::Code {
+                        return flowie_doc::keys::enter_with(tree, id, sel, zoom, para_enter);
+                    }
+                    let src = tree.source(id);
+                    let kind = tree.node(id).kind;
+                    let text = tree.node(src).text.clone();
+                    let split_rich = |tree: &mut flowie_core::Tree, raw: &str, range: std::ops::Range<usize>| -> flowie_core::Caret {
+                        match flowie_editor::rich_edit::prepare_rich_split(raw, range) {
+                            flowie_editor::rich_edit::RichSplit::AtStart { text: clean } => {
+                                if clean != text {
+                                    tree.set_text(id, &clean);
+                                }
+                                flowie_doc::keys::enter_with(tree, id, 0..0, zoom, flowie_doc::keys::ParagraphEnter::Split)
+                            }
+                            flowie_editor::rich_edit::RichSplit::AtEnd { text: clean } => {
+                                if clean != text {
+                                    tree.set_text(id, &clean);
+                                }
+                                let len = clean.len();
+                                flowie_doc::keys::enter_with(tree, id, len..len, zoom, flowie_doc::keys::ParagraphEnter::Split)
+                            }
+                            flowie_editor::rich_edit::RichSplit::Middle { head, tail, tail_caret } => {
+                                let list_kind = tree.node(id).kind.list_kind();
+                                tree.set_text(id, &head);
+                                let new = tree.create_after(id, &tail);
+                                tree.set_kind(new, list_kind);
+                                flowie_core::Caret::text(new, tail_caret)
+                            }
+                        }
+                    };
+                    if kind == flowie_core::BlockKind::Paragraph && para_enter == flowie_doc::keys::ParagraphEnter::Newline {
+                        let start = text.floor_char_boundary(sel.start.min(text.len()));
+                        let end = text.floor_char_boundary(sel.end.min(text.len())).max(start);
+                        if start != end {
+                            let edited = flowie_editor::rich_edit::apply_rich_edit(&text, start..end, "\n", false);
+                            tree.set_text(id, &edited.text);
+                            return flowie_core::Caret::text(id, edited.inserted_range.end);
+                        }
+                        if text.is_empty() {
+                            return flowie_doc::keys::enter_with(tree, id, 0..0, zoom, para_enter);
+                        }
+                        if let Some(head) = text[..start].strip_suffix('\n') {
+                            let split_at = head.len();
+                            let joined = format!("{head}{}", &text[start..]);
+                            return split_rich(tree, &joined, split_at..split_at);
+                        }
+                        let edited = flowie_editor::rich_edit::apply_rich_edit(&text, start..start, "\n", false);
+                        tree.set_text(id, &edited.text);
+                        return flowie_core::Caret::text(id, edited.inserted_range.end);
+                    }
+                    split_rich(tree, &text, sel)
+                });
                 if !self.model.query.is_empty() {
                     let parent = self.session.read(cx).ws.tree.parent(caret.node);
                     if parent != ROOT && parent != zoom {
@@ -581,7 +653,7 @@ impl NodePage {
         cx.has_active_drag() && self.drag_edge_scroll_velocity().is_some()
     }
 
-    pub(super) fn step_drag_auto_scroll(&mut self, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn step_drag_auto_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(vel) = self.drag_edge_scroll_velocity() else {
             if let Some(state) = self.drag_state.as_mut() {
                 state.last_scroll_tick = None;
@@ -680,12 +752,10 @@ impl NodePage {
         }
 
         let list_w = f32::from(view.size.width);
-        let max_w = self.config.read(cx).config().content_width.max_px();
-        let col_left = match max_w {
-            Some(max) if list_w > max => f32::from(view.left()) + (list_w - max) * 0.5,
-            _ => f32::from(view.left()),
-        };
-        let want = ((f32::from(pos.x) - col_left - PAD_X) / INDENT).floor().max(0.0) as u16;
+        let col = self.column_layout_for(list_w, cx);
+        let col_left = f32::from(view.left()) + col.left;
+        let column = col.column;
+        let grid = OutlineGrid::new(column, &cx.theme().content);
 
         let start_ix = self.list.logical_scroll_top().item_ix.max(super::HEAD);
         let row_end = (super::HEAD + self.model.display.len()).min(self.list.item_count());
@@ -740,6 +810,9 @@ impl NodePage {
             return self.drop.take().is_some();
         };
 
+        let gap = if below_half { row_ix + 1 } else { row_ix };
+        let above = gap.checked_sub(1).and_then(|i| self.model.rows.get(i)).copied();
+        let want = grid.drop_depth_after(above.map_or(0, |a| a.depth), f32::from(pos.x) - col_left);
         let key = (self.model.zoom, self.model.rows_gen, row_ix, below_half, want);
         if self.drag_state.as_ref().is_some_and(|s| s.last_key == Some(key)) {
             return false;
@@ -748,10 +821,11 @@ impl NodePage {
             state.last_key = Some(key);
         }
 
-        let gap = if below_half { row_ix + 1 } else { row_ix };
-        let above = gap.checked_sub(1).and_then(|i| self.model.rows.get(i)).copied();
         let below = self.model.rows.get(gap).copied();
-        let place = {
+        // The document resolver computes the child limit as depth + 1.
+        let place = if above.is_some_and(|a| a.depth == u16::MAX) {
+            None
+        } else {
             let s = self.session.read(cx);
             flowie_doc::drop::place_in_rows(&s.ws.tree, self.model.zoom, &self.model.rows, gap, want, dragged)
         };
@@ -797,6 +871,7 @@ impl NodePage {
         if !was_block_drag && self.model.block.is_some() {
             self.set_block_only(None, cx);
         }
+        self.cancel_composition(None, cx);
         let old_edit_target = self.edit.as_mut().map(|e| {
             e.marked = None;
             e.bounds = None;
@@ -822,8 +897,9 @@ impl NodePage {
         });
         if moved {
             if moved_real.len() <= 20 {
+                let reduced = prefers_reduced_motion(cx);
                 for &id in &moved_real {
-                    self.anims.start(id, Channel::Enter, anim::ROW_IN);
+                    self.anims.start_respecting(id, Channel::Enter, anim::ROW_IN, reduced);
                 }
             }
             self.commit_structure(before, false, cx);
@@ -852,10 +928,11 @@ impl NodePage {
                 }
             }
             if moved_real.len() <= 20 && (t.parent.is_virtual() || self.model.zoom.is_virtual()) {
+                let reduced = prefers_reduced_motion(cx);
                 let tree = &self.session.read(cx).ws.tree;
                 for &vid in &self.model.virtual_rows {
                     if moved_real.contains(&tree.resolve(vid)) {
-                        self.anims.start(vid, Channel::Enter, anim::ROW_IN);
+                        self.anims.start_respecting(vid, Channel::Enter, anim::ROW_IN, reduced);
                     }
                 }
             }

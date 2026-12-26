@@ -1,8 +1,10 @@
 //! Block kinds, completion checkboxes, fold animations, and text colors.
 
 use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
-use gpui::{Context, Window};
+use flowie_editor::page_model::PageDepthStep;
+use gpui::{App, Context, Window};
 
+use flowie_ui::platform::prefers_reduced_motion;
 use flowie_ui::ui::anim::{self, Channel};
 
 use super::{BlockSel, Edit, NodePage, Target};
@@ -11,8 +13,67 @@ fn is_inline_query_node(tree: &flowie_core::Tree, id: NodeId) -> bool {
     tree.is_inline_query(id)
 }
 
+pub(super) fn page_depth_step(id: &str) -> Option<PageDepthStep> {
+    match id {
+        "outline.expand_one_level" => Some(PageDepthStep::More),
+        "outline.collapse_one_level" => Some(PageDepthStep::Less),
+        _ => None,
+    }
+}
+
 impl NodePage {
+    pub(super) fn can_step_page_depth(&self, cx: &App) -> bool {
+        !self.is_composing()
+            && !self.is_transient_popup_open()
+            && self.search_task.is_none()
+            && self.drag_state.is_none()
+            && self.model.can_step_depth(&self.session.read(cx).ws.tree)
+    }
+
+    // Resume the stored outline before a user fold so the normal incremental
+    // splices and undo operate on real rows, not a link's temporary projection.
+    fn resume_saved_folds(&mut self, cx: &mut Context<Self>) -> Option<bool> {
+        let collapsed = self.link_fold_override()?;
+        self.link_folds = None;
+        self.refresh(false, cx);
+        if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
+            self.set_edit_only(None, cx);
+        }
+        cx.notify();
+        Some(collapsed)
+    }
+
+    pub(super) fn step_page_depth(&mut self, step: PageDepthStep, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
+        let before = self.caret();
+        if !self.session.update(cx, |s, _| self.model.step_depth(&mut s.ws.tree, step, s.hide_completed)) {
+            return;
+        }
+        // Individual fold clicks coalesce. A whole-page step is instead one
+        // explicit depth choice: undo it without consuming earlier/later clicks.
+        // A macro owns its own history boundary; a no-op above must not seal one.
+        let standalone = !self.session.read(cx).ws.in_transaction();
+        if standalone {
+            self.session.update(cx, |s, _| s.ws.history.seal_all());
+        }
+        if step == PageDepthStep::Less {
+            let tree = &self.session.read(cx).ws.tree;
+            if let Some(parent) = self.editing_node().and_then(|id| self.model.folded_parent(id, tree)) {
+                let end = tree.content(parent).text.len();
+                self.set_edit_only(Some(Edit::new(Target::Text(parent), end)), cx);
+            } else if let Some(block) = self.model.block {
+                let visible = |id| self.model.folded_parent(id, tree).unwrap_or(id);
+                self.model.block = Some(BlockSel { anchor: visible(block.anchor), head: visible(block.head) });
+            }
+        }
+        self.commit_structure(before, false, cx);
+        if standalone {
+            self.session.update(cx, |s, _| s.ws.history.seal_all());
+        }
+    }
+
     pub fn show_levels(&mut self, levels: usize, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
         let before = self.caret();
         let zoom = self.model.zoom;
         if self.session.update(cx, |s, _| s.ws.tree.expand_to_level(zoom, levels)) {
@@ -24,6 +85,7 @@ impl NodePage {
     }
 
     pub fn show_subtree_levels(&mut self, roots: &[NodeId], levels: usize, cx: &mut Context<Self>) {
+        self.resume_saved_folds(cx);
         let before = self.caret();
         if self.session.update(cx, |s, _| s.ws.tree.expand_subtrees_to_level(roots, levels)) {
             // A bulk fold changes the view around the reader. Keep the reading anchor even
@@ -62,6 +124,7 @@ impl NodePage {
             }
             return;
         }
+        self.resume_saved_folds(cx);
         let before = self.caret();
         let changed: Vec<NodeId> = self.session.update(cx, |s, _| {
             let mut changed = Vec::new();
@@ -75,8 +138,9 @@ impl NodePage {
             changed
         });
         if !changed.is_empty() {
+            let reduced = prefers_reduced_motion(cx);
             for id in changed {
-                self.anims.start(id, Channel::Fold, anim::ROW_IN);
+                self.anims.start_respecting(id, Channel::Fold, anim::PRESET.duration, reduced);
             }
             self.commit_structure(before, false, cx);
         }
@@ -109,6 +173,7 @@ impl NodePage {
             cx.notify();
             return;
         }
+        let visible_fold = self.resume_saved_folds(cx);
         let before = self.caret();
         let editing = self.editing_node();
         let toggled = self.session.update(cx, |s, _| {
@@ -116,14 +181,18 @@ impl NodePage {
             if !foldable {
                 return None;
             }
-            let collapsed = !s.ws.tree.node(id).collapsed;
+            let saved = s.ws.tree.node(id).collapsed;
+            let collapsed = !visible_fold.unwrap_or(saved);
+            if collapsed == saved {
+                return None;
+            }
             s.ws.tree.set_collapsed(id, collapsed);
             let reset_edit_len =
                 (collapsed && editing.is_some_and(|eid| s.ws.tree.is_ancestor(id, eid))).then(|| s.ws.tree.content(id).text.len());
             Some(reset_edit_len)
         });
         let Some(reset_edit_len) = toggled else { return };
-        self.anims.start(id, Channel::Fold, anim::ROW_IN);
+        self.anims.start_respecting(id, Channel::Fold, anim::PRESET.duration, prefers_reduced_motion(cx));
         if let Some(len) = reset_edit_len {
             self.set_edit_only(Some(Edit::new(Target::Text(id), len)), cx);
         }
@@ -160,7 +229,7 @@ impl NodePage {
             }
             let text = self.edit_text(cx);
             let sel = e.sel.clone();
-            let range = if sel.is_empty() { 0..text.len() } else { sel.clone() };
+            let range = if sel.is_empty() { 0..text.len() } else { flowie_editor::rich_edit::normalize_color_range(&text, sel.clone()) };
             let colors = markup::colors_in(&text, range.clone());
             if colors.is_empty() {
                 return;
@@ -242,7 +311,7 @@ impl NodePage {
             self.model.search_sticky_nodes.remove(&id);
             self.model.search_sticky_nodes.remove(&src);
         }
-        self.anims.start(id, Channel::Complete, anim::FLAG);
+        self.anims.start_respecting(id, Channel::Complete, anim::FLAG, prefers_reduced_motion(cx));
         // A click on a checkbox leaves the caret where it is: pass it as `before` so the commit
         // doesn't treat it as moved and scroll back to it.
         let caret = self.caret();
@@ -274,8 +343,9 @@ impl NodePage {
                 self.model.search_sticky_nodes.remove(src);
             }
         }
+        let reduced = prefers_reduced_motion(cx);
         for id in &ids {
-            self.anims.start(*id, Channel::Complete, anim::FLAG);
+            self.anims.start_respecting(*id, Channel::Complete, anim::FLAG, reduced);
         }
         let hiding = hide_completed && (self.model.query.is_empty() || !self.parse_query(&self.model.query, cx).wants_completed());
         if done && hiding {

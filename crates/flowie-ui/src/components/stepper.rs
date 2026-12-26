@@ -1,10 +1,10 @@
 //! A compact `− value +` control for small integer settings (`RenderOnce`).
 
-use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, IntoElement, SharedString, StyleRefinement, Window};
+use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, FontWeight, IntoElement, SharedString, StyleRefinement, Window};
 
 use crate::components::button::IconButton;
 use crate::ui::styled::h_flex;
-use crate::ui::theme::{ActiveTheme, ControlSize, Radii};
+use crate::ui::theme::{ActiveTheme, ControlSize};
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -62,24 +62,30 @@ impl Styled for Stepper {
 }
 
 impl RenderOnce for Stepper {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let inner_radius = Radii::inner(theme.radius.md);
+        let compact = f32::from(window.viewport_size().width) < 580. * theme.ui_scale;
+        let target = theme.control.large.max(px(if compact { 40. } else { 28. }));
         let step = |suffix: &'static str, icon: &'static str, enabled: bool, handler: Option<Handler>| {
             IconButton::new((self.id.clone(), suffix), icon)
-                .control_size(ControlSize::Small)
-                .rounded(inner_radius)
+                .control_size(ControlSize::Medium)
+                .size(target)
+                .color(theme.colors.text)
                 .disabled(!enabled)
                 .when_some(handler.filter(|_| enabled), |b, h| b.on_click(h))
         };
-        let mut base =
-            h_flex().id(self.id.clone()).flex_none().p(px(1.)).gap(px(2.)).rounded(theme.radius.md).bg(theme.colors.control_fill);
+        let mut base = h_flex().id(self.id.clone()).flex_none().gap(px(2.));
         base.style().refine(&self.style);
         base.child(step("dec", "minus", self.can_decrement, self.on_decrement))
             .child(
+                // Reserve the width of a two-digit size and its unit. The
+                // two targets stay put when proportional digits change.
                 div()
-                    .min_w(theme.control.medium)
+                    .min_w(theme.control.medium * 2.)
+                    .line_height(target)
+                    .whitespace_nowrap()
                     .text_center()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_size(theme.font_size.body)
                     .text_color(theme.colors.text)
                     .child(self.value),

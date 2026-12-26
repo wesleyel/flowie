@@ -49,6 +49,16 @@ pub fn agent(connect_timeout: Duration, read_timeout: Duration) -> ureq::Agent {
         .build()
 }
 
+/// Build a blocking `ureq::Agent` wired with native TLS roots and automatic HTTP redirects disabled.
+pub fn agent_no_redirects(connect_timeout: Duration, read_timeout: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .tls_connector(Arc::new(SharedTls(tls::connector())))
+        .timeout_connect(connect_timeout)
+        .timeout_read(read_timeout)
+        .redirects(0)
+        .build()
+}
+
 /// One outline (zone) on a self-hosted server.
 pub struct HttpBackend {
     base: String,

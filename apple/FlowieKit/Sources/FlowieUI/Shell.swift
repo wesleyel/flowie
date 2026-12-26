@@ -2140,6 +2140,9 @@ struct SettingsView: View {
 }
 
 private struct ThemePaletteStrip: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var scaledNameWidth: CGFloat = 84
+
     let title: String
     let themes: [FlowieThemeInfo]
     let selectedID: String
@@ -2149,36 +2152,66 @@ private struct ThemePaletteStrip: View {
         themes.first { $0.id == selectedID }?.localizedName
     }
 
+    @ViewBuilder private var heading: some View {
+        let label = Text(title)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(uiColor: FlowieTheme.text))
+        if let activeThemeName {
+            let name = Text(verbatim: activeThemeName)
+                .font(.footnote)
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    label.fixedSize()
+                    Spacer(minLength: 8)
+                    name.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    label
+                    name
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            label
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                Spacer()
-                if let activeThemeName {
-                    Text(verbatim: activeThemeName)
-                        .font(.footnote)
-                        .foregroundStyle(Color(uiColor: FlowieTheme.muted))
-                }
-            }
-            .padding(.horizontal, 16)
+            heading
+                .padding(.horizontal, 16)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(themes) { theme in
-                        ThemeSwatchCard(
-                            theme: theme,
-                            isSelected: theme.id == selectedID,
-                            onTap: {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(themes) { theme in
+                            ThemeSwatchCard(theme: theme, isSelected: theme.id == selectedID) {
+                                guard theme.id != selectedID else { return }
                                 UISelectionFeedbackGenerator().selectionChanged()
                                 onSelect(theme.id)
                             }
-                        )
+                            // The preview stays 124 pt. Give long names about seven em at
+                            // accessibility sizes, without making a card wider than the strip.
+                            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
+                                guard dynamicTypeSize.isAccessibilitySize else { return 124 }
+                                return max(124, min(scaledNameWidth.rounded(.up), width - 32))
+                            }
+                            .id(theme.id)
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 2)
+                // Reveal a saved choice without recentering cards already in view.
+                .onChange(of: selectedID, initial: true) { _, id in
+                    proxy.scrollTo(id)
+                }
+                .onChange(of: dynamicTypeSize) {
+                    proxy.scrollTo(selectedID)
+                }
             }
         }
     }
@@ -2193,6 +2226,25 @@ private struct ThemeSwatchCard: View {
         NSLocalizedString("Eye-Care", comment: "Badge shown on eye-care themes")
     }
 
+    private var spokenName: String {
+        let name = theme.localizedName
+        guard theme.eyeCare, !name.localizedCaseInsensitiveContains(eyeCareLabel) else { return name }
+        return "\(name), \(eyeCareLabel)"
+    }
+
+    private func previewLine(_ length: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(theme.mutedColor)
+                .frame(width: 4, height: 4)
+            Capsule()
+                .fill(theme.textColor.opacity(0.62))
+                .frame(width: length, height: 3)
+        }
+        .padding(.leading, 5)
+        .frame(width: 84, height: 12, alignment: .leading)
+    }
+
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 6) {
@@ -2200,44 +2252,48 @@ private struct ThemeSwatchCard: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(theme.bgColor)
                         .frame(width: 124, height: 56)
-                        .overlay(alignment: .bottomLeading) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(theme.accentColor)
-                                        .frame(width: 6, height: 6)
-                                    Capsule()
-                                        .fill(theme.textColor.opacity(0.82))
-                                        .frame(width: 52, height: 4.5)
+                        .overlay(alignment: .topLeading) {
+                            HStack(alignment: .top, spacing: 4) {
+                                // The guide runs from below the parent dot to the last child's center.
+                                Rectangle()
+                                    .fill(theme.mutedColor.opacity(0.35))
+                                    .frame(width: 1, height: 24)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    previewLine(56)
+                                        .background {
+                                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                .fill(theme.surfaceColor)
+                                        }
+                                    previewLine(34)
                                 }
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(theme.mutedColor.opacity(0.6))
-                                        .frame(width: 5, height: 5)
-                                        .padding(.leading, 8)
-                                    Capsule()
-                                        .fill(theme.mutedColor.opacity(0.75))
-                                        .frame(width: 40, height: 4)
-                                }
+                                .padding(.top, 4)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(theme.surfaceColor)
-                            )
-                            .padding(6)
+                            .padding(.leading, 12.5)
+                            .padding(.top, 20)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                         }
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? theme.accentColor : theme.textColor.opacity(0.14),
-                                    lineWidth: isSelected ? 2 : 1
-                                )
+                                .strokeBorder(theme.textColor.opacity(0.14), lineWidth: 1)
                         )
 
-                    HStack(spacing: 4) {
+                    HStack(alignment: .top, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(theme.accentColor)
+                                .frame(width: 6, height: 6)
+                            Capsule()
+                                .fill(theme.textColor.opacity(0.82))
+                                .frame(maxWidth: theme.eyeCare ? 18 : 52)
+                                .frame(height: 4.5)
+                        }
+                        .padding(.leading, 4)
+                        .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16, alignment: .leading)
+                        .layoutPriority(-1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+
                         if theme.eyeCare {
                             Text(eyeCareLabel)
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -2257,23 +2313,25 @@ private struct ThemeSwatchCard: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 15, weight: .semibold))
                                 .symbolRenderingMode(.palette)
-                                .foregroundStyle(Color.white, theme.accentColor)
+                                .foregroundStyle(theme.onAccentColor, theme.accentColor)
                         }
                     }
                     .padding(6)
+                    .frame(width: 124)
                 }
 
                 Text(verbatim: theme.localizedName)
                     .font(.caption.weight(isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.text))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-                    .frame(width: 124, alignment: .leading)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("theme.\(theme.id)")
-        .accessibilityLabel(theme.eyeCare ? "\(theme.localizedName), \(eyeCareLabel)" : theme.localizedName)
+        .accessibilityLabel(Text(verbatim: spokenName))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }

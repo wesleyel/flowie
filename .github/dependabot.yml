@@ -15,3 +15,11 @@ updates:
       - dependency-name: gpui
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: monthly

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::agent::Listener;
+use crate::config::AppConfig;
 use flowie_doc::Workspace;
-use flowie_ui::config::AppConfig;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::{App, Context, Entity};
 use serde_json::Value;

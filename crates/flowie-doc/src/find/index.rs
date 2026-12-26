@@ -193,7 +193,9 @@ impl FindIndex {
     }
 
     /// Complete `#tag` or `@mention` tokens starting with `query` (case-insensitive),
-    /// ordered by frequency descending then token ascending, excluding exact-length matches.
+    /// ordered hierarchically for `#` tags (parent before descendants, siblings by aggregated
+    /// frequency descending then token ascending, plus non-prefix segment matches when typing
+    /// a child segment), excluding exact-length matches.
     pub fn complete_tags(&mut self, tree: &Tree, sigil: char, query: &str, limit: usize) -> Vec<(String, usize)> {
         if limit == 0 || (sigil != '#' && sigil != '@') {
             return Vec::new();
@@ -206,16 +208,55 @@ impl FindIndex {
         let matcher = TextMatcher::new(query);
         let sigil_len = sigil.len_utf8();
         let min_len = matcher.as_str().len() + sigil_len;
-        let mut hits: Vec<(&str, usize)> = map
-            .iter()
-            .filter_map(|(tag, &count)| {
-                (count > 0 && tag.len() > min_len && matcher.starts_with_in(&tag[sigil_len..], &mut self.scratch, &mut false))
-                    .then_some((tag.as_ref(), count))
-            })
-            .collect();
-        hits.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        hits.truncate(limit);
-        hits.into_iter().map(|(tag, count)| (tag.to_string(), count)).collect()
+
+        if sigil == '@' {
+            let mut hits: Vec<(&str, usize)> = map
+                .iter()
+                .filter_map(|(tag, &count)| {
+                    (count > 0 && tag.len() > min_len && matcher.starts_with_in(&tag[sigil_len..], &mut self.scratch, &mut false))
+                        .then_some((tag.as_ref(), count))
+                })
+                .collect();
+            hits.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            hits.truncate(limit);
+            return hits.into_iter().map(|(tag, count)| (tag.to_string(), count)).collect();
+        }
+
+        // Aggregate counts up the `#parent/child` hierarchy, synthesizing virtual parent
+        // entries when only children exist directly.
+        let mut agg: HashMap<String, usize> = HashMap::with_capacity(map.len());
+        for (tag, &count) in map {
+            if count == 0 {
+                continue;
+            }
+            *agg.entry(tag.to_string()).or_default() += count;
+            for anc in markup::tag_ancestors(tag) {
+                *agg.entry(anc.to_string()).or_default() += count;
+            }
+        }
+
+        let mut prefix_hits: Vec<(String, usize)> = Vec::new();
+        let mut segment_hits: Vec<(String, usize)> = Vec::new();
+        let allow_segment = !query.is_empty() && !query.contains('/');
+        for (tag, count) in &agg {
+            if *count == 0 || tag.len() <= min_len {
+                continue;
+            }
+            let body = &tag[sigil_len..];
+            if matcher.starts_with_in(body, &mut self.scratch, &mut false) {
+                prefix_hits.push((tag.clone(), *count));
+            } else if allow_segment && body.split('/').skip(1).any(|seg| matcher.starts_with_in(seg, &mut self.scratch, &mut false)) {
+                segment_hits.push((tag.clone(), *count));
+            }
+        }
+
+        let mut ordered = order_tags_hierarchically(prefix_hits);
+        if !segment_hits.is_empty() {
+            segment_hits.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            ordered.extend(segment_hits);
+        }
+        ordered.truncate(limit);
+        ordered
     }
 
     /// Whether any reachable non-mirror bullet's plain-text label equals `query.trim()`
@@ -232,6 +273,49 @@ impl FindIndex {
         fold_into(trimmed, &mut self.scratch);
         self.labels.contains_key(&label_key(&self.scratch))
     }
+}
+
+/// Order matched `#tag` entries in hierarchical DFS pre-order: each parent appears immediately
+/// before its descendants, and siblings at each level sort by count descending then tag ascending.
+pub fn order_tags_hierarchically(hits: Vec<(String, usize)>) -> Vec<(String, usize)> {
+    if hits.len() <= 1 {
+        return hits;
+    }
+    let present: HashMap<String, usize> = hits.iter().enumerate().map(|(i, (t, _))| (t.clone(), i)).collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); hits.len()];
+    let mut roots: Vec<usize> = Vec::new();
+
+    for (idx, (tag, _)) in hits.iter().enumerate() {
+        let mut parent_idx = None;
+        for anc in markup::tag_ancestors(tag).into_iter().rev() {
+            if let Some(&pi) = present.get(anc) {
+                parent_idx = Some(pi);
+                break;
+            }
+        }
+        match parent_idx {
+            Some(pi) => children[pi].push(idx),
+            None => roots.push(idx),
+        }
+    }
+
+    let cmp = |a: &usize, b: &usize| hits[*b].1.cmp(&hits[*a].1).then_with(|| hits[*a].0.cmp(&hits[*b].0));
+    roots.sort_unstable_by(cmp);
+    for list in &mut children {
+        list.sort_unstable_by(cmp);
+    }
+
+    let mut out = Vec::with_capacity(hits.len());
+    fn visit(idx: usize, hits: &[(String, usize)], children: &[Vec<usize>], out: &mut Vec<(String, usize)>) {
+        out.push(hits[idx].clone());
+        for &child in &children[idx] {
+            visit(child, hits, children, out);
+        }
+    }
+    for root in roots {
+        visit(root, &hits, &children, &mut out);
+    }
+    out
 }
 
 /// Minimum reachable node count before [`QuickFind`] builds and caches a flat sorted corpus.
@@ -756,5 +840,42 @@ mod tests {
         assert!(!ws.has_page_label("été"));
         assert_eq!(ws.complete_tags('#', "", 8), [("#fresh".into(), 1)]);
         let _ = c;
+    }
+
+    #[test]
+    fn hierarchical_tag_completion_aggregates_ancestors_orders_tree_and_matches_segments_incl_cjk() {
+        let mut tree = Tree::new();
+        tree.create_at(ROOT, 0, "A #work/backend/api #work/backend/api");
+        tree.create_at(ROOT, 1, "B #work/backend/db #work/design #work/design #work/design");
+        tree.create_at(ROOT, 2, "C #personal #personal #personal #personal");
+        tree.create_at(ROOT, 3, "D #父/子/孙 #父/其他 #父/其他");
+        let ws = Workspace::new(tree);
+
+        let all = ws.complete_tags('#', "", 16);
+        assert_eq!(
+            all,
+            vec![
+                ("#work".into(), 6),
+                ("#work/backend".into(), 3),
+                ("#work/backend/api".into(), 2),
+                ("#work/backend/db".into(), 1),
+                ("#work/design".into(), 3),
+                ("#personal".into(), 4),
+                ("#父".into(), 3),
+                ("#父/其他".into(), 2),
+                ("#父/子".into(), 1),
+                ("#父/子/孙".into(), 1),
+            ]
+        );
+
+        assert_eq!(
+            ws.complete_tags('#', "work", 8),
+            vec![("#work/backend".into(), 3), ("#work/backend/api".into(), 2), ("#work/backend/db".into(), 1), ("#work/design".into(), 3),]
+        );
+
+        assert_eq!(ws.complete_tags('#', "父/", 8), vec![("#父/其他".into(), 2), ("#父/子".into(), 1), ("#父/子/孙".into(), 1)]);
+
+        assert_eq!(ws.complete_tags('#', "api", 8), vec![("#work/backend/api".into(), 2)]);
+        assert_eq!(ws.complete_tags('#', "孙", 8), vec![("#父/子/孙".into(), 1)]);
     }
 }

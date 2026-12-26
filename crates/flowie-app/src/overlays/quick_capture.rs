@@ -11,31 +11,25 @@ use flowie_doc::capture::{CaptureOutcome, CaptureTarget};
 use flowie_doc::Workspace;
 use flowie_editor::Target;
 use gpui::{
-    deferred, div, point, prelude::*, px, AnyElement, App, BoxShadow, Context, Decorations, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyContext, KeyDownEvent, MouseButton, Render, ScrollHandle, Subscription, Window,
+    prelude::*, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, KeyDownEvent, Render, ScrollHandle, Subscription,
+    Window,
 };
 
+use crate::command_schema::{BindingTarget, CommandArgs, CommandId, MacroErrorPolicy, UndoGroupPolicy};
+use crate::config::AppConfig;
 use crate::outline::node_page::NodePage;
 use crate::page::{Page as _, PageEvent};
+use crate::services::config_store::{ConfigEvent, ConfigStore};
 use crate::services::session::{DocumentSession, SessionEvent};
-use flowie_ui::command_schema::{BindingTarget, CommandArgs, CommandId, DispatchTarget, MacroErrorPolicy, UndoGroupPolicy};
-use flowie_ui::components::{Banner, Button, HoverRow, Icon, IconButton, Scrim, ScrollArea, Sheet};
-use flowie_ui::config::{AppConfig, ConfigEvent, ConfigStore};
+use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::components::quick_capture::{
+    standalone_card_size, CaptureLayout, DestinationRow, QuickCaptureCopy, QuickCaptureIntent, QuickCaptureSheet,
+};
+pub use flowie_ui::components::quick_capture::{PANEL_H, PANEL_INSET, PANEL_W};
 use flowie_ui::i18n::t;
-use flowie_ui::platform::{self, Os};
-use flowie_ui::ui::icons::{MD, SM};
-use flowie_ui::ui::styled::{h_flex, v_flex, StyledExt, Surface};
-use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, ControlSize, ThemeRegistry};
-
-pub const PANEL_W: f32 = 540.;
-pub const PANEL_H: f32 = 320.;
-const PICKER_ROW_H: f32 = 30.;
-const SHADOW_BLUR_RADIUS: f32 = 3.;
-const SHADOW_OFFSET_X: f32 = 0.;
-const SHADOW_OFFSET_Y: f32 = 2.;
-
-// GPUI reserves three blur radii around the shadow shape.
-pub const PANEL_INSET: f32 = SHADOW_BLUR_RADIUS * 3. + SHADOW_OFFSET_Y;
+use flowie_ui::platform;
+use flowie_ui::ui::anim::EnterAnim;
+use flowie_ui::ui::theme::{set_active_theme, ActiveTheme, ThemeRegistry};
 
 /// In-memory draft shared across Quick Capture open/dismiss cycles so pressing `Esc` or
 /// clicking another app preserves unsubmitted thoughts until saved or explicitly cleared.
@@ -134,6 +128,8 @@ fn is_allowed_capture_command(id: &str) -> bool {
                 | "outline.expand"
                 | "outline.expand_all"
                 | "outline.expand_level"
+                | "outline.expand_one_level"
+                | "outline.collapse_one_level"
                 | "outline.move_up"
                 | "outline.move_down"
                 | "outline.delete"
@@ -172,6 +168,7 @@ pub struct QuickCapturePanel {
     picker_scroll: ScrollHandle,
     focus: FocusHandle,
     picker_focus: FocusHandle,
+    pub(crate) entrance: EnterAnim,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -306,6 +303,7 @@ impl QuickCapturePanel {
             picker_scroll: ScrollHandle::new(),
             focus,
             picker_focus,
+            entrance: if standalone_window { EnterAnim::settled() } else { EnterAnim::start(cx) },
             _subscriptions: subs,
         };
         panel.refresh_destinations(cx);
@@ -426,6 +424,7 @@ impl QuickCapturePanel {
         self.refresh_destinations(cx);
         self.picker_open = !self.picker_open;
         if self.picker_open {
+            self.capture_page.update(cx, |p, cx| p.cancel_composition(Some(window), cx));
             if let Some(pos) = self.destinations.iter().position(|d| d.target == self.target) {
                 self.picker_index = pos;
             }
@@ -471,7 +470,7 @@ impl QuickCapturePanel {
         }
         if self.load_error.is_none() {
             let page = self.capture_page.read(cx);
-            if page.is_transient_popup_open() || page.is_editing_note() {
+            if page.is_composing() || page.is_transient_popup_open() || page.is_editing_note() {
                 self.capture_page.update(cx, |p, cx| p.escape(window, cx));
                 cx.notify();
                 return;
@@ -489,6 +488,10 @@ impl QuickCapturePanel {
         cx.emit(QuickCaptureEvent::Dismiss);
     }
 
+    pub fn cancel_composition(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.capture_page.update(cx, |p, cx| p.cancel_composition(window, cx));
+    }
+
     pub fn can_save(&self, cx: &App) -> bool {
         self.load_error.is_none() && QuickCaptureDraft::has_submittable_items(&self.scratch_session, cx)
     }
@@ -497,7 +500,7 @@ impl QuickCapturePanel {
         if self.load_error.is_some() {
             return false;
         }
-        if self.capture_page.read(cx).edit.as_ref().and_then(|e| e.marked.as_ref()).is_some() {
+        if self.capture_page.read(cx).is_composing() {
             return false;
         }
         if !QuickCaptureDraft::has_submittable_items(&self.scratch_session, cx) {
@@ -619,6 +622,14 @@ impl QuickCapturePanel {
 
     fn on_dispatch_action(&mut self, action: &DispatchTarget, window: &mut Window, cx: &mut Context<Self>) {
         match action.target.simple_command_id() {
+            Some("app.quit") => {
+                cx.propagate();
+                return;
+            }
+            Some("window.close") if self.standalone_window => {
+                cx.propagate();
+                return;
+            }
             Some("quick_capture.save") => {
                 self.submit(false, cx);
                 return;
@@ -656,12 +667,17 @@ impl QuickCapturePanel {
                 self.dismiss(window, cx);
             }
             _ => {
-                self.dispatch_binding_target(&action.target, window, cx);
+                if let Ok(target) = BindingTarget::from_dispatch(action) {
+                    self.dispatch_binding_target(&target, window, cx);
+                }
             }
         }
     }
 
     fn on_capture_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture_page.read(cx).is_composing() {
+            return;
+        }
         let ks = &ev.keystroke;
         let primary = if platform::is_mac_like() {
             ks.modifiers.platform && !ks.modifiers.control
@@ -710,287 +726,71 @@ impl QuickCapturePanel {
         }
     }
 
-    fn handle_picker_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ks = &ev.keystroke;
-        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
-            return false;
-        }
-        let len = self.destinations.len();
-        match ks.key.as_str() {
-            "escape" => {
-                self.picker_open = false;
-                self.focus_capture_page(window, cx);
-                cx.notify();
-                true
-            }
-            "up" => {
-                if len > 0 {
-                    self.picker_index = if self.picker_index == 0 { len - 1 } else { self.picker_index - 1 };
-                    self.picker_scroll.scroll_to_item(self.picker_index);
+    fn on_intent(&mut self, intent: &QuickCaptureIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match *intent {
+            QuickCaptureIntent::TogglePicker => self.toggle_picker(window, cx),
+            QuickCaptureIntent::ClosePicker => {
+                if self.picker_open {
+                    self.picker_open = false;
+                    self.focus_capture_page(window, cx);
                     cx.notify();
                 }
-                true
             }
-            "down" => {
-                if len > 0 {
-                    self.picker_index = (self.picker_index + 1) % len;
-                    self.picker_scroll.scroll_to_item(self.picker_index);
+            QuickCaptureIntent::HighlightDestination(idx) => {
+                if idx < self.destinations.len() {
+                    self.picker_index = idx;
+                    self.picker_scroll.scroll_to_item(idx);
                     cx.notify();
                 }
-                true
             }
-            "tab" => {
-                if len > 0 {
-                    self.picker_index = if ks.modifiers.shift {
-                        if self.picker_index == 0 {
-                            len - 1
-                        } else {
-                            self.picker_index - 1
-                        }
-                    } else {
-                        (self.picker_index + 1) % len
-                    };
-                    self.picker_scroll.scroll_to_item(self.picker_index);
-                    cx.notify();
-                }
-                true
-            }
-            "enter" => {
-                if let Some(choice) = self.destinations.get(self.picker_index).cloned() {
+            QuickCaptureIntent::SelectDestination(idx) => {
+                if let Some(choice) = self.destinations.get(idx).cloned() {
                     self.set_target(choice.target, cx);
                     self.focus_capture_page(window, cx);
                 }
-                true
             }
-            _ => false,
+            QuickCaptureIntent::ClearDraft => self.clear_draft(window, cx),
+            QuickCaptureIntent::Save { open_after } => {
+                self.submit(open_after, cx);
+            }
+            QuickCaptureIntent::OpenMainWindow => cx.emit(QuickCaptureEvent::OpenMainWindow),
+            QuickCaptureIntent::Dismiss => self.dismiss(window, cx),
         }
     }
+}
 
-    fn render_destination_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let k = theme.ui_scale;
-        let has_starred = self.destinations.iter().any(|d| d.is_starred);
-        let mut saw_starred_header = false;
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(self.destinations.len() + usize::from(has_starred));
-
-        for (idx, choice) in self.destinations.iter().enumerate() {
-            if choice.is_starred && !saw_starred_header {
-                saw_starred_header = true;
-                rows.push(
-                    div()
-                        .px(px(10. * k))
-                        .pt(px(6. * k))
-                        .pb(px(2. * k))
-                        .text_size(theme.font_size.xs)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.colors.faint)
-                        .child(t!("quick_capture.starred_section"))
-                        .into_any_element(),
-                );
+impl Render for QuickCapturePanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.standalone_window {
+            if let Some(cfg_entity) = &self.config {
+                let resolved = ThemeRegistry::global(cx).resolve(&cfg_entity.read(cx).theme_options(window.appearance()));
+                set_active_theme(resolved, cx);
             }
-            let selected = idx == self.picker_index;
-            let active = choice.target == self.target;
-            let target = choice.target;
-            rows.push(
-                HoverRow::new(("qc-dest-row", idx))
-                    .h_flex()
-                    .h(px((PICKER_ROW_H * k).round()))
-                    .px(px(10. * k))
-                    .mx(px(4. * k))
-                    .gap_2()
-                    .rounded(theme.radius.sm)
-                    .when(selected, |d| d.bg(theme.colors.row_selected))
-                    .child(Icon::new(choice.icon).size(SM).color(if active { theme.colors.accent } else { theme.colors.muted }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate_line()
-                            .text_size(theme.font_size.sub)
-                            .text_color(theme.colors.text)
-                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
-                            .child(choice.label.clone()),
-                    )
-                    .when(active, |d| d.child(Icon::new("check").size(SM).color(theme.colors.accent)))
-                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.set_target(target, cx);
-                        this.focus_capture_page(window, cx);
-                    }))
-                    .into_any_element(),
-            );
         }
-
-        let list = v_flex()
-            .id("qc-picker-scroll")
-            .max_h(px((150. * k).round()))
-            .py(px(4. * k))
-            .overflow_y_scroll()
-            .track_scroll(&self.picker_scroll)
-            .children(rows);
-
-        deferred(
-            div()
-                .id("qc-destination-picker")
-                .occlude()
-                .absolute()
-                .top(px(4. * k))
-                .right(px(14. * k))
-                .w(px((240. * k).round()))
-                .track_focus(&self.picker_focus)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                    if this.handle_picker_key(ev, window, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .rounded(theme.radius.md)
-                .surface(&theme, Surface::Overlay)
-                .child(ScrollArea::new("qc-picker-bar", &self.picker_scroll, list)),
-        )
-        .with_priority(3)
-        .into_any_element()
-    }
-
-    fn render_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let k = theme.ui_scale;
-        let (dest_icon, dest_label) = self.current_destination_display(cx);
+        let view = if self.standalone_window { standalone_card_size(window) } else { window.viewport_size() };
+        let layout = CaptureLayout::measure(view, theme.ui_scale, self.standalone_window);
         let has_draft = QuickCaptureDraft::has_draft_content(&self.scratch_session, cx);
         let can_save = self.can_save(cx);
-        let picker_open = self.picker_open;
-        let standalone = self.standalone_window;
+        let (destination_icon, destination_label) = self.current_destination_display(cx);
+        let max_content_width = self.capture_page.read(cx).config.read(cx).config().content_width.max_px_for_theme(&theme);
 
-        let header = h_flex()
-            .id("qc-header")
-            .flex_none()
-            .justify_between()
-            .px(px(14. * k))
-            .py(px(10. * k))
-            .gap_2()
-            .divider_b(&theme)
-            .when(standalone, |d| {
-                d.on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move();
-                })
+        let destinations: Vec<DestinationRow> = self
+            .destinations
+            .iter()
+            .map(|choice| DestinationRow {
+                icon: choice.icon,
+                label: choice.label.clone().into(),
+                detail: None,
+                is_starred: choice.is_starred,
+                selected: choice.target == self.target,
             })
-            .child(
-                h_flex().gap_2().min_w_0().child(Icon::new("notebook-pen").size(MD).color(theme.colors.accent)).child(
-                    div()
-                        .text_size(theme.font_size.sub)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.colors.text)
-                        .child(t!("quick_capture.title")),
-                ),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6. * k))
-                    .when(self.load_error.is_none(), |d| {
-                        d.child(
-                            h_flex()
-                                .id("qc-target-pill")
-                                .h(px((24. * k).round()))
-                                .px(px(8. * k))
-                                .gap(px(5. * k))
-                                .max_w(px(210. * k))
-                                .rounded(theme.radius.sm)
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(if picker_open { theme.colors.accent } else { theme.colors.border })
-                                .bg(if picker_open { theme.colors.accent.opacity(0.12) } else { theme.colors.elevated })
-                                .hover(|s| s.bg(theme.colors.hover))
-                                .child(Icon::new(dest_icon).size(SM).color(theme.colors.accent))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate_line()
-                                        .text_size(theme.font_size.xs)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.colors.text)
-                                        .child(dest_label),
-                                )
-                                .child(Icon::new("chevron-down").size(SM).color(theme.colors.muted))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_picker(window, cx);
-                                })),
-                        )
-                        .when(has_draft, |d| {
-                            d.child(
-                                IconButton::new("qc-clear-draft", "circle-x")
-                                    .color(theme.colors.muted)
-                                    .control_size(ControlSize::Small)
-                                    .on_left_mouse_down(|_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.clear_draft(window, cx);
-                                    })),
-                            )
-                        })
-                    })
-                    .when(!standalone, |d| {
-                        d.child(
-                            IconButton::new("qc-close", "x")
-                                .color(theme.colors.muted)
-                                .control_size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
-                        )
-                    }),
-            );
-
-        let _ = window;
-        let base_sheet = |sheet: Sheet| {
-            let sheet = sheet.v_flex().track_focus(&self.focus);
-            if standalone {
-                sheet.size_full().shadow(Vec::new())
-            } else {
-                sheet.w(px((PANEL_W * k).round())).h(px((PANEL_H * k).round())).max_h(gpui::relative(0.85))
-            }
-        };
-
-        if let Some(err) = self.load_error.clone() {
-            return base_sheet(Sheet::new("quick-capture-sheet"))
-                .child(header)
-                .child(div().relative().flex_1().min_h_0().w_full().overflow_hidden().child(Banner::danger(err)))
-                .child(h_flex().flex_none().justify_end().items_end().px(px(14. * k)).py(px(12. * k)).child(
-                    Button::primary("qc-open-flowie", t!("quick_capture.open_flowie")).on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(QuickCaptureEvent::OpenMainWindow);
-                    })),
-                ))
-                .into_any_element();
-        }
-
-        let mut body = div()
-            .id("qc-editor-body")
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if this.picker_open {
-                        this.picker_open = false;
-                        this.focus_capture_page(window, cx);
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(div().size_full().child(self.capture_page.clone()));
-        if picker_open {
-            body = body.child(self.render_destination_picker(cx));
-        }
-
-        let error_banner = self.submit_error.as_ref().map(|err| div().flex_none().child(Banner::danger(err.clone())));
+            .collect();
 
         let save_stroke = if platform::is_mac_like() { "cmd-enter" } else { "ctrl-enter" };
         let open_stroke = if platform::is_mac_like() { "cmd-shift-enter" } else { "ctrl-shift-enter" };
         let clear_stroke = if platform::is_mac_like() { "cmd-backspace" } else { "ctrl-backspace" };
-        let hint_text = if has_draft {
+        let hint = if has_draft {
             t!(
                 "quick_capture.hint_draft",
                 save = platform::key_text(save_stroke),
@@ -1001,54 +801,6 @@ impl QuickCapturePanel {
             t!("quick_capture.hint", save = platform::key_text(save_stroke), open = platform::key_text(open_stroke))
         };
 
-        let footer = h_flex()
-            .flex_none()
-            .justify_between()
-            .px(px(14. * k))
-            .py(px(9. * k))
-            .gap_2()
-            .divider_t(&theme)
-            .rounded_b(theme.radius.xl - px(1.))
-            .bg(theme.colors.elevated.opacity(0.55))
-            .child(div().flex_1().min_w_0().truncate_line().text_size(theme.font_size.xs).text_color(theme.colors.faint).child(hint_text))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(6. * k))
-                    .child(
-                        Button::secondary("qc-save-open", t!("quick_capture.save_and_open"))
-                            .control_size(ControlSize::Small)
-                            .disabled(!can_save)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit(true, cx);
-                            })),
-                    )
-                    .child(
-                        Button::primary("qc-save", t!("quick_capture.save")).control_size(ControlSize::Small).disabled(!can_save).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.submit(false, cx);
-                            }),
-                        ),
-                    ),
-            );
-
-        base_sheet(Sheet::new("quick-capture-sheet")).child(header).child(body).children(error_banner).child(footer).into_any_element()
-    }
-}
-
-impl Render for QuickCapturePanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.standalone_window {
-            if let Some(cfg_entity) = &self.config {
-                let cfg = cfg_entity.read(cx).config();
-                let resolved = ThemeRegistry::global(cx).resolve(&cfg.theme_options(window.appearance()));
-                set_active_theme(resolved, cx);
-            }
-        }
-        let theme = cx.theme();
-        let k = theme.ui_scale;
-        let card = self.render_card(window, cx);
-
         let mut key_ctx = KeyContext::default();
         key_ctx.add("Modal");
         key_ctx.add("QuickCapture");
@@ -1057,46 +809,46 @@ impl Render for QuickCapturePanel {
             self.capture_page.read(cx).key_contexts(cx).apply_to(&mut key_ctx);
         }
 
-        if self.standalone_window {
-            let linux_csd = platform::OS == Os::Linux && matches!(window.window_decorations(), Decorations::Client { .. });
-            if linux_csd {
-                window.set_client_inset(px(PANEL_INSET));
-            }
-            // Windows draws no edge around the window (see `hide_popup_border`), and macOS
-            // draws its shadow and edge itself.
-            return div()
-                .key_context(key_ctx)
-                .capture_key_down(cx.listener(Self::on_capture_key_down))
-                .on_action(cx.listener(Self::on_dispatch_action))
-                .size_full()
-                .rounded(theme.radius.xl)
-                .overflow_hidden()
-                .child(card)
-                .when(linux_csd || platform::OS == Os::Windows, |panel| {
-                    let shadow = BoxShadow {
-                        color: gpui::black().opacity(0.18),
-                        offset: point(px(SHADOW_OFFSET_X), px(SHADOW_OFFSET_Y)),
-                        blur_radius: px(SHADOW_BLUR_RADIUS),
-                        spread_radius: px(0.),
-                        inset: false,
-                    };
-                    div().size_full().p(px(PANEL_INSET)).child(panel.shadow(vec![shadow]))
-                })
-                .into_any_element();
-        }
+        let editor = self.load_error.is_none().then(|| self.capture_page.clone().into_any_element());
+        let on_key_down = cx.listener(Self::on_capture_key_down);
+        let on_action = cx.listener(Self::on_dispatch_action);
 
-        Scrim::new()
-            .items_start()
-            .pt(px((72. * k).round()))
-            .on_left_mouse_down(cx.listener(|this, _, window, cx| this.dismiss(window, cx)))
-            .child(
-                div()
-                    .key_context(key_ctx)
-                    .capture_key_down(cx.listener(Self::on_capture_key_down))
-                    .on_action(cx.listener(Self::on_dispatch_action))
-                    .child(card),
-            )
-            .into_any_element()
+        let motion = self.entrance.sample(window, cx);
+        QuickCaptureSheet {
+            standalone_window: self.standalone_window,
+            destination_icon,
+            destination_label: destination_label.into(),
+            destinations: &destinations,
+            picker_open: self.picker_open,
+            picker_index: self.picker_index,
+            has_draft,
+            can_save,
+            max_content_width,
+            load_error: self.load_error.clone().map(Into::into),
+            submit_error: self.submit_error.clone().map(Into::into),
+            copy: QuickCaptureCopy {
+                title: t!("quick_capture.title").into(),
+                keep_draft: t!("quick_capture.keep_draft").into(),
+                clear_draft: t!("quick_capture.clear_draft").into(),
+                starred_section: t!("quick_capture.starred_section").into(),
+                open_flowie: t!("quick_capture.open_flowie").into(),
+                save_and_open: t!("quick_capture.save_and_open").into(),
+                save: t!("quick_capture.save").into(),
+                hint: hint.into(),
+            },
+        }
+        .paint_with_key_scope_and_motion(
+            layout,
+            editor,
+            &self.focus,
+            &self.picker_focus,
+            &self.picker_scroll,
+            motion,
+            window,
+            cx,
+            cx.listener(Self::on_intent),
+            move |d| d.key_context(key_ctx).capture_key_down(on_key_down).on_action(on_action),
+        )
     }
 }
 
@@ -1426,5 +1178,135 @@ mod tests {
         vcx.run_until_parked();
         assert!(matches!(events.borrow().as_slice(), [QuickCaptureEvent::Saved { .. }]));
         assert!(panel.read_with(vcx, |p, cx| !QuickCaptureDraft::has_draft_content(&p.scratch_session, cx)));
+    }
+
+    #[gpui::test]
+    fn quick_capture_propagates_app_quit_and_standalone_window_close_even_with_picker_open(cx: &mut TestAppContext) {
+        let propagated: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let prop_cb = Rc::clone(&propagated);
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+            cx.on_action(move |act: &DispatchTarget, _| {
+                if let Some(id) = act.target.simple_command_id() {
+                    prop_cb.borrow_mut().push(id.to_string());
+                }
+            });
+        });
+
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, true, window, cx));
+        vcx.run_until_parked();
+
+        // While editing in Quick Capture, Cmd+Q (app.quit) must propagate to desktop_host.
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.run_until_parked();
+        assert_eq!(propagated.borrow().as_slice(), ["app.quit"]);
+
+        // Even with the destination picker open, app.quit and standalone window.close must propagate.
+        panel.update_in(vcx, |p, window, cx| p.toggle_picker(window, cx));
+        vcx.run_until_parked();
+        assert!(panel.read_with(vcx, |p, _| p.picker_open));
+
+        vcx.dispatch_action(DispatchTarget::simple("app.quit"));
+        vcx.dispatch_action(DispatchTarget::simple("window.close"));
+        vcx.run_until_parked();
+        assert_eq!(propagated.borrow().as_slice(), ["app.quit", "app.quit", "window.close"]);
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_escape_cancels_composition_without_dismissing_or_saving(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        let ev_sub = events.clone();
+        let _sub = vcx.update(|_, cx| cx.subscribe(&panel, move |_, e: &QuickCaptureEvent, _| ev_sub.borrow_mut().push(e.clone())));
+        vcx.run_until_parked();
+
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                assert!(np.is_composing());
+            });
+            assert!(!p.submit(false, cx), "cannot submit while composing");
+        });
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+
+        assert!(events.borrow().is_empty(), "Escape during IME must cancel composition, not dismiss panel");
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "");
+        });
+    }
+
+    #[gpui::test]
+    fn quick_capture_ime_dismiss_and_picker_cancel_uncommitted_pinyin_and_keep_confirmed_draft(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+
+        let cfg = AppConfig::default();
+        let host_plat = flowie_ui::platform::create_host();
+        cx.update(|cx| {
+            flowie_ui::platform::install_platform(host_plat.clone(), cx);
+            KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+        });
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let draft: SharedCaptureDraft = Rc::new(RefCell::new(QuickCaptureDraft::default()));
+        let sess1 = session.clone();
+        let draft1 = draft.clone();
+        let (panel, vcx) = cx.add_window_view(move |window, cx| QuickCapturePanel::new(sess1, None, draft1, None, false, window, cx));
+        vcx.run_until_parked();
+
+        // Commit "已确认", then start uncommitted "pinyin".
+        panel.update_in(vcx, |p, window, cx| {
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_text_in_range(None, "已确认", window, cx);
+                np.replace_and_mark_text_in_range(None, "pinyin", None, window, cx);
+                assert!(np.is_composing());
+            });
+            // Opening destination picker cancels uncommitted pinyin without committing it.
+            p.toggle_picker(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+        });
+
+        // Close picker, compose again, then dismiss: draft keeps "已确认" only.
+        panel.update_in(vcx, |p, window, cx| {
+            p.toggle_picker(window, cx);
+            p.capture_page.update(cx, |np, cx| {
+                np.replace_and_mark_text_in_range(None, "weiqueren", None, window, cx);
+                assert!(np.is_composing());
+            });
+            p.dismiss(window, cx);
+        });
+        vcx.run_until_parked();
+        panel.read_with(vcx, |p, cx| {
+            let np = p.capture_page.read(cx);
+            assert!(!np.is_composing());
+            assert_eq!(np.edit_text(cx), "已确认");
+            let first = p.scratch_session.read(cx).ws.tree.children(ROOT)[0];
+            assert_eq!(p.scratch_session.read(cx).ws.tree.node(first).text, "已确认");
+        });
     }
 }

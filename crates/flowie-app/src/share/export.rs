@@ -2,16 +2,17 @@
 
 use flowie_core::package::{ExportMeta, ExportOptions, Package, Person, EXTENSION};
 use flowie_core::NodeId;
-use gpui::{div, prelude::*, px, Context, Entity, EventEmitter, FocusHandle, FontWeight, Render, Window};
+use gpui::{prelude::*, Context, Entity, EventEmitter, FocusHandle, Render, ScrollHandle, Window};
 
+use crate::services::config_store::ConfigStore;
 use crate::services::session::DocumentSession;
 use crate::share::size_label;
 use flowie_ui::build_info::running_version;
-use flowie_ui::components::{Button, CheckboxRow, PageTitle, Scrim, Sheet, TextField, TextFieldEvent};
-use flowie_ui::config::ConfigStore;
+use flowie_ui::components::package_modal::{PackageExportIntent, PackageExportView, PackageLayout};
+use flowie_ui::components::{TextField, TextFieldEvent};
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
-use flowie_ui::ui::styled::{h_flex, v_flex};
+use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
 
 #[derive(Clone, Debug)]
@@ -37,7 +38,9 @@ pub struct PackageExportModal {
     nodes: usize,
     bytes: usize,
     has_completed: bool,
+    scroll: ScrollHandle,
     focus: FocusHandle,
+    pub(crate) entrance: EnterAnim,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -88,15 +91,26 @@ impl PackageExportModal {
         let bytes = all_pkg.to_bytes().len();
 
         let title_field = cx.new(|cx| {
-            TextField::new(cx).with_text(default_title.clone()).with_placeholder_fn(|| t!("package.export.title_placeholder").into())
+            TextField::new(cx)
+                .with_single_line_viewport(true)
+                .with_text(default_title.clone())
+                .with_placeholder_fn(|| t!("package.export.title_placeholder").into())
         });
-        let desc_field = cx.new(|cx| TextField::new(cx).with_placeholder_fn(|| t!("package.export.description_placeholder").into()));
+        let desc_field = cx.new(|cx| {
+            TextField::new(cx).with_single_line_viewport(true).with_placeholder_fn(|| t!("package.export.description_placeholder").into())
+        });
 
+        // Header, title and description are the first three scrolling rows.
+        // Reveal the next field on Tab only; do not fight manual scrolling.
+        let scroll = ScrollHandle::new();
+        let to_desc = scroll.clone();
+        let to_title = scroll.clone();
         let desc_clone = desc_field.clone();
         let title_clone = title_field.clone();
         title_field.update(cx, |f, cx| {
             let desc = desc_clone.clone();
             f.set_on_tab(move |_, window, cx| {
+                to_desc.scroll_to_item(2);
                 desc.update(cx, |df, cx| {
                     df.focus(window, cx);
                     df.select_all_text(cx);
@@ -108,6 +122,7 @@ impl PackageExportModal {
         desc_field.update(cx, |f, _| {
             let title = title_clone.clone();
             f.set_on_tab(move |_, window, cx| {
+                to_title.scroll_to_item(1);
                 title.update(cx, |tf, cx| {
                     tf.focus(window, cx);
                     tf.select_all_text(cx);
@@ -144,7 +159,9 @@ impl PackageExportModal {
             nodes,
             bytes,
             has_completed,
+            scroll,
             focus: cx.focus_handle(),
+            entrance: EnterAnim::start(cx),
             _subscriptions: vec![sub_t, sub_d],
         })
     }
@@ -215,11 +232,21 @@ impl PackageExportModal {
         let (title, bytes) = self.package_file(cx);
         cx.emit(PackageExportEvent::Export { file_name: safe_package_file_name(&title), bytes });
     }
+
+    fn on_intent(&mut self, intent: &PackageExportIntent, _window: &mut Window, cx: &mut Context<Self>) {
+        match *intent {
+            PackageExportIntent::ToggleIncludeCompleted => self.set_include_completed(!self.include_completed, cx),
+            PackageExportIntent::OpenGeneralSettings => cx.emit(PackageExportEvent::OpenGeneralSettings),
+            PackageExportIntent::Confirm => self.finish(cx),
+            PackageExportIntent::Close => cx.emit(PackageExportEvent::Close),
+        }
+    }
 }
 
 impl Render for PackageExportModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let layout = PackageLayout::measure(window.viewport_size(), theme.ui_scale, false);
         let cfg = self.config.read(cx).config();
         let author_name = {
             let trimmed = cfg.author.name.trim();
@@ -229,76 +256,23 @@ impl Render for PackageExportModal {
                 trimmed.to_string()
             }
         };
-        let include_completed = self.include_completed;
-        let label = |txt: &'static str| {
-            div().text_size(theme.font_size.caption).font_weight(FontWeight::MEDIUM).text_color(theme.colors.muted).child(txt)
+        let view = PackageExportView {
+            summary: t!("package.export.summary", count = self.nodes, size = size_label(self.bytes)).into(),
+            author_name: author_name.into(),
+            has_completed: self.has_completed,
+            include_completed: self.include_completed,
         };
-
-        let author = h_flex()
-            .flex_wrap()
-            .gap_1()
-            .text_size(theme.font_size.caption)
-            .text_color(theme.colors.muted)
-            .child(t!("package.export.author", name = author_name))
-            .child(
-                Button::link("package-change-author", t!("package.export.change_author"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::OpenGeneralSettings))),
-            );
-
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::secondary("package-cancel", t!("package.export.cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::Close))),
-            )
-            .child(Button::primary("package-export", t!("package.export.export")).on_click(cx.listener(|this, _, _, cx| this.finish(cx))));
-
-        Scrim::new()
-            .track_focus(&self.focus)
-            .items_center()
-            .on_left_mouse_down(cx.listener(|_, _, _, cx| cx.emit(PackageExportEvent::Close)))
-            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.modifiers.modified() {
-                    return;
-                }
-                match ev.keystroke.key.as_str() {
-                    "escape" => {
-                        cx.stop_propagation();
-                        cx.emit(PackageExportEvent::Close);
-                    }
-                    "enter" => {
-                        cx.stop_propagation();
-                        this.finish(cx);
-                    }
-                    _ => {}
-                }
-            }))
-            .child(
-                Sheet::new("package-export-card")
-                    .w(px(440.))
-                    .max_w(gpui::relative(0.9))
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        PageTitle::new(t!("package.export.heading"))
-                            .hint(Some(t!("package.export.summary", count = self.nodes, size = size_label(self.bytes)).into())),
-                    )
-                    .child(v_flex().gap_1().child(label(t!("package.export.title"))).child(self.title_field.clone()))
-                    .child(v_flex().gap_1().child(label(t!("package.export.description"))).child(self.desc_field.clone()))
-                    .when(self.has_completed, |d| {
-                        d.child(
-                            CheckboxRow::new("package-include-completed", include_completed, t!("package.export.include_completed"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_include_completed(!include_completed, cx))),
-                        )
-                    })
-                    .child(div().h(px(1.)).bg(theme.colors.divider))
-                    .child(author)
-                    .child(buttons),
-            )
+        let motion = self.entrance.sample(window, cx);
+        view.paint_modal_with_motion(
+            layout,
+            &self.focus,
+            self.title_field.clone(),
+            self.desc_field.clone(),
+            &self.scroll,
+            motion,
+            cx,
+            cx.listener(Self::on_intent),
+        )
     }
 }
 

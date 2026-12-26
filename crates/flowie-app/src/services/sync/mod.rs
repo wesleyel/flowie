@@ -16,9 +16,8 @@ use flowie_core::NodeId;
 use flowie_doc::{SyncPhase, Workspace};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::Task;
-use serde::{Deserialize, Serialize};
 
-use flowie_ui::config::SyncConfig;
+use crate::config::SyncConfig;
 use flowie_ui::i18n::t;
 
 /// How often sync polls while idle to release held edits or pick up agent writes.
@@ -133,6 +132,3 @@ impl SyncRuntime {
         }
     }
 }
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct UnusedMarker;

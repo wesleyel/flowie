@@ -1160,8 +1160,10 @@ impl Tree {
             let hide = self.derive_hidden(cur);
             let changed = if hide { self.index.hidden.insert(cur) } else { self.index.hidden.remove(&cur) };
             if changed {
-                // Its mirrors show it, or no longer do.
-                self.forget_record(cur);
+                // Its mirrors show it, or no longer do. Its own parent's list says the rest.
+                if self.index.mirrors.contains_key(&cur) {
+                    self.forget_record(cur);
+                }
                 flipped += 1;
                 if flipped <= RECENT_RECORDS_CAP {
                     self.record_recent(cur);
@@ -1809,7 +1811,7 @@ impl Tree {
     /// Take `id` (sorted by `rank`, the rank it was listed with) out of `parent`'s live list
     /// and, with `children`, out of its children too.
     fn unlist(&mut self, parent: NodeId, rank: &str, id: NodeId, children: bool) {
-        self.forget_children(parent);
+        self.forget_child(parent, id);
         let nodes = &self.nodes;
         let lists = [children.then(|| self.index.children.get_mut(&parent)).flatten(), self.index.live.get_mut(&parent)];
         for list in lists.into_iter().flatten() {
@@ -1826,7 +1828,7 @@ impl Tree {
     /// children list, sorted by `rank`), without walking its siblings: a live list is only
     /// kept while some child isn't live.
     fn relist_one(&mut self, parent: NodeId, id: NodeId, rank: &str) {
-        self.forget_children(parent);
+        self.forget_child(parent, id);
         let Some(kids) = self.index.children.get(&parent) else {
             self.index.live.remove(&parent);
             return;

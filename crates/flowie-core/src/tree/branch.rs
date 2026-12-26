@@ -119,6 +119,22 @@ impl Tree {
         }
     }
 
+    /// `child` came to or is leaving `parent`'s list. Most bullets have no to-dos to bring or
+    /// take, and then a parent with thousands of children needn't be summed again.
+    pub(super) fn forget_child(&self, parent: NodeId, child: NodeId) {
+        let mut counts = self.counts.borrow_mut();
+        if counts.is_empty() {
+            return;
+        }
+        counts.open.remove(&parent);
+        let brings_none = self.nodes.get(&child).is_some_and(|n| n.mirror == ROOT && n.kind != BlockKind::Todo)
+            && (self.children_unchecked(child).is_empty() || counts.todos.get(&child).is_some_and(|c| c.total == 0));
+        if !(brings_none && counts.todos.contains_key(&parent)) {
+            counts.todos.remove(&parent);
+            self.forget_above(parent, &mut counts);
+        }
+    }
+
     /// `id` itself changed what it adds to the branches showing it.
     pub(super) fn forget_record(&self, id: NodeId) {
         let mut counts = self.counts.borrow_mut();

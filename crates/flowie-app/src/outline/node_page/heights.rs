@@ -45,6 +45,26 @@ fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize 
     }
 }
 
+/// The rows above `ix` whose own summary counts it.
+fn summarizing_rows(display: &[DisplayRow], ix: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut depth = display.get(ix).map_or(0, |d| d.row.depth);
+    let mut above = ix;
+    let end = ix.saturating_sub(MAX_SUMMARY_WALK);
+    std::iter::from_fn(move || {
+        while depth > 0 && above > end {
+            above -= 1;
+            let level = display[above].row.depth;
+            if level < depth {
+                depth = level;
+                if level < flowie_doc::summary::PROGRESS_LEVELS {
+                    return Some(above);
+                }
+            }
+        }
+        None
+    })
+}
+
 pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind, content: &ContentMetrics) -> f32 {
     let extra = match kind {
         BlockKind::Quote => 12.,
@@ -181,6 +201,16 @@ impl Heights {
             if !*done {
                 *done = true;
                 self.refined_count += 1;
+            }
+        }
+    }
+
+    /// Predict `ix` again in the next pass, which keeps its height if nothing about it changed.
+    fn unrefine(&mut self, ix: usize) {
+        if let Some(done) = self.refined.get_mut(ix) {
+            if std::mem::take(done) {
+                self.refined_count -= 1;
+                self.refine_cursor = self.refine_cursor.min(ix);
             }
         }
     }
@@ -1083,10 +1113,6 @@ impl NodePage {
             }
             return;
         }
-        // The row above gained, lost or folded what follows it.
-        if let Some(d) = inserted.start.checked_sub(1).and_then(|ix| display.get(ix)) {
-            self.heights.invalidate_row(d.row.id);
-        }
         let mut estimates = Vec::with_capacity(inserted.len());
         self.seed_heights_into(display, inserted.clone(), &mut estimates, cx);
         self.heights.map.borrow_mut().splice(removed.start + HEAD..removed.end + HEAD, estimates);
@@ -1094,6 +1120,13 @@ impl NodePage {
             self.heights.reset_refinement(display.len());
         } else {
             self.heights.splice_refinement(removed, inserted.len());
+        }
+        // The row above gained, lost or folded what follows it, and headings count it.
+        if let Some(above) = inserted.start.checked_sub(1) {
+            self.heights.unrefine(above);
+            for ix in summarizing_rows(display, above) {
+                self.heights.unrefine(ix);
+            }
         }
         self.heights.inserted = if inserted.len() <= EAGER_ROWS { inserted } else { 0..0 };
         self.heights.bounds_stale = true;
@@ -1519,32 +1552,15 @@ impl NodePage {
                 }
             }
         }
-        self.push_summarizing_rows(&mut hits);
+        for n in 0..hits.len() {
+            hits.extend(summarizing_rows(&self.model.display, hits[n]));
+        }
         hits.sort_unstable();
         hits.dedup();
         for ix in hits {
             let h = self.row_height(ix, spacing, window, cx);
             self.heights.map.borrow_mut().set(ix + HEAD, h);
             self.heights.mark_refined(ix);
-        }
-    }
-
-    /// Add the rows above `hits` whose own summary counts them.
-    fn push_summarizing_rows(&self, hits: &mut Vec<usize>) {
-        for n in 0..hits.len() {
-            let Some(mut depth) = self.model.display.get(hits[n]).map(|d| d.row.depth) else { continue };
-            for ix in (hits[n].saturating_sub(MAX_SUMMARY_WALK)..hits[n]).rev() {
-                if depth == 0 {
-                    break;
-                }
-                let above = self.model.display[ix].row.depth;
-                if above < depth {
-                    depth = above;
-                    if above < flowie_doc::summary::PROGRESS_LEVELS {
-                        hits.push(ix);
-                    }
-                }
-            }
         }
     }
 

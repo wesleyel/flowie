@@ -1,6 +1,8 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use gpui::{point, px, App, Bounds, FontStyle, FontWeight, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, Window};
+use gpui::{
+    point, px, App, Bounds, FontStyle, FontWeight, GlyphId, Hsla, PathBuilder, Pixels, Point, SharedString, TextRun, TextSystem, Window,
+};
 
 use crate::{
     font_bytes, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, Color, DisplayItem, GlyphKey, GlyphLookup, MathLayout,
@@ -45,16 +47,36 @@ enum GlyphSource {
     Outline(Arc<Vec<PathCommand>>),
 }
 
-type GlyphCache = Mutex<TwoGenCache<GlyphKey, Option<GlyphSource>>>;
+type Glyphs = TwoGenCache<GlyphKey, Option<GlyphSource>>;
 
-fn glyph_cache() -> &'static GlyphCache {
-    static CACHE: OnceLock<GlyphCache> = OnceLock::new();
+/// Resolved glyphs of one text system: a `FontId` is an index into the fonts that system has
+/// loaded, so it means nothing (or another font) to the next app in the same process.
+#[derive(Default)]
+struct GlyphCache {
+    owner: Weak<TextSystem>,
+    glyphs: Glyphs,
+}
+
+impl GlyphCache {
+    /// The glyphs resolved with `text_system`, starting over when another one filled the cache.
+    fn of(&mut self, text_system: &Arc<TextSystem>) -> &mut Glyphs {
+        // The `Weak` keeps the allocation, so a new text system can't reuse its address.
+        if self.owner.as_ptr() != Arc::as_ptr(text_system) {
+            *self = Self { owner: Arc::downgrade(text_system), glyphs: Glyphs::default() };
+        }
+        &mut self.glyphs
+    }
+}
+
+fn glyph_cache() -> &'static Mutex<GlyphCache> {
+    static CACHE: OnceLock<Mutex<GlyphCache>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
 fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSource> {
     let lookup = (font, char_code);
-    if let Some(hit) = lock_unpoisoned(glyph_cache()).get_cloned(&lookup as &dyn GlyphLookup) {
+    let text_system: &Arc<TextSystem> = window.text_system();
+    if let Some(hit) = lock_unpoisoned(glyph_cache()).of(text_system).get_cloned(&lookup as &dyn GlyphLookup) {
         return hit;
     }
     // GPUI asserts on control characters (newlines in a recovered multi-line fragment, `\char10`), so
@@ -79,6 +101,7 @@ fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSou
         Some(GlyphSource::Atlas(run.font_id, glyph.id))
     });
     let mut cache = lock_unpoisoned(glyph_cache());
+    let cache = cache.of(text_system);
     if let Some(hit) = cache.get_cloned(&lookup as &dyn GlyphLookup) {
         return hit;
     }
@@ -151,6 +174,18 @@ pub fn paint(layout: &MathLayout, origin: Point<Pixels>, font_size: Pixels, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyphs_resolved_by_one_text_system_are_not_used_by_another() {
+        let system = || Arc::new(TextSystem::new(Arc::new(gpui::NoopTextSystem::new())));
+        let key = ("Main-Regular", 'x' as u32);
+        let (first, second) = (system(), system());
+        let mut cache = GlyphCache::default();
+        cache.of(&first).insert(GlyphKey { font: key.0.into(), char_code: key.1 }, Some(GlyphSource::Atlas(gpui::FontId(10), GlyphId(1))));
+        assert!(cache.of(&first).get_cloned(&key as &dyn GlyphLookup).is_some());
+        assert!(cache.of(&second).get_cloned(&key as &dyn GlyphLookup).is_none());
+        assert!(cache.of(&first).get_cloned(&key as &dyn GlyphLookup).is_none());
+    }
 
     #[test]
     fn font_for_katex_and_fallback_families() {

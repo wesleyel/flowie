@@ -27,6 +27,7 @@ pub mod native;
 pub mod numbering;
 mod outcome;
 mod sync;
+pub mod sync_queue;
 pub mod tutorial;
 pub mod utf16;
 

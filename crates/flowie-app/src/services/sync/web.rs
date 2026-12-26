@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flowie_core::images::BlobInfo;
-use flowie_doc::{SyncPhase, Workspace};
+use flowie_doc::sync_queue::{Answer, Call, SyncQueue, BATCH};
+use flowie_doc::Workspace;
 use flowie_sync::wire::{ModifyRequest, ModifyResponse};
-use flowie_sync::{blob_name, ChangeBatch, Engine, Envelope, SaveResult};
+use flowie_sync::{blob_name, ChangeBatch, Envelope, SaveResult};
 use futures::AsyncReadExt as _;
 use gpui::App;
 use http_client::http::Request;
@@ -18,21 +19,7 @@ use super::{DriverStatus, SyncBackend, SyncStatus};
 use crate::config::SyncConfig;
 use crate::services::session_images as images;
 
-const SYNC_BATCH: usize = 200;
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const LONG_POLL: Duration = Duration::from_secs(30);
-
-enum Answer {
-    Saved(Result<Vec<SaveResult>, String>, Vec<String>),
-    Fetched(Result<(ChangeBatch, Vec<BlobInfo>), String>),
-}
-
-fn backoff(failures: u32) -> Duration {
-    match failures {
-        0 => Duration::ZERO,
-        n => Duration::from_secs(1 << (n - 1).min(6)).min(MAX_BACKOFF),
-    }
-}
 
 fn encode_query_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -124,7 +111,7 @@ async fn http_changes(
     cursor: Option<&str>,
     wait: Duration,
 ) -> Result<ChangeBatch, String> {
-    let mut url = format!("{base}/v1/zones/{zone}/changes?limit={SYNC_BATCH}&wait={}", wait.as_secs());
+    let mut url = format!("{base}/v1/zones/{zone}/changes?limit={BATCH}&wait={}", wait.as_secs());
     if let Some(cursor) = cursor {
         url.push_str("&since=");
         url.push_str(&encode_query_component(cursor));
@@ -140,206 +127,134 @@ async fn http_changes(
 }
 
 struct WebSyncDriver {
-    engine: Engine,
-    base: String,
-    zone: String,
-    token: String,
+    queue: SyncQueue,
+    lane: Lane,
+    answers: Rc<RefCell<VecDeque<Answer>>>,
+}
+
+/// What a request needs, which it keeps while it runs.
+#[derive(Clone)]
+struct Lane {
+    base: Rc<str>,
+    zone: Rc<str>,
+    token: Rc<str>,
     http: Arc<dyn HttpClient>,
     executor: gpui::BackgroundExecutor,
     wake: Rc<dyn Fn()>,
     answers: Rc<RefCell<VecDeque<Answer>>>,
     uploaded: Rc<RefCell<HashSet<String>>>,
+    /// Cleared when the driver is dropped: requests still running then answer nobody.
     alive: Rc<Cell<bool>>,
-    saving: bool,
-    fetching: bool,
-    caught_up: bool,
-    save_failures: u32,
-    fetch_failures: u32,
-    error: Option<String>,
-    holding: bool,
-    received: usize,
+}
+
+impl Lane {
+    /// Make `call` after `delay`, then queue its answer and wake the app.
+    async fn run(self, delay: Duration, call: Call) {
+        if !delay.is_zero() {
+            self.executor.timer(delay).await;
+        }
+        if !self.alive.get() {
+            return;
+        }
+        let answer = match call {
+            Call::Save(saves) => {
+                let ids = saves.iter().map(|e| e.id.clone()).collect();
+                Answer::Saved(self.save(saves).await, ids)
+            }
+            Call::Fetch { cursor, wait } => Answer::Fetched(self.fetch(cursor.as_deref(), wait).await),
+        };
+        if !self.alive.get() {
+            return;
+        }
+        self.answers.borrow_mut().push_back(answer);
+        (self.wake)();
+    }
+
+    async fn save(&self, saves: Vec<Envelope>) -> Result<Vec<SaveResult>, String> {
+        let http = self.http.as_ref();
+        for name in saves.iter().filter_map(Envelope::image) {
+            let remote = blob_name(&name);
+            if self.uploaded.borrow().contains(&remote) || !images::has_cached(&name) {
+                continue;
+            }
+            if !http_has_blob(http, &self.base, &self.token, &remote).await? {
+                if let Some(bytes) = images::read_cached(&name) {
+                    http_put_blob(http, &self.base, &self.token, &remote, bytes).await?;
+                }
+            }
+            self.uploaded.borrow_mut().insert(remote);
+        }
+        http_modify(http, &self.base, &self.zone, &self.token, saves).await
+    }
+
+    async fn fetch(&self, cursor: Option<&str>, wait: Duration) -> Result<(ChangeBatch, Vec<BlobInfo>), String> {
+        let http = self.http.as_ref();
+        let batch = http_changes(http, &self.base, &self.zone, &self.token, cursor, wait).await?;
+        let mut got: Vec<BlobInfo> = Vec::new();
+        for name in batch.records.iter().filter_map(Envelope::image) {
+            if images::has_cached(&name) || got.iter().any(|b| b.name == name) {
+                continue;
+            }
+            let remote = blob_name(&name);
+            if let Some(bytes) = http_get_blob(http, &self.base, &self.token, &remote).await? {
+                got.extend(images::keep_remote(&bytes, &remote));
+            }
+        }
+        Ok((batch, got))
+    }
 }
 
 impl Drop for WebSyncDriver {
     fn drop(&mut self) {
-        self.alive.set(false);
+        self.lane.alive.set(false);
     }
 }
 
 impl WebSyncDriver {
     fn start(base: &str, zone: &str, token: &str, wake: impl Fn() + 'static, cx: &App) -> Self {
+        let answers = Rc::new(RefCell::new(VecDeque::new()));
         WebSyncDriver {
-            engine: Engine::new(),
-            base: base.trim().trim_end_matches('/').to_string(),
-            zone: zone.to_string(),
-            token: token.to_string(),
-            http: cx.http_client(),
-            executor: cx.background_executor().clone(),
-            wake: Rc::new(wake),
-            answers: Rc::new(RefCell::new(VecDeque::new())),
-            uploaded: Rc::new(RefCell::new(HashSet::new())),
-            alive: Rc::new(Cell::new(true)),
-            saving: false,
-            fetching: false,
-            caught_up: false,
-            save_failures: 0,
-            fetch_failures: 0,
-            error: None,
-            holding: false,
-            received: 0,
+            queue: SyncQueue::default(),
+            lane: Lane {
+                base: base.trim().trim_end_matches('/').into(),
+                zone: zone.into(),
+                token: token.into(),
+                http: cx.http_client(),
+                executor: cx.background_executor().clone(),
+                wake: Rc::new(wake),
+                answers: Rc::clone(&answers),
+                uploaded: Rc::default(),
+                alive: Rc::new(Cell::new(true)),
+            },
+            answers,
         }
     }
 }
 
 impl SyncBackend for WebSyncDriver {
     fn release_saves(&mut self) {
-        self.holding = false;
+        self.queue.release_saves();
     }
 
     fn caught_up(&self) -> bool {
-        self.caught_up
+        self.queue.caught_up()
     }
 
     fn received(&self) -> usize {
-        self.received
+        self.queue.received()
     }
 
     fn status(&self, ws: &Workspace, _through: &str) -> DriverStatus {
-        let phase = match &self.error {
-            Some(error) => SyncPhase::Offline(error.clone()),
-            None if self.saving || self.holding || !self.caught_up || ws.sync.has_unsent() => SyncPhase::Syncing,
-            None => SyncPhase::Synced,
-        };
-        DriverStatus { phase, custom: None }
+        DriverStatus { phase: self.queue.phase(ws), custom: None }
     }
 
     fn pump(&mut self, ws: &mut Workspace) -> bool {
-        let revision = ws.tree.revision();
-        let mut images = false;
-        while let Some(answer) = self.answers.borrow_mut().pop_front() {
-            match answer {
-                Answer::Saved(Ok(results), _) => {
-                    self.saving = false;
-                    self.save_failures = 0;
-                    self.engine.on_saved(ws, results);
-                }
-                Answer::Saved(Err(error), ids) => {
-                    self.saving = false;
-                    self.save_failures += 1;
-                    let failed = ids.into_iter().map(|id| SaveResult::Failed { id, error: error.clone() }).collect();
-                    self.engine.on_saved(ws, failed);
-                    self.error = Some(error);
-                }
-                Answer::Fetched(Ok((batch, blobs))) => {
-                    self.fetching = false;
-                    self.fetch_failures = 0;
-                    self.caught_up = !batch.more;
-                    self.received += batch.records.len();
-                    images |= !blobs.is_empty();
-                    for blob in blobs {
-                        ws.record_blob(blob);
-                    }
-                    self.engine.on_fetched(ws, batch);
-                }
-                Answer::Fetched(Err(error)) => {
-                    self.fetching = false;
-                    self.fetch_failures += 1;
-                    self.error = Some(error);
-                }
-            }
-        }
-        if self.save_failures == 0 && self.fetch_failures == 0 {
-            self.error = None;
-        }
-        if !self.saving && !self.holding {
-            let saves = self.engine.next_saves(ws, SYNC_BATCH);
-            if !saves.is_empty() {
-                self.saving = true;
-                let delay = backoff(self.save_failures);
-                let http = Arc::clone(&self.http);
-                let executor = self.executor.clone();
-                let base = self.base.clone();
-                let zone = self.zone.clone();
-                let token = self.token.clone();
-                let uploaded = Rc::clone(&self.uploaded);
-                let answers = Rc::clone(&self.answers);
-                let wake = Rc::clone(&self.wake);
-                let alive = Rc::clone(&self.alive);
-                wasm_bindgen_futures::spawn_local(async move {
-                    if !delay.is_zero() {
-                        executor.timer(delay).await;
-                    }
-                    if !alive.get() {
-                        return;
-                    }
-                    let ids: Vec<String> = saves.iter().map(|e| e.id.clone()).collect();
-                    let result = async {
-                        for name in saves.iter().filter_map(Envelope::image) {
-                            let remote = blob_name(&name);
-                            if uploaded.borrow().contains(&remote) || !images::has_cached(&name) {
-                                continue;
-                            }
-                            if !http_has_blob(http.as_ref(), &base, &token, &remote).await? {
-                                if let Some(bytes) = images::read_cached(&name) {
-                                    http_put_blob(http.as_ref(), &base, &token, &remote, bytes).await?;
-                                }
-                            }
-                            uploaded.borrow_mut().insert(remote);
-                        }
-                        http_modify(http.as_ref(), &base, &zone, &token, saves).await
-                    }
-                    .await;
-                    if !alive.get() {
-                        return;
-                    }
-                    answers.borrow_mut().push_back(Answer::Saved(result, ids));
-                    wake();
-                });
-            }
-        }
-        if !self.fetching {
-            self.fetching = true;
-            let delay = backoff(self.fetch_failures);
-            let wait = if self.caught_up { LONG_POLL } else { Duration::ZERO };
-            let cursor = ws.cursor();
-            let http = Arc::clone(&self.http);
-            let executor = self.executor.clone();
-            let base = self.base.clone();
-            let zone = self.zone.clone();
-            let token = self.token.clone();
-            let answers = Rc::clone(&self.answers);
-            let wake = Rc::clone(&self.wake);
-            let alive = Rc::clone(&self.alive);
-            wasm_bindgen_futures::spawn_local(async move {
-                if !delay.is_zero() {
-                    executor.timer(delay).await;
-                }
-                if !alive.get() {
-                    return;
-                }
-                let result = async {
-                    let batch = http_changes(http.as_ref(), &base, &zone, &token, cursor.as_deref(), wait).await?;
-                    let mut got = Vec::new();
-                    for name in batch.records.iter().filter_map(Envelope::image) {
-                        if images::has_cached(&name) || got.iter().any(|b: &BlobInfo| b.name == name) {
-                            continue;
-                        }
-                        let remote = blob_name(&name);
-                        if let Some(bytes) = http_get_blob(http.as_ref(), &base, &token, &remote).await? {
-                            got.extend(images::keep_remote(&bytes, &remote));
-                        }
-                    }
-                    Ok((batch, got))
-                }
-                .await;
-                if !alive.get() {
-                    return;
-                }
-                answers.borrow_mut().push_back(Answer::Fetched(result));
-                wake();
-            });
-        }
-        images || ws.tree.revision() != revision
+        let answers = self.answers.take();
+        let lane = &self.lane;
+        self.queue.pump(ws, answers, LONG_POLL, |delay, call| {
+            wasm_bindgen_futures::spawn_local(lane.clone().run(delay, call));
+            true
+        })
     }
 }
 
@@ -360,6 +275,8 @@ pub fn start_driver(
 ) -> Result<Option<Box<dyn SyncBackend>>, SyncStatus> {
     let (server, token) = (config.server.trim(), config.token.trim());
     let mut driver = WebSyncDriver::start(server, zone, token, wake, cx);
-    driver.holding = first;
+    if first {
+        driver.queue.hold_saves();
+    }
     Ok(Some(Box::new(driver)))
 }

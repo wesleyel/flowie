@@ -37,6 +37,9 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Changed
 
+- **Agent**
+  - **Breaking change: six MCP tools**: Refresh the tool list and update saved prompts. Search and favorites now use `read`, which returns compact JSON and can include links to open a node in Flowie. Send edits together with `write` for one-step undo. The old tool names are no longer available.
+  - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
 - **UI**
   - **Paper Trash**: A clear title and empty state explain where deleted bullets go. Hovering over Restore or Delete highlights that bullet’s entire row.
   - **Steady Home label**: The Home label stays aligned when you switch between an outline and built-in pages such as Trash.
@@ -50,10 +53,6 @@ Homebrew cask follows the newest version, including candidates.
   - **Paper palette and seamless sidebar**: Updated Flowie Light and Flowie Dark to warm paper surfaces with pine-green accents, separated the sidebar and editor purely by background tone without a divider line, and softened the editing row highlight across light and dark themes.
   - **Heading fonts**: Page titles and H1–H3 headings default to a serif face on desktop. The web app uses the bundled IBM Plex Sans in bold instead of requesting an unavailable font. Your custom heading font still takes precedence.
   - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
-- **Agent**
-  - **Breaking change: six MCP tools**: Refresh the tool list and update saved prompts. Search and favorites now use `read`, which returns compact JSON and can include links to open a node in Flowie. Send edits together with `write` for one-step undo. The old tool names are no longer available.
-  - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
-- **UI**
   - **Sunrise and moonrise**: When you switch between light and dark modes, the sun and moon take turns rising over the sidebar hills as birds and ripples drift gently.
   - **Sidebar search box, landscape, and tool dock**: The sidebar now leads with a "Search & Jump" box as the unified search entry, removes the border between sidebar and page, extends the mountain landscape seamlessly behind a left-aligned icon-only tool dock (Settings, Trash, Today, Command Palette) with shortcut tooltips, and falls back to a plain hairline-divided dock on short windows.
   - **Saved searches in Starred**: Star a query directly in Search & Jump or its results to save it under Starred in the sidebar with a search icon; clicking a saved search runs it across the entire outline, and starred pages now use page icons.

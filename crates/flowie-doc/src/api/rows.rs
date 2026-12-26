@@ -36,13 +36,14 @@ pub(super) fn bullet_view(tree: &Tree, id: NodeId) -> BulletView {
 }
 
 pub(super) fn kind_name(kind: BlockKind) -> String {
-    format!("{kind:?}").to_lowercase()
+    kind.name().to_owned()
 }
 
 pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, depth: u16, hide_completed: bool) -> Option<RowView> {
     let tree = &ws.tree;
     let node = tree.get(id)?;
-    let source = tree.content(id);
+    // Most rows aren't mirrors and already hold their own content.
+    let source = if node.mirror == ROOT { node } else { tree.content(id) };
     let kind = source.kind;
     let image = (kind == BlockKind::Image && !source.image.is_empty()).then(|| {
         let blob = ws.blobs.get(&source.image);

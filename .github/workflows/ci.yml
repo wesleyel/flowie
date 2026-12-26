@@ -282,12 +282,12 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest
-      - run: cargo nextest run --workspace --exclude flowie-ffi --locked
+      - run: cargo nextest run --no-fail-fast --workspace --exclude flowie-ffi --locked
       - name: Test standalone crates feature matrix and doctests
         if: needs.lint.outputs.crates_io == 'true'
         run: |
-          cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features
-          cargo nextest run --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
+          cargo nextest run --no-fail-fast --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features
+          cargo nextest run --no-fail-fast --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
           cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
 
   test-windows:
@@ -309,7 +309,7 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest
-      - run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-core
+      - run: cargo nextest run --no-fail-fast --locked -p flowie-ui -p flowie-app -p flowie-core
 
   test-macos:
     name: Test (macOS platform & Apple FFI)
@@ -335,12 +335,12 @@ jobs:
           tool: nextest
       - name: Run macOS desktop tests
         if: needs.lint.outputs.desktop_ui == 'true'
-        run: cargo nextest run --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit
+        run: cargo nextest run --no-fail-fast --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit
       - name: Clippy and test flowie-ffi
         if: needs.lint.outputs.apple == 'true'
         run: |
           cargo clippy --locked -p flowie-ffi --lib --tests -- -D warnings
-          cargo nextest run --locked -p flowie-ffi
+          cargo nextest run --no-fail-fast --locked -p flowie-ffi
 
   ci-pass:
     name: CI Pass

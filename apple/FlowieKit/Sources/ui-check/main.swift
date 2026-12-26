@@ -522,6 +522,15 @@ func checkExtendedBridge() throws {
     check(try o.pageRows(root: nil) == o.page(root: nil), "pageRows matches page with summaries")
     _ = try o.delete(id: plan)
 
+    // Editing with the syntax hidden: "中**粗体**x", markers at 1..<3 and 5..<7.
+    let rich = "中**粗体**x"
+    let hidden = HiddenMarkup(runs: markup(text: rich))
+    check(hidden.ranges == [1..<3, 5..<7], "hidden syntax")
+    check(hidden.snapped(2) == 1 && hidden.snapped(4) == 4, "the caret stays out of hidden syntax")
+    check(hidden.before(7, in: rich) == NSRange(location: 4, length: 1) && hidden.after(1, in: rich) == NSRange(location: 3, length: 1), "keys skip hidden syntax")
+    check(HiddenMarkup(runs: markup(text: "**粗**")).before(2, in: "**粗**") == nil, "Backspace at the start of what is shown")
+    check(replaceText(text: rich, start: 3, end: 5, new: "", code: false).text == "中x", "formatting goes with its text")
+
     // Formatting, color, inline triggers, and RaTeX math scene.
     let recolored = recolorText(text: "hello", start: 0, end: 5, color: 4)
     check(recolored.text == "{blue}hello{/}" && activeTextColor(text: recolored.text, start: 6, end: 11) == 4, "recolorText & activeTextColor")

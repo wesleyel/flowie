@@ -128,6 +128,30 @@ fn return_and_backspace_split_and_merge_rows() {
 }
 
 #[test]
+fn editing_with_hidden_markers_keeps_formatting_whole() {
+    // "中**粗体**x": the markers are at 1..3 and 5..7.
+    let text = "中**粗体**x";
+    let replace = |start, end, new: &str| {
+        let out = replace_text(text, start, end, new, false);
+        (out.text, out.start, out.end)
+    };
+    assert_eq!(replace(4, 5, ""), ("中**粗**x".into(), 6, 6));
+    assert_eq!(replace(3, 5, ""), ("中x".into(), 1, 1), "nothing left to format");
+    assert_eq!(replace(4, 8, "y"), ("中**粗**y".into(), 6, 7), "cut in half: closed");
+    assert_eq!(copy_text(text, 4, 8, false), "**体**x");
+    assert_eq!(replace_text(text, 1, 3, "", true).text, "中粗体**x", "a code block shows its text as stored");
+
+    let mut outline = Outline::in_memory();
+    let id = add(&mut outline, None, 0, text);
+    let focus = outline.enter(&id, 4, 4, None).unwrap().focus.unwrap();
+    let rows = outline.page(None).unwrap();
+    assert_eq!((rows[0].text.as_str(), rows[1].text.as_str()), ("中**粗**", "**体**x"));
+    assert_eq!((focus.id.as_str(), focus.start), (rows[1].id.as_str(), 2));
+    outline.undo();
+    assert_eq!(texts(&mut outline), [(text.to_string(), 0)], "one undo step");
+}
+
+#[test]
 fn rows_move_up_and_down_within_the_page() {
     let mut outline = Outline::in_memory();
     let a = add(&mut outline, None, 0, "a");

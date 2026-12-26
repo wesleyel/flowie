@@ -4,7 +4,7 @@ import FlowieFFI
 /// A bullet's text as a row shows it when it isn't being edited: the desktop's markup runs
 /// (`markup`, from flowie-ffi) with the syntax hidden, long web addresses cut in the middle, and
 /// valid `$…$` / `$$…$$` formulas laid out as 1-UTF-16-unit `\u{FFFC}` attachments on UIKit.
-/// The row being edited shows the stored text instead. Pieces keep where they came from, so a tap
+/// The row being edited holds the stored text, its syntax hidden (`HiddenMarkup`). Pieces keep where they came from, so a tap
 /// on the shown text puts the caret at the same place in the stored text. Offsets are UTF-16, as
 /// UIKit and flowie-ffi count.
 public struct RenderedText: Equatable {

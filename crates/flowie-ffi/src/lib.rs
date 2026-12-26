@@ -39,6 +39,19 @@ pub fn toggle_format(text: String, start: u32, end: u32, format: TextFormat) -> 
     api::toggle_format(&text, start, end, format)
 }
 
+/// Replace `start..end` (UTF-16) of `text` with `new` while its markers are hidden
+/// (`flowie_doc::api::replace_text`).
+#[uniffi::export]
+pub fn replace_text(text: String, start: u32, end: u32, new: String, code: bool) -> FormattedText {
+    api::replace_text(&text, start, end, &new, code)
+}
+
+/// What copying `start..end` (UTF-16) of `text` gives (`flowie_doc::api::copy_text`).
+#[uniffi::export]
+pub fn copy_text(text: String, start: u32, end: u32, code: bool) -> String {
+    api::copy_text(&text, start, end, code)
+}
+
 /// Set or clear (`None`) the text color of `start..end` (UTF-16) in `text`
 /// (`flowie_doc::api::recolor_text`).
 #[uniffi::export]

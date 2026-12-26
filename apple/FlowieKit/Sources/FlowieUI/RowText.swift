@@ -33,30 +33,12 @@ extension RenderedText {
     /// the desktop draws rows not being edited (`flowie-ui/src/text/rich.rs`).
     func attributed(base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3, maxWidth: CGFloat? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        let palette = MarkupColors.text
         for piece in pieces {
-            var attributes = base
             let run = piece.run
-            var currentFont = (attributes[.font] as? UIFont) ?? font
-            var traits: UIFontDescriptor.SymbolicTraits = []
-            if run.bold { traits.insert(.traitBold) }
-            if run.italic { traits.insert(.traitItalic) }
-            if !traits.isEmpty, let descriptor = currentFont.fontDescriptor.withSymbolicTraits(traits) {
-                currentFont = UIFont(descriptor: descriptor, size: 0)
-                attributes[.font] = currentFont
-            }
-            if let color = run.color, !completed {
-                attributes[.foregroundColor] = palette[Int(color) % palette.count]
-            }
-            if run.highlight {
-                attributes[.backgroundColor] = MarkupColors.mark
-            }
-            if run.strike || completed {
-                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            }
+            let attributes = Self.attributes(of: run, shownAsText: piece.math == nil, base: base, font: font, completed: completed)
             if let math = piece.math {
                 let fg = (attributes[.foregroundColor] as? UIColor) ?? (completed ? FlowieTheme.faint : FlowieTheme.text)
-                let attachment = MathAttachment.make(math: math, font: currentFont, foreground: fg, scale: scale, maxWidth: maxWidth)
+                let attachment = MathAttachment.make(math: math, font: (attributes[.font] as? UIFont) ?? font, foreground: fg, scale: scale, maxWidth: maxWidth)
                 let attached = NSMutableAttributedString(attachment: attachment)
                 var attachmentAttrs: [NSAttributedString.Key: Any] = [:]
                 if let para = attributes[.paragraphStyle] {
@@ -77,42 +59,114 @@ extension RenderedText {
                 out.append(attached)
                 continue
             }
-            let mono = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.94, weight: run.bold ? .semibold : .regular)
-            switch run.kind {
-            case .text, .marker:
-                break
-            case .code:
-                attributes[.font] = mono
-                attributes[.backgroundColor] = MarkupColors.codeBackground
-            case .math:
-                // Fallback source styling when math isn't rendered as an attachment.
-                attributes[.font] = mono
-                attributes[.foregroundColor] = completed ? FlowieTheme.faint : FlowieTheme.accent
-                attributes[.backgroundColor] = MarkupColors.codeBackground
-            case .link(let url, let bullet):
-                let linkColor = completed ? FlowieTheme.faint : MarkupColors.link
-                attributes[.foregroundColor] = linkColor
-                if bullet == nil, Self.webURL(url) != nil {
-                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attributes[.underlineColor] = linkColor.withAlphaComponent(0.4)
-                }
-            case .tag, .mention:
-                let tagColor = completed ? FlowieTheme.faint : MarkupColors.tag
-                attributes[.foregroundColor] = tagColor
-                attributes[.backgroundColor] = FlowieTheme.codeInlineFill
-            case .date:
-                attributes[.foregroundColor] = completed ? FlowieTheme.faint : MarkupColors.date
-                let tabular = currentFont.fontDescriptor.addingAttributes([
-                    .featureSettings: [[
-                        UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
-                        UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-                    ]]
-                ])
-                attributes[.font] = UIFont(descriptor: tabular, size: 0)
-            }
             out.append(NSAttributedString(string: piece.text, attributes: attributes))
         }
         return out
+    }
+
+    /// The stored text with its markup's look, for the row being edited: laid out as
+    /// `attributed` lays it out, with the syntax there but hidden (`HidingLayoutDelegate`).
+    static func editable(_ stored: String, runs: [MarkupRun], base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool) -> NSAttributedString {
+        let out = NSMutableAttributedString(string: stored, attributes: base)
+        for run in runs where run.end > run.start {
+            var attributes = Self.attributes(of: run, shownAsText: true, base: base, font: font, completed: completed)
+            if run.kind == .marker { attributes[.flowieHidden] = true }
+            out.setAttributes(attributes, range: NSRange(location: Int(run.start), length: Int(run.end - run.start)))
+        }
+        return out
+    }
+
+    /// `shownAsText`: not as a formula laid out.
+    private static func attributes(of run: MarkupRun, shownAsText: Bool, base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool) -> [NSAttributedString.Key: Any] {
+        var attributes = base
+        let palette = MarkupColors.text
+        var currentFont = (attributes[.font] as? UIFont) ?? font
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if run.bold { traits.insert(.traitBold) }
+        if run.italic { traits.insert(.traitItalic) }
+        if !traits.isEmpty, let descriptor = currentFont.fontDescriptor.withSymbolicTraits(traits) {
+            currentFont = UIFont(descriptor: descriptor, size: 0)
+            attributes[.font] = currentFont
+        }
+        if let color = run.color, !completed {
+            attributes[.foregroundColor] = palette[Int(color) % palette.count]
+        }
+        if run.highlight {
+            attributes[.backgroundColor] = MarkupColors.mark
+        }
+        if run.strike || completed {
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        }
+        guard shownAsText else { return attributes }
+        let mono = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.94, weight: run.bold ? .semibold : .regular)
+        switch run.kind {
+        case .text, .marker:
+            break
+        case .code:
+            attributes[.font] = mono
+            attributes[.backgroundColor] = MarkupColors.codeBackground
+        case .math:
+            // Fallback source styling when math isn't rendered as an attachment.
+            attributes[.font] = mono
+            attributes[.foregroundColor] = completed ? FlowieTheme.faint : FlowieTheme.accent
+            attributes[.backgroundColor] = MarkupColors.codeBackground
+        case .link(let url, let bullet):
+            let linkColor = completed ? FlowieTheme.faint : MarkupColors.link
+            attributes[.foregroundColor] = linkColor
+            if bullet == nil, Self.webURL(url) != nil {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attributes[.underlineColor] = linkColor.withAlphaComponent(0.4)
+            }
+        case .tag, .mention:
+            let tagColor = completed ? FlowieTheme.faint : MarkupColors.tag
+            attributes[.foregroundColor] = tagColor
+            attributes[.backgroundColor] = FlowieTheme.codeInlineFill
+        case .date:
+            attributes[.foregroundColor] = completed ? FlowieTheme.faint : MarkupColors.date
+            let tabular = currentFont.fontDescriptor.addingAttributes([
+                .featureSettings: [[
+                    UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                    UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+                ]]
+            ])
+            attributes[.font] = UIFont(descriptor: tabular, size: 0)
+        }
+        return attributes
+    }
+}
+
+extension NSAttributedString.Key {
+    /// Syntax the row being edited keeps but doesn't show.
+    static let flowieHidden = NSAttributedString.Key("flowieHidden")
+}
+
+/// Lays hidden syntax out as characters without width that draw nothing. (With no glyphs at all,
+/// a link that starts a line loses its underline.)
+final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
+    @MainActor static let shared = HidingLayoutDelegate()
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+        properties: UnsafePointer<NSLayoutManager.GlyphProperty>,
+        characterIndexes: UnsafePointer<Int>,
+        font: UIFont,
+        forGlyphRange range: NSRange
+    ) -> Int {
+        guard let storage = layoutManager.textStorage, range.length > 0,
+              storage.attribute(.flowieHidden, at: characterIndexes[0], effectiveRange: nil) != nil else { return 0 }
+        // The glyphs given share their attributes, so all of them are hidden.
+        let hidden = [NSLayoutManager.GlyphProperty](repeating: .controlCharacter, count: range.length)
+        layoutManager.setGlyphs(glyphs, properties: hidden, characterIndexes: characterIndexes, font: font, forGlyphRange: range)
+        return range.length
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldUse action: NSLayoutManager.ControlCharacterAction,
+        forControlCharacterAt index: Int
+    ) -> NSLayoutManager.ControlCharacterAction {
+        layoutManager.textStorage?.attribute(.flowieHidden, at: index, effectiveRange: nil) == nil ? action : .zeroAdvancement
     }
 }
 

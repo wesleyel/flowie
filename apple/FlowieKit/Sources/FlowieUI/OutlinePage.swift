@@ -2346,6 +2346,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 return false
             }
         }
+        if let editor = textView as? BulletTextView, !text.contains(where: \.isNewline), !text.contains("\t"), editor.takesEdit(range, with: text) {
+            return false
+        }
         // While composing, the keyboard owns Return (it confirms the composition).
         guard (text.contains("\n") || text.contains("\r") || text.contains("\t")), textView.markedTextRange == nil, let row = row(of: textView) else { return true }
         if row.kind == "code" {
@@ -2390,6 +2393,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let raw = textView.text ?? ""
         // Return never types a newline here, so any newline came from the desktop's Shift-Enter
         // line breaks: keep it rather than flatten the bullet on its first edit.
+        (textView as? BulletTextView)?.restyle(code: row.kind == "code")
         page.setText(row, raw)
         // A line more or less: the row grows or shrinks.
         if let cell = cell(for: row.id), cell.needsResize() {
@@ -2403,6 +2407,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             hideInlineCompletion()
             return
         }
+        (textView as? BulletTextView)?.leaveHidden()
         updateInlineCompletion(for: textView, row: row)
     }
 
@@ -2903,7 +2908,7 @@ final class RowCell: UICollectionViewCell {
     }
 
     let slot = SlotView()
-    let textView = BulletTextView()
+    let textView = BulletTextView.make()
     private let note = UILabel()
     private let picture = UIImageView()
     private let placeholder = UIImageView(image: UIImage(systemName: "photo"))
@@ -3089,22 +3094,20 @@ final class RowCell: UICollectionViewCell {
             if textView.markedTextRange == nil {
                 if rowChanged || !textView.text.utf8.elementsEqual(row.text.utf8) {
                     let selection = textView.selectedRange
-                    textView.attributedText = NSAttributedString(string: row.text, attributes: attributes)
+                    textView.show(row.text, code: row.kind == "code", look: look(of: row, metrics))
                     if !rowChanged {
                         let length = (row.text as NSString).length
                         textView.selectedRange = NSRange(location: min(selection.location, length), length: 0)
                     }
                 } else if styled.map({ $0.kind != row.kind || $0.completed != row.completed || $0.metrics != metrics }) ?? true {
-                    let selection = textView.selectedRange
-                    textView.textStorage.setAttributes(attributes, range: NSRange(location: 0, length: textView.textStorage.length))
-                    textView.selectedRange = selection
+                    textView.restyle(code: row.kind == "code", look: look(of: row, metrics))
                 }
                 styled = (row.kind, row.completed, metrics)
             }
         } else {
             showRendered(resize: false)
         }
-        textView.typingAttributes = attributes
+        if !textView.isFirstResponder { textView.typingAttributes = attributes }
         textView.alpha = 1
 
         let preview = row.note.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? ""
@@ -3196,6 +3199,10 @@ final class RowCell: UICollectionViewCell {
 
     // MARK: Stored and rendered text
 
+    private func look(of row: RowView, _ metrics: RowMetrics) -> BulletTextView.Look {
+        BulletTextView.Look(base: metrics.textAttributes(kind: row.kind, completed: row.completed), font: metrics.font(for: row.kind), completed: row.completed)
+    }
+
     /// The row is about to be edited: its text view takes the stored text, editable.
     private func showStored() {
         guard let row, let metrics else { return }
@@ -3204,7 +3211,7 @@ final class RowCell: UICollectionViewCell {
         textTap.isEnabled = false
         guard !showsStored else { return }
         showsStored = true
-        textView.attributedText = NSAttributedString(string: row.text, attributes: metrics.textAttributes(kind: row.kind, completed: row.completed))
+        textView.show(row.text, code: row.kind == "code", look: look(of: row, metrics))
         styled = (row.kind, row.completed, metrics)
         resizeIfNeeded()
     }
@@ -3282,7 +3289,9 @@ final class RowCell: UICollectionViewCell {
                 return
             }
         }
-        onTextTap?(.caret(rendered.storedOffset(shown)))
+        // Beside the end of the text: after any formatting it ends with, to type without it.
+        let isPast = shown == rendered.string.utf16.count && point.x > textView.caretRect(for: textView.endOfDocument).maxX + 6
+        onTextTap?(.caret(isPast ? rendered.storedLength : rendered.storedOffset(shown)))
     }
 
     @objc private func tappedNote() {
@@ -3903,11 +3912,190 @@ final class BulletTextView: UITextView {
     }
 
     override func deleteBackward() {
-        if selectedRange == NSRange(location: 0, length: 0) && markedTextRange == nil {
+        guard markedTextRange == nil, selectedRange.length == 0 else {
+            super.deleteBackward()
+            return
+        }
+        guard let before = syntax.before(selectedRange.location, in: text ?? "") else {
             onBackspaceAtStart?()
-        } else {
+            return
+        }
+        // Hidden syntax before the caret isn't what Backspace is for: the character shown is.
+        let isPast = NSMaxRange(before) != selectedRange.location
+        if !replaceRich(before, with: "", always: isPast) {
             super.deleteBackward()
         }
+    }
+
+    // MARK: Hidden markup
+
+    /// How the text looks before its markup.
+    struct Look {
+        var base: [NSAttributedString.Key: Any]
+        var font: UIFont
+        var completed: Bool
+    }
+
+    /// The hidden syntax, and the text it was found in. UIKit moves the selection before it says
+    /// that the text changed, so it is found again whenever the text is another one.
+    private var found = (text: "", syntax: HiddenMarkup())
+    private var syntax: HiddenMarkup {
+        let stored = text ?? ""
+        if !found.text.utf8.elementsEqual(stored.utf8) {
+            found = (stored, HiddenMarkup(runs: isCode ? [] : markup(text: stored)))
+        }
+        return found.syntax
+    }
+    private var isCode = false
+    private var look: Look?
+    private var isLeavingHidden = false
+
+    /// TextKit 1, whose layout manager can leave glyphs out; at rest too, so a row lays its text
+    /// out the same way before and while it is edited.
+    static func make() -> BulletTextView {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        layout.delegate = HidingLayoutDelegate.shared
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        return BulletTextView(frame: .zero, textContainer: container)
+    }
+
+    /// Take stored text to edit.
+    func show(_ stored: String, code: Bool, look: Look) {
+        let runs = code ? [] : markup(text: stored)
+        found = (stored, HiddenMarkup(runs: runs))
+        isCode = code
+        self.look = look
+        attributedText = RenderedText.editable(stored, runs: runs, base: look.base, font: look.font, completed: look.completed)
+        typingAttributes = look.base
+    }
+
+    /// The text changed: its markup looks as it now is. Not while text is being composed.
+    func restyle(code: Bool, look: Look? = nil) {
+        guard markedTextRange == nil, let look = look ?? self.look else { return }
+        self.look = look
+        isCode = code
+        let stored = text ?? ""
+        let runs = code ? [] : markup(text: stored)
+        found = (stored, HiddenMarkup(runs: runs))
+        let styled = RenderedText.editable(stored, runs: runs, base: look.base, font: look.font, completed: look.completed)
+        guard !textStorage.isEqual(to: styled) else { return }
+        let selection = selectedRange
+        textStorage.beginEditing()
+        styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, range, _ in
+            textStorage.setAttributes(attributes, range: range)
+        }
+        textStorage.endEditing()
+        if selectedRange != selection { selectedRange = selection }
+    }
+
+    /// An edit UIKit is about to make, made here when hidden syntax is in its way.
+    func takesEdit(_ range: NSRange, with new: String) -> Bool {
+        guard markedTextRange == nil, !syntax.isEmpty else { return false }
+        let caret = selectedRange
+        if new.isEmpty, caret.length == 0, range.length > 0 {
+            let stored = (text ?? "") as NSString
+            // Backspace asks here first, then calls `deleteBackward`, which knows what to take.
+            if NSMaxRange(range) == caret.location, range == stored.rangeOfComposedCharacterSequence(at: caret.location - 1) {
+                return false
+            }
+            if range.location == caret.location, syntax.skippingRight(caret.location) != caret.location {
+                if let after = syntax.after(caret.location, in: stored as String) {
+                    replaceRich(after, with: "", always: true)
+                }
+                return true
+            }
+        }
+        return replaceRich(range, with: new)
+    }
+
+    /// Replace `range` as the desktop does with its markers hidden. False when that is only what the
+    /// text view does by itself, which then keeps the keyboard's own state (unless `always`).
+    @discardableResult
+    func replaceRich(_ range: NSRange, with new: String, always: Bool = false) -> Bool {
+        guard markedTextRange == nil, !syntax.isEmpty else { return false }
+        let stored = (text ?? "") as NSString
+        guard NSMaxRange(range) <= stored.length else { return false }
+        let out = replaceText(text: stored as String, start: UInt32(range.location), end: UInt32(NSMaxRange(range)), new: new, code: isCode)
+        let plain = stored.replacingCharacters(in: range, with: new)
+        if !always, out.text == plain { return false }
+        inputDelegate?.textWillChange(self)
+        textStorage.replaceCharacters(in: NSRange(location: 0, length: stored.length), with: NSAttributedString(string: out.text, attributes: look?.base ?? [:]))
+        restyle(code: isCode)
+        selectedRange = NSRange(location: Int(out.end), length: 0)
+        inputDelegate?.textDidChange(self)
+        delegate?.textViewDidChange?(self)
+        return true
+    }
+
+    /// Keep the caret and the ends of the selection out of the middle of hidden syntax.
+    func leaveHidden() {
+        guard !syntax.isEmpty, !isLeavingHidden, markedTextRange == nil else { return }
+        let range = selectedRange
+        let start = syntax.snapped(range.location), end = syntax.snapped(NSMaxRange(range))
+        guard start != range.location || end != NSMaxRange(range) else { return }
+        isLeavingHidden = true
+        selectedRange = NSRange(location: start, length: max(0, end - start))
+        isLeavingHidden = false
+    }
+
+    /// What is typed next to hidden syntax shows.
+    private func showTyping() {
+        guard typingAttributes[.flowieHidden] != nil else { return }
+        typingAttributes = look?.base ?? typingAttributes.filter { $0.key != .flowieHidden }
+    }
+
+    override func insertText(_ text: String) {
+        showTyping()
+        super.insertText(text)
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        // Composing over a selection replaces it without asking the delegate.
+        if markedTextRange == nil, self.selectedRange.length > 0 {
+            replaceRich(self.selectedRange, with: "")
+        }
+        showTyping()
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+    }
+
+    override func copy(_ sender: Any?) {
+        guard !syntax.isEmpty, selectedRange.length > 0 else { return super.copy(sender) }
+        UIPasteboard.general.string = copyText(text: text ?? "", start: UInt32(selectedRange.location), end: UInt32(NSMaxRange(selectedRange)), code: isCode)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard !syntax.isEmpty, selectedRange.length > 0 else { return super.cut(sender) }
+        copy(sender)
+        replaceRich(selectedRange, with: "", always: true)
+    }
+
+    // The arrow keys: the system's would stop at each hidden character.
+    override var keyCommands: [UIKeyCommand]? {
+        let own = super.keyCommands ?? []
+        guard isFirstResponder, markedTextRange == nil, !syntax.isEmpty, selectedRange.length == 0 else { return own }
+        return own + [
+            (UIKeyCommand.inputLeftArrow, #selector(caretLeft)),
+            (UIKeyCommand.inputRightArrow, #selector(caretRight)),
+        ].map { input, action in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func caretLeft() {
+        guard let range = syntax.before(selectedRange.location, in: text ?? "") else { return }
+        selectedRange = NSRange(location: range.location, length: 0)
+    }
+
+    @objc private func caretRight() {
+        // At the end of what is shown: out of the formatting the text ends with.
+        let next = syntax.after(selectedRange.location, in: text ?? "").map(NSMaxRange) ?? textStorage.length
+        selectedRange = NSRange(location: next, length: 0)
     }
 }
 
@@ -3966,7 +4154,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     private let journalSubtitleLabel = UILabel()
 
     private let bulletDot = UIView()
-    private let bulletTitleView = UITextView()
+    private let bulletTitleView = BulletTextView.make()
     private let bulletTitleTap = UITapGestureRecognizer()
 
     private let noteLabel = UILabel()
@@ -4180,8 +4368,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
         bulletTitleView.isEditable = true
         bulletTitleView.isSelectable = true
         bulletTitleTap.isEnabled = false
-        bulletTitleView.attributedText = NSAttributedString(string: rawBulletTitle, attributes: attrs)
-        bulletTitleView.typingAttributes = attrs
+        bulletTitleView.show(rawBulletTitle, code: false, look: .init(base: attrs, font: bulletFonts(traits: traitCollection).0, completed: false))
         bulletTitleView.becomeFirstResponder()
         let end = (rawBulletTitle as NSString).length
         bulletTitleView.selectedRange = NSRange(location: end, length: 0)
@@ -4225,11 +4412,16 @@ final class PageHeaderView: UIView, UITextViewDelegate {
             textViewDidChange(textView)
             return false
         }
-        return true
+        return !bulletTitleView.takesEdit(range, with: text)
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        if textView.isFirstResponder { bulletTitleView.leaveHidden() }
     }
 
     func textViewDidChange(_ textView: UITextView) {
         guard textView.markedTextRange == nil else { return }
+        bulletTitleView.restyle(code: false)
         rawBulletTitle = textView.text ?? ""
         onCommitTitle?(rawBulletTitle)
         setNeedsLayout()

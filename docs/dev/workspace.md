@@ -7,7 +7,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | Crate | Role |
 |---|---|
 | `flowie-core` | Model and persistence, no UI: tree and edit ops (using `midrank` for sibling ordering and `outlinemd` for Markdown/plain-text/OPML import and export), SQLite store (`store/`, `formats/v*.sql`), undo, search, journal, `.flowie` packages, images. Builds for wasm without its default features. |
-| `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. |
+| `flowie-doc` | Document layer, no GPUI: `Workspace` (the open outline and its commit/undo path) and `api`, the facade shared by desktop, browser and iOS. Text edits made with markers hidden follow `flowie-editor`'s `rich_edit`. |
 | `flowie-sync` | Sync engine, no IO: built on `treeloom` for HLC, movable-tree CRDT topology, and field-by-field merge; adds the Flowie wire format, `Engine`, and HTTP backend. |
 | `flowie-editor` | Editing logic with no GPUI, builds for wasm: `PageModel` (what an outline page shows: zoom, search filter, rows and leaving rows, block selection) with its row index and splice rules, `rich_edit` (balanced rich-text edits, selection copying, format toggling, and line splits while inline markers stay hidden), inline capsule editing, page state reconciliation after undo, sync or agent edits, and the row height map (backed by `scrollmap`). |
 | `flowie-server` | Self-hosted sync server (axum + SQLite); can also serve `web/dist`. |

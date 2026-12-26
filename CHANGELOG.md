@@ -104,6 +104,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Select All after pasting**: After pasting with a custom shortcut, you can use the system’s Select All and type to replace the entire field.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Text stays put when you start editing**: Clicking into a bullet with tags, dates, links or formulas no longer shifts its words or rewraps the line, and Chinese punctuation is spaced the same in every bullet.
   - **Inserting images**: If you switch bullets or the insertion point moves while you choose images, Flowie cancels the insertion instead of adding the images in the wrong place.
   - **Replacing images**: If the original picture is removed or replaced while the image menu or file picker is open, Flowie leaves the newer changes alone. You can still change the caption while choosing a file.
   - **Keep the link selected**: Press Esc after opening a link with F2 to discard changes and keep the whole link selected. Enter still saves and leaves the caret after the link.

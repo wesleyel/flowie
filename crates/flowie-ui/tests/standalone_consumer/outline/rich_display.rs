@@ -1,6 +1,7 @@
-use gpui::{div, point, prelude::*, px, Context, Render, ScrollHandle, TestAppContext, Window};
+use gpui::{div, point, prelude::*, px, size, Context, MouseButton, Render, ScrollHandle, TestAppContext, Window};
 
 use flowie_ui::config::MathAlign;
+use flowie_ui::text::segmented::{SegmentedLayout, SegmentedText};
 use flowie_ui::ui::styled::v_flex;
 use flowie_ui::ui::theme::ActiveTheme;
 
@@ -12,17 +13,15 @@ struct StandaloneRichDisplayConsumer {
     target_id: &'static str,
     expanded: bool,
     scroll: ScrollHandle,
-    token_count: std::cell::Cell<usize>,
-    math_diagnostics_seen: std::cell::Cell<usize>,
-    math_clicks: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    layout: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<SegmentedLayout>>>>,
+    math_clicks: std::rc::Rc<std::cell::RefCell<Vec<(usize, usize)>>>,
     last_overflow: std::cell::Cell<bool>,
 }
 
 impl Render for StandaloneRichDisplayConsumer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use flowie_ui::components::outline::backlinks::{render_footer_backlink_body, FooterBacklinkBodyProps};
-        use flowie_ui::text::display::{render_rich_pieces_with, MathDisplayLayout, RichDisplayOptions, RichMathClick};
-        use flowie_ui::text::rich;
+        use flowie_ui::text::rich::{self, Piece};
 
         let theme = cx.theme();
         let mut font = window.text_style().font();
@@ -36,45 +35,32 @@ impl Render for StandaloneRichDisplayConsumer {
             code: false,
             overdue_before: None,
         };
-        let (pieces, _) = rich::build_display(&self.raw, &style);
-        let mut tokens = 0usize;
-        let mut diag_hits = 0usize;
-        let clicks = self.math_clicks.clone();
-        let rich_children = render_rich_pieces_with(
-            pieces,
-            &RichDisplayOptions {
-                font: &font,
-                font_size: theme.content.body.size,
-                line_h: theme.content.body.line_height,
-                color: theme.colors.text,
-                pill_radius: theme.radius.sm,
-                math_layout: MathDisplayLayout::BaselineAligned { align: MathAlign::Center },
-            },
-            window,
-            |tok| {
-                tokens += 1;
-                div().pb(tok.extra_depth).child(tok.element).into_any_element()
-            },
-            |info| {
-                if !info.diagnostics.is_empty() || info.hard_error.is_some() {
-                    diag_hits += 1;
-                    Some(div().w(px(12.)).h(px(12.)).bg(theme.colors.danger).into_any_element())
-                } else {
-                    None
+        let (pieces, map) = rich::build_display(&self.raw, &style);
+        let badges: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Math { raw_range, diagnostics, .. } if !diagnostics.is_empty() => {
+                    Some((raw_range.start, div().size_full().bg(theme.colors.danger).into_any_element()))
                 }
-            },
-            |info| {
-                let clicks = clicks.clone();
-                Some(RichMathClick {
-                    id: ("standalone-math", info.raw_range.start).into(),
-                    on_click: Box::new(move |raw_ix, _, _, _| {
-                        clicks.borrow_mut().push(raw_ix);
-                    }),
-                })
-            },
-        );
-        self.token_count.set(tokens);
-        self.math_diagnostics_seen.set(diag_hits);
+                _ => None,
+            })
+            .collect();
+        assert_eq!(badges.len(), 1, "expected exactly one broken math formula");
+        let (painted, clicked, clicks) = (self.layout.clone(), self.layout.clone(), self.math_clicks.clone());
+        let raw_len = self.raw.len();
+        let row = SegmentedText::resting(
+            pieces,
+            map.clone(),
+            raw_len,
+            font.clone(),
+            px(theme.content.body.size),
+            px(theme.content.body.line_height),
+            theme.colors.text,
+            MathAlign::Center,
+            theme.radius.sm,
+            move |layout, _, _, _| *painted.borrow_mut() = Some(layout),
+        )
+        .with_badges(size(px(12.), px(12.)), badges);
 
         let (backlink_body, overflows) = render_footer_backlink_body(
             FooterBacklinkBodyProps {
@@ -121,12 +107,13 @@ impl Render for StandaloneRichDisplayConsumer {
             .child(
                 div()
                     .w(px(320.))
-                    .text_size(px(theme.content.body.size))
-                    .line_height(px(theme.content.body.line_height))
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .children(rich_children),
+                    .on_mouse_down(MouseButton::Left, move |ev, _, _| {
+                        let layout = clicked.borrow().clone().expect("painted row");
+                        if let Some(math) = layout.pressed_math(ev.position) {
+                            clicks.borrow_mut().push((math, layout.index_for_point(ev.position, true, &map, raw_len)));
+                        }
+                    })
+                    .child(row),
             )
             .child(
                 div()
@@ -159,23 +146,18 @@ fn rich_display_and_footer_backlink_body_consumer_renders_math_pills_and_clampin
         target_id: TARGET_ID,
         expanded: false,
         scroll: ScrollHandle::new(),
-        token_count: std::cell::Cell::new(0),
-        math_diagnostics_seen: std::cell::Cell::new(0),
+        layout: Default::default(),
         math_clicks: clicks_ref,
         last_overflow: std::cell::Cell::new(false),
     });
 
-    let (rich_bounds, clamped_bounds, tokens, diags, overflow) = view.read_with(cx, |v, _| {
+    let (rich_bounds, clamped_bounds, overflow) = view.read_with(cx, |v, _| {
         (
             v.scroll.bounds_for_item(0).expect("rich row laid out"),
             v.scroll.bounds_for_item(1).expect("clamped backlink laid out"),
-            v.token_count.get(),
-            v.math_diagnostics_seen.get(),
             v.last_overflow.get(),
         )
     });
-    assert!(tokens >= 2, "expected tokenized text pieces around math, got {tokens}");
-    assert_eq!(diags, 1, "expected exactly one broken math formula diagnostic badge");
     assert!(overflow, "long backlink body should overflow FOOTER_MAX_LINES");
 
     // Click left and right halves of the bottom display math row inside item 0.
@@ -183,7 +165,7 @@ fn rich_display_and_footer_backlink_body_consumer_renders_math_pills_and_clampin
     let left_pt = point(rich_bounds.center().x - px(12.), display_y);
     let right_pt = point(rich_bounds.center().x + px(12.), display_y);
     click_all(cx, &[left_pt, right_pt]);
-    assert_eq!(*math_clicks.borrow(), vec![display_start, display_end]);
+    assert_eq!(*math_clicks.borrow(), vec![(display_start, display_start), (display_start, display_end)]);
 
     // Expanding removes FOOTER_MAX_LINES max-height clamp and grows the rendered box.
     view.update(cx, |v, cx| {

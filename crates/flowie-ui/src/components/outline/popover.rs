@@ -353,6 +353,12 @@ pub fn annotation_math_error_body(view: &MathErrorView, cx: &App) -> Vec<AnyElem
     out
 }
 
+/// The size [`math_warning_badge`] takes, for a layout that keeps room for it.
+pub fn math_warning_badge_size(theme: &crate::ui::theme::Theme) -> gpui::Size<Pixels> {
+    let icon = 12. * theme.ui_scale;
+    gpui::size(px(icon + 6.), px(icon + 4.))
+}
+
 /// Compact warning/error triangle badge placed next to malformed math formulas.
 ///
 /// Returns `None` when there are no diagnostics and no hard error. When

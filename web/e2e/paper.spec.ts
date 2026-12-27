@@ -327,8 +327,9 @@ test.describe("Paper inline query", () => {
     expect(home.rows[lab + 2].text).toBe("{{query is:todo is:open}}");
 
     // Home shows both the source tasks and their projected copies under Lab 1.
-    // Locate the first pair of hollow 16px boxes on the lower half of the
-    // canvas, then use the first source caption's right edge, not a fixed x/y.
+    // The copies are the most indented hollow 16px boxes, however far down the
+    // tutorial's text pushes them. Take the first two, then use the first source
+    // caption's right edge, not a fixed x/y.
     const sample = async () => {
       const png = await canvas.screenshot({ scale: "css" });
       return page.evaluate(async (data) => {
@@ -342,19 +343,20 @@ test.describe("Paper inline query", () => {
         const green = (x: number, y: number) => rgba[4 * (y * width + x) + 1];
         const paper = green(0, height - 1);
         const ink = (x: number, y: number) => green(x, y) < paper - 32;
-        const boxes: { x: number; y: number }[] = [];
-        for (let y = height >> 1; y < height - 8 && boxes.length < 2; y++) {
+        const found: { x: number; y: number }[] = [];
+        for (let y = 8; y < height - 8; y++) {
           for (let x = 8; x < width / 3; x++) {
             if (!ink(x - 8, y) || ink(x, y)) continue;
             if ([-2, 0, 2].every((d) => ink(x - 8, y + d) && ink(x + 7, y + d) && ink(x + d, y - 8) && ink(x + d, y + 7))) {
-              boxes.push({ x, y });
+              found.push({ x, y });
               y += 8;
               break;
             }
           }
         }
-        const [head, box] = boxes;
-        if (!box || head.x !== box.x) return null;
+        const indent = Math.max(...found.map((b) => b.x));
+        const [head, box] = found.filter((b) => b.x === indent);
+        if (!box) return null;
         let edge = width - 1;
         while (edge > width * 0.75 && !ink(edge, head.y)) edge--;
         if (edge <= width * 0.75) return null;

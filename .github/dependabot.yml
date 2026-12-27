@@ -19,6 +19,10 @@ updates:
     directory: /web
     schedule:
       interval: monthly
+    # Keep the Node types on the major version CI runs; raise both together.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /docker
     schedule:

@@ -5,12 +5,14 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, svg, uniform_list, AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    Pixels, Rgba, SharedString, Stateful, UniformListScrollHandle, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, size, svg, uniform_list, AnyElement, App, Bounds, Div,
+    ElementId, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Rgba, ScrollHandle, SharedString, Stateful,
+    UniformListScrollHandle, Window,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::landscape::{LandscapePalette, SidebarLandscape};
+use super::menu::scroll_fade_factors;
 use super::outline::header::HistoryTip;
 use super::{IconButton, Scrim, ScrollArea};
 use crate::config::{clamp_sidebar_width, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
@@ -21,6 +23,10 @@ use crate::ui::theme::{ControlSize, Theme};
 
 const MAX_VISUAL_DEPTH: usize = 10;
 const MAX_LABEL_GRAPHEMES: usize = 160;
+/// Unscaled height of the fade that melts overflowing rows into the landscape's sky.
+const LIST_FADE_H: f32 = 44.;
+/// Unscaled distance from the end of the list over which that fade clears.
+const LIST_FADE_RAMP: f32 = 24.;
 const AA_NORMAL_TEXT: f32 = 4.5;
 const AA_UI_ICON: f32 = 3.0;
 /// Small headroom above 3:1 for graphical icons on translucent hover/press chips.
@@ -250,6 +256,31 @@ fn marker(k: f32) -> Div {
 
 /// Collapse multiline input to its first line and cap shaped graphemes so an
 /// untrimmed paragraph never wraps or balloons a fixed-height virtual row.
+/// Scrollable row area above the bottom band. The landscape has no top edge of its
+/// own, so rows continuing below the fold fade into its sky instead of being cut off.
+/// The fade sits below the scrollbar and clears at the end so the last row stays crisp.
+fn list_area(id: &'static str, scroll: &ScrollHandle, list: AnyElement, fade_out: bool, theme: Theme) -> ScrollArea {
+    let k = theme.ui_scale;
+    let bg = theme.colors.sidebar_bg;
+    let handle = scroll.clone();
+    let fade = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (_, shown) = scroll_fade_factors(f32::from(-handle.offset().y), f32::from(handle.max_offset().y), LIST_FADE_RAMP * k);
+            if shown > 0. {
+                let height = px(LIST_FADE_H * k).min(bounds.size.height);
+                let strip = Bounds::new(point(bounds.left(), bounds.bottom() - height), size(bounds.size.width, height));
+                let gradient = linear_gradient(180., linear_color_stop(bg.opacity(0.), 0.), linear_color_stop(bg, 1.));
+                window.paint_quad(fill(strip, gradient.opacity(shown)));
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let content = div().absolute().inset_0().child(list).when(fade_out, |d| d.child(fade));
+    ScrollArea::new(id, scroll, content).flex_1().min_h_0()
+}
+
 fn single_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     match line.grapheme_indices(true).nth(MAX_LABEL_GRAPHEMES) {
@@ -1026,6 +1057,7 @@ impl SidebarRail {
         let idle_ink = rail.secondary_ink(theme);
         let on_intent = Rc::new(on_intent);
 
+        let show_landscape = chrome.show_landscape;
         let dock_chrome = chrome.dock_chrome(active_dock);
         let on_search = Rc::clone(&on_intent);
         let search_box = div().flex_none().w_full().px(px(8. * k)).pt(px(8. * k)).pb(px(4. * k)).child(
@@ -1102,7 +1134,7 @@ impl SidebarRail {
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
             .child(search_box)
-            .child(ScrollArea::new("outline-sidebar-bar", &base_scroll, scroll_list).flex_1().min_h_0())
+            .child(list_area("outline-sidebar-bar", &base_scroll, scroll_list.into_any_element(), show_landscape, theme))
             .child(bottom_band)
     }
 
@@ -1369,6 +1401,7 @@ impl SidebarRail {
         let rail = Self { secondary_ink: Some(self.secondary_ink(theme)), ..self };
         let k = rail.scale;
         let search_box = div().flex_none().w_full().px(px(8. * k)).pt(px(8. * k)).pb(px(4. * k)).child(search_slot);
+        let show_landscape = dock.show_landscape;
         let bottom_band = rail.bottom_band(dock, theme, on_dock);
         div()
             .id(id)
@@ -1383,7 +1416,7 @@ impl SidebarRail {
             .text_size(theme.font_size.body)
             .text_color(theme.colors.text)
             .child(search_box)
-            .child(ScrollArea::new(scroll_id, scroll, list).flex_1().min_h_0())
+            .child(list_area(scroll_id, scroll, list, show_landscape, theme))
             .child(bottom_band)
     }
 

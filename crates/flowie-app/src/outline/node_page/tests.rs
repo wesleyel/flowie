@@ -1221,6 +1221,40 @@ fn showing_fewer_levels_moves_a_hidden_caret_or_selection_to_the_visible_parent(
     });
 }
 
+#[gpui::test]
+fn a_tall_page_title_stays_visible_until_its_last_line(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let zoomed = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, &"a long bullet ".repeat(200));
+        for i in 0..80 {
+            s.ws.tree.create_at(zoomed, i, "row");
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        zoomed
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, zoomed, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    let mut fade_at = |top: f32| {
+        page.update(cx, |p, cx| {
+            p.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(top) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| (p.title_collapse(cx), p.scroll_px(cx), p.heights.item_span(0).unwrap().1))
+    };
+    let (fade, at, height) = fade_at(30.);
+    assert!(height > 600., "the title wraps: {height}");
+    assert_eq!((fade, at), (0., 30.), "a small scroll neither fades nor snaps it");
+    assert_eq!(fade_at(height - 120.).0, 0.);
+    assert_eq!(fade_at(height - 2.).0, 1.);
+}
+
 /// "Move to → new page" creates the page only when something moves into it, and the page plus
 /// the move are one undo step.
 #[gpui::test]

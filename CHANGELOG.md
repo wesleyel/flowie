@@ -147,6 +147,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Long command names**: When a match falls near the end of a long name, the command palette now shows the matching words and nearby text instead of just the beginning.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
 - **Outline**
+  - **Long page titles stay readable**: After you zoom in on a very long bullet, scrolling a little no longer makes it vanish. It fades only as its last line leaves the page.
   - **Smooth multi-row changes**: Indenting, outdenting or folding several rows at once no longer makes the whole group flash.
   - **Selection survives Tab**: After you indent several selected rows, they stay selected, so you can press Tab or Shift+Tab again.
   - **Caret after folding**: When showing levels 1–3 hides the row you are editing, the caret moves to the parent you can still see. Selected rows follow the same rule.

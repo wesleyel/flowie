@@ -12,6 +12,7 @@ use gpui::{px, App, Bounds, Context, ListOffset, ListState, Pixels, Window};
 use scrollmap::{wrap_lines, HeightMap};
 
 use crate::page::{in_content_column, outline_marker_width, row_metrics_with, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
+use flowie_ui::components::outline::header::title_header_height;
 use flowie_ui::config::LineSpacing;
 use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
@@ -348,7 +349,7 @@ impl Heights {
 
     fn header_height(&self, zoom: NodeId, empty_hint: bool) -> f64 {
         let measured = if self.zoom == Some((zoom, empty_hint)) { self.edges.0 } else { None };
-        let title_h = self.typography.map_or(54., |(c, _, _)| c.title.line_height + 20.);
+        let title_h = self.typography.map_or(54., |(c, _, _)| title_header_height(c.title.line_height));
         measured.unwrap_or(if zoom == ROOT && !empty_hint { 8. } else { f64::from(title_h) })
     }
 

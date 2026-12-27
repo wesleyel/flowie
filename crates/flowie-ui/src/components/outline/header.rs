@@ -43,9 +43,21 @@ pub fn top_fade_opacity(scroll_px: f32) -> f32 {
     (scroll_px / TOP_FADE).clamp(0., 1.)
 }
 
-/// Linear collapse ratio `[0, 1]` for the zoomed page title.
-pub fn title_collapse_ratio(scroll_px: f32) -> f32 {
-    (scroll_px / TITLE_COLLAPSE).clamp(0., 1.)
+/// Where a zoomed page's title starts to fade, given the height of the whole header and of a
+/// title line. A title of one line fades from the first pixel; a taller one (or one with a
+/// note) stays opaque until only its last line is left on screen.
+pub fn title_fade_start(header_h: f32, title_line_h: f32) -> f32 {
+    (header_h - title_header_height(title_line_h)).max(0.)
+}
+
+/// Height of a header holding a title of one line and no note.
+pub fn title_header_height(title_line_h: f32) -> f32 {
+    title_line_h + 20.
+}
+
+/// Linear collapse ratio `[0, 1]` for the zoomed page title, fading from `start`.
+pub fn title_collapse_ratio(scroll_px: f32, start: f32) -> f32 {
+    ((scroll_px - start) / TITLE_COLLAPSE).clamp(0., 1.)
 }
 
 /// Find needs a live input handler as soon as it takes focus. At the start

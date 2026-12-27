@@ -168,6 +168,7 @@ impl NodePage {
             }
             RowPlan::MultiStage { remove_spans, insertions } => {
                 let rem_animate = animate && insertions.is_empty();
+                let taken: NodeIdSet = remove_spans.iter().flat_map(|span| &self.model.rows[span.clone()]).map(|row| row.id).collect();
                 for span in remove_spans.into_iter().rev() {
                     self.apply_local_row_splice(span, Vec::new(), rem_animate, cx);
                 }
@@ -175,7 +176,7 @@ impl NodePage {
                 // one splice, last first so the earlier positions stay put.
                 let positions: Option<Vec<usize>> = {
                     let tree = &self.session.read(cx).ws.tree;
-                    insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.model.rows, &(0..0), tree, chain)).collect()
+                    insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.model.rows, &[], tree, chain)).collect()
                 };
                 let Some(positions) = positions.filter(|p| p.is_sorted()) else {
                     self.refresh(animate, cx);
@@ -193,10 +194,14 @@ impl NodePage {
                     return true;
                 }
                 for (pos, rows) in groups.into_iter().rev() {
+                    // Rows that only moved far away are not new.
+                    let animate = animate && !rows.iter().any(|row| taken.contains(&row.id));
                     self.apply_local_row_splice(pos..pos, rows, animate, cx);
                 }
             }
         }
+        // Only now: between two stages a moved row is on no page.
+        self.model.drop_stale_block(&self.session.read(cx).ws.tree);
         true
     }
 
@@ -214,7 +219,6 @@ impl NodePage {
         self.model.rows.splice(row_removed, new_rows);
         self.model.rows_gen = self.model.rows_gen.wrapping_add(1);
         self.install_splice(old_display, removed, replacement, false, cx);
-        self.model.drop_stale_block(&self.session.read(cx).ws.tree);
     }
 
     pub(super) fn apply_rows(&mut self, new_rows: Vec<Row>, animate: bool, reset_list: bool, cx: &App) {

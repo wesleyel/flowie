@@ -8,8 +8,8 @@ use crate::page::{build_chrome_nav_props, OverlayRequest, PageEvent, PageRoute};
 use crate::services::session::DocumentSession;
 use flowie_ui::components::outline::header::{
     fade_above_line, mounted_find, outline_compact_references_button, outline_page_header, outline_references_slot, outline_title_wrapper,
-    outline_top_fade, title_collapse_ratio, top_fade_opacity, BreadcrumbBar, BreadcrumbIntent, BreadcrumbSlot, HeaderTrack,
-    OutlineHeaderIntent, OutlineTitleKind, OutlineTitleProps, OutlineTopBar, TITLE_COLLAPSE,
+    outline_top_fade, title_collapse_ratio, title_fade_start, top_fade_opacity, BreadcrumbBar, BreadcrumbIntent, BreadcrumbSlot,
+    HeaderTrack, OutlineHeaderIntent, OutlineTitleKind, OutlineTitleProps, OutlineTopBar, TITLE_COLLAPSE,
 };
 use flowie_ui::components::page_chrome::{
     chrome_nav_cluster_width, content_bar_padding, render_chrome_nav_cluster, traffic_reserve, ChromeNavIntent,
@@ -345,7 +345,12 @@ impl NodePage {
         if self.model.zoom == ROOT {
             return 0.;
         }
-        title_collapse_ratio(self.scroll_px(cx))
+        title_collapse_ratio(self.scroll_px(cx), self.title_fade_start(cx))
+    }
+
+    fn title_fade_start(&self, cx: &App) -> f32 {
+        let header_h = self.heights.item_span(0).map_or(0., |(_, height)| height);
+        title_fade_start(header_h, cx.theme().content.title.line_height)
     }
 
     fn fade_height(&self, strip: gpui::Bounds<gpui::Pixels>, window: &Window, cx: &App) -> Option<f32> {
@@ -398,7 +403,7 @@ impl NodePage {
             return;
         }
         self.title_scroll = s;
-        if self.model.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
+        if self.model.zoom == ROOT || !self.title_half_faded(s, cx) {
             self.title_settle = None;
             return;
         }
@@ -408,10 +413,16 @@ impl NodePage {
         }));
     }
 
+    /// Whether scroll offset `s` leaves the title between opaque and gone.
+    fn title_half_faded(&self, s: f32, cx: &App) -> bool {
+        let start = self.title_fade_start(cx);
+        s > start && s < start + TITLE_COLLAPSE
+    }
+
     pub(super) fn settle_title(&mut self, cx: &mut Context<Self>) {
         self.title_settle = None;
         let s = self.scroll_px(cx);
-        if self.model.zoom == ROOT || s <= 0. || s >= TITLE_COLLAPSE {
+        if self.model.zoom == ROOT || !self.title_half_faded(s, cx) {
             return;
         }
         // Defer snapping while trackpad inertia tail, wheel animation, or drag auto-scroll
@@ -423,7 +434,8 @@ impl NodePage {
             }));
             return;
         }
-        let target = if s < TITLE_COLLAPSE / 2. { 0. } else { TITLE_COLLAPSE };
+        let start = self.title_fade_start(cx);
+        let target = if s < start + TITLE_COLLAPSE / 2. { start } else { start + TITLE_COLLAPSE };
         if self.config.read(cx).config().smooth_scroll && !flowie_ui::platform::prefers_reduced_motion(cx) {
             self.wheel.push_with(px(target - s), flowie_ui::ui::anim::SCROLL_MOTION.jump);
         } else if !self.heights.scroll_to_px(&self.list, target) {

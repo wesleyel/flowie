@@ -21,6 +21,8 @@ const MAX_INCREMENTAL_SEARCH_SUBTREE: usize = 2048;
 /// Most separate row splices one edit makes (each moves the rows after it) before reading the
 /// page again is cheaper.
 pub const MAX_SPLICES: usize = 32;
+/// Rows one splice may always span to keep moved rows in place, however few of them moved.
+const MAX_JOINED_SPAN: usize = 256;
 
 /// The search results after an edit, from [`PageModel::search_rows_after`].
 pub enum SearchRefresh {
@@ -529,42 +531,60 @@ impl PageModel {
                 Some((RowPlan::LocalSplice { row_removed: merged_removes.pop().unwrap(), new_rows: Vec::new() }, removed_ghosts))
             } else if merged_removes.is_empty() && insertions.len() == 1 {
                 let (chain, sub_rows) = insertions.pop().unwrap();
-                let pos = find_insert_pos_excluding(&self.rows, &(0..0), tree, &chain)?;
+                let pos = find_insert_pos_excluding(&self.rows, &[], tree, &chain)?;
                 Some((RowPlan::LocalSplice { row_removed: pos..pos, new_rows: sub_rows }, removed_ghosts))
-            } else if merged_removes.len() == 1 && insertions.len() == 1 {
-                let rem_r = merged_removes.pop().unwrap();
-                let (chain, sub_rows) = insertions.pop().unwrap();
-                let ins_v = find_insert_pos_excluding(&self.rows, &rem_r, tree, &chain)?;
-                let orig_ins = if ins_v <= rem_r.start { ins_v } else { ins_v + rem_r.len() };
-                let env_lo = rem_r.start.min(orig_ins);
-                let env_hi = rem_r.end.max(orig_ins);
-                if env_hi - env_lo <= 256 {
-                    let kept_len = (env_hi - env_lo) - rem_r.len();
-                    let mut env_rows = Vec::with_capacity(kept_len + sub_rows.len());
-                    let split_v = ins_v - env_lo;
-                    let mut emitted = 0usize;
-                    for (ix, &row) in self.rows[env_lo..env_hi].iter().enumerate() {
-                        let phys_ix = env_lo + ix;
-                        if phys_ix >= rem_r.start && phys_ix < rem_r.end {
-                            continue;
-                        }
-                        if emitted == split_v {
-                            env_rows.extend_from_slice(&sub_rows);
-                        }
-                        env_rows.push(row);
-                        emitted += 1;
-                    }
-                    if emitted == split_v {
-                        env_rows.extend_from_slice(&sub_rows);
-                    }
-                    Some((RowPlan::LocalSplice { row_removed: env_lo..env_hi, new_rows: env_rows }, removed_ghosts))
-                } else {
-                    Some((RowPlan::MultiStage { remove_spans: vec![rem_r], insertions: vec![(chain, sub_rows)] }, removed_ghosts))
-                }
+            } else if let Some((row_removed, new_rows)) = self.join_moved_rows(tree, &merged_removes, &insertions) {
+                Some((RowPlan::LocalSplice { row_removed, new_rows }, removed_ghosts))
             } else {
                 Some((RowPlan::MultiStage { remove_spans: merged_removes, insertions }, removed_ghosts))
             }
         }
+    }
+
+    /// One splice for rows that leave some places and land in others, so a row that only moved
+    /// or changed depth is never seen as gone and new. `None` when nothing moved or the span it
+    /// takes is mostly rows the edit didn't touch.
+    fn join_moved_rows(
+        &self,
+        tree: &Tree,
+        removes: &[Range<usize>],
+        insertions: &[(Vec<NodeId>, Vec<Row>)],
+    ) -> Option<(Range<usize>, Vec<Row>)> {
+        let (first, last) = (removes.first()?, removes.last()?);
+        // Positions count the rows that stay.
+        let positions: Vec<usize> =
+            insertions.iter().map(|(chain, _)| find_insert_pos_excluding(&self.rows, removes, tree, chain)).collect::<Option<_>>()?;
+        if !positions.is_sorted() {
+            return None;
+        }
+        let place = |pos: usize| removes.iter().fold(pos, |at, r| if at <= r.start { at } else { at + r.len() });
+        let lo = first.start.min(place(*positions.first()?));
+        let hi = last.end.max(place(*positions.last()?));
+        let touched = removes.iter().map(|r| r.len()).sum::<usize>() + insertions.iter().map(|(_, rows)| rows.len()).sum::<usize>();
+        if hi - lo > (2 * touched).max(MAX_JOINED_SPAN) {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(hi - lo + touched);
+        let mut pending = positions.iter().zip(insertions).peekable();
+        let mut removes = removes.iter().peekable();
+        let mut kept = lo;
+        let mut ix = lo;
+        while ix < hi {
+            if let Some(r) = removes.next_if(|r| r.start == ix) {
+                ix = r.end;
+                continue;
+            }
+            while let Some((_, (_, moved))) = pending.next_if(|(&pos, _)| pos == kept) {
+                rows.extend_from_slice(moved);
+            }
+            rows.push(self.rows[ix]);
+            kept += 1;
+            ix += 1;
+        }
+        for (_, (_, moved)) in pending {
+            rows.extend_from_slice(moved);
+        }
+        Some((lo..hi, rows))
     }
 }
 
@@ -595,6 +615,47 @@ mod tests {
         let all = 0..display.len();
         let fresh = model.rows.iter().map(|&row| DisplayRow { row, leaving: false }).collect();
         model.splice_display(display, all, fresh);
+    }
+
+    /// Several rows moving, folding, coming and going at once make one splice that ends where
+    /// reading the page again would.
+    #[test]
+    fn one_splice_follows_several_moved_rows() {
+        let mut tree = Tree::new();
+        let mut ids: Vec<NodeId> = (0..8).map(|ix| tree.create_at(ROOT, ix, "top")).collect();
+        for ix in 0..40 {
+            ids.push(tree.create_at(ids[ix % ids.len()], 0, "child"));
+        }
+        tree.take_journal();
+        let mut seed = 7usize;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut joined = 0;
+        for _ in 0..400 {
+            let mut model = model_for(&tree);
+            for _ in 0..2 + pick(4) {
+                let (id, to) = (ids[pick(ids.len())], ids[pick(ids.len())]);
+                match pick(3) {
+                    0 if tree.node(id).collapsed || pick(4) == 0 => tree.set_collapsed(id, !tree.node(id).collapsed),
+                    _ if id != to && !tree.ancestors(to).contains(&id) => {
+                        let _ = tree.move_to(id, to, pick(3));
+                    }
+                    _ => {}
+                }
+            }
+            let changes = tree.take_journal();
+            let Some((plan, _)) = model.plan_outline_splice(&tree, false, &changes, false) else { continue };
+            if let RowPlan::MultiStage { remove_spans, insertions } = &plan {
+                assert!(remove_spans.is_empty() || insertions.is_empty(), "moved rows were taken apart");
+                continue;
+            }
+            joined += usize::from(matches!(plan, RowPlan::LocalSplice { .. }));
+            apply(&mut model, plan);
+            assert_eq!(model.rows, model_for(&tree).rows);
+        }
+        assert!(joined > 100, "only {joined} splices");
     }
 
     #[test]

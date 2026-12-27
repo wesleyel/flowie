@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use flowie_core::{NodeId, NodeIdMap, Tree, ROOT};
-use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, SharedString, UniformListScrollHandle, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, ElementId, ScrollStrategy, SharedString, UniformListScrollHandle, Window};
 
 use crate::config::AppConfig;
 use crate::page::{PageEvent, PaletteRequest};
@@ -257,6 +257,8 @@ pub struct OutlineSidebar {
     scroll: UniformListScrollHandle,
     resize: SidebarResize,
     last_revealed_zoom: NodeId,
+    /// The page changed and its row has not been scrolled into view yet.
+    follow_page: bool,
     cache: Option<SidebarCache>,
     drawer: Option<drawer::Drawer>,
 }
@@ -275,6 +277,7 @@ impl OutlineSidebar {
             scroll: UniformListScrollHandle::new(),
             resize: SidebarResize::new(),
             last_revealed_zoom: ROOT,
+            follow_page: false,
             cache: None,
             drawer: None,
         }
@@ -298,6 +301,7 @@ impl OutlineSidebar {
 
     /// Auto-expand ancestors of `zoom` in local state so navigating to a deep page reveals it.
     pub fn reveal_ancestors(&mut self, tree: &Tree, zoom: NodeId) {
+        self.follow_page |= zoom != self.last_revealed_zoom;
         self.last_revealed_zoom = zoom;
         if zoom == ROOT || !tree.contains(zoom) {
             return;
@@ -310,6 +314,23 @@ impl OutlineSidebar {
         }
         if changed {
             self.expanded_gen = self.expanded_gen.wrapping_add(1);
+        }
+    }
+
+    /// `zoom` was opened from a row of this list, which is already where the pointer is.
+    pub(super) fn keep_place(&mut self, tree: &Tree, zoom: NodeId) {
+        self.sync_revealed_zoom(tree, zoom);
+        self.follow_page = false;
+    }
+
+    /// Bring the current page's row (or its nearest visible parent) into view once after the
+    /// page changed. A row already in view doesn't move the list, and neither does a built-in page.
+    fn follow_current_page(&mut self, trail: &PageTrail) {
+        if trail.active_zoom.is_none() || !std::mem::take(&mut self.follow_page) {
+            return;
+        }
+        if let Some(ix) = trail.current.or_else(|| trail.ancestors.last().copied()) {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
     }
 
@@ -510,6 +531,9 @@ impl OutlineSidebar {
             self.ensure_items_for(&sess.ws.tree, &sess.saved_searches, active_zoom, fallback_zoom, active_query, sections)
         };
         let trail = Rc::clone(&self.cache.as_ref().expect("ensure_items populates the sidebar cache").trail);
+        if overlay.is_none() {
+            self.follow_current_page(&trail);
+        }
         let cursor =
             overlay.filter(|_| !closing_drawer).and_then(|_| self.prepare_drawer(&items, trail.cursor, config, modal_open, window, cx));
 

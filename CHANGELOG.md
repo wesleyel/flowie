@@ -146,6 +146,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Floating window border**: Fixed doubled outlines at rounded corners, the footer background extending beyond the rounded corners, and a dark rectangular frame remaining on Windows 10.
   - **Floating window appearance**: Unified rounded corners and shadows for the Quick Capture window on Windows and Linux.
 - **UI**
+  - **Sidebar follows the page**: When you open a page from search, a link or Back and Forward, the sidebar scrolls to it if it is out of view. Clicking a page in the sidebar leaves the list where it is.
   - **Template confirmations**: Saving or removing a template with a long name now shows a short preview instead of repeating the whole first line.
   - **Template list paging**: Page Up and Page Down now move by the number of templates that fit on screen. Resizing keeps your selection visible, and filtering brings the first match back into view.
   - **Clearer search prompts**: The hints in Search & Jump, Commands, and Templates are easier to read before you start typing.
@@ -157,6 +158,10 @@ Homebrew cask follows the newest version, including candidates.
   - **Long command names**: When a match falls near the end of a long name, the command palette now shows the matching words and nearby text instead of just the beginning.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
 - **Outline**
+  - **Long page titles stay readable**: After you zoom in on a very long bullet, scrolling a little no longer makes it vanish. It fades only as its last line leaves the page.
+  - **Smooth multi-row changes**: Indenting, outdenting or folding several rows at once no longer makes the whole group flash.
+  - **Selection survives Tab**: After you indent several selected rows, they stay selected, so you can press Tab or Shift+Tab again.
+  - **Caret after folding**: When showing levels 1–3 hides the row you are editing, the caret moves to the parent you can still see. Selected rows follow the same rule.
   - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
   - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted. Jumping to a distant match now brings it into view even when nearby bullets wrap across several lines.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.

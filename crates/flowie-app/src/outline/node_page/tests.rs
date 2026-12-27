@@ -1142,6 +1142,120 @@ fn folding_selected_subtrees_refreshes_each_page_once(cx: &mut TestAppContext) {
     assert!(h.page.read_with(cx, |p, _| p.model.row_index(kids[0]).is_some()));
 }
 
+/// Rows that only change depth or keep their place are not drawn as new, and stay selected.
+#[gpui::test]
+fn indenting_or_folding_several_rows_keeps_them_in_place(cx: &mut TestAppContext) {
+    use flowie_ui::ui::anim::Channel;
+
+    let h = Harness::new(cx);
+    let kids: Vec<NodeId> = h.session.update(cx, |s, cx| {
+        let kids = (2..6).map(|at| s.ws.tree.create_at(h.zoomed, at, "row")).collect();
+        s.commit_structure(None, None, None, false, false, cx);
+        kids
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, _| p.anims = Default::default());
+    let entering = |cx: &mut TestAppContext| {
+        h.page.read_with(cx, |p, _| p.model.rows.iter().filter(|r| p.anims.t(r.id, Channel::Enter).is_some()).count())
+    };
+    let parents = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| kids.iter().map(|&k| s.ws.tree.parent(k)).collect::<Vec<_>>());
+
+    let block = BlockSel { anchor: kids[0], head: kids[3] };
+    h.page.update(cx, |p, cx| {
+        p.set_edit_only(None, cx);
+        p.model.block = Some(block);
+    });
+    for (command, parent) in [("edit.indent", h.b), ("edit.outdent", h.zoomed)] {
+        h.command(cx, command);
+        assert_eq!(parents(cx), [parent; 4], "{command}");
+        assert_eq!(entering(cx), 0, "{command} drew moved rows as new");
+        h.page.read_with(cx, |p, _| {
+            assert!(p.model.block.is_some_and(|b| (b.anchor, b.head) == (kids[0], kids[3])), "{command} lost the selection")
+        });
+    }
+
+    // Each row holds a child: fold and open them all at once.
+    let leaves: Vec<NodeId> = h.session.update(cx, |s, cx| {
+        let leaves = kids.iter().map(|&k| s.ws.tree.create_at(k, 0, "leaf")).collect();
+        s.commit_structure(None, None, None, false, false, cx);
+        leaves
+    });
+    cx.run_until_parked();
+    h.page.update(cx, |p, cx| {
+        p.anims = Default::default();
+        p.show_levels(1, cx);
+        assert!(p.model.row_index(leaves[0]).is_none());
+    });
+    assert_eq!(entering(cx), 0, "folding drew the parents as new");
+    h.page.update(cx, |p, cx| p.show_levels(2, cx));
+    h.page.read_with(cx, |p, _| {
+        for (&kid, &leaf) in kids.iter().zip(&leaves) {
+            assert!(p.anims.t(kid, Channel::Enter).is_none() && p.anims.t(leaf, Channel::Enter).is_some());
+        }
+    });
+}
+
+#[gpui::test]
+fn showing_fewer_levels_moves_a_hidden_caret_or_selection_to_the_visible_parent(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let (middle, leaf) = h.session.update(cx, |s, cx| {
+        let middle = s.ws.tree.create_at(h.a, 0, "middle");
+        let leaf = s.ws.tree.create_at(middle, 0, "leaf");
+        s.commit_structure(None, None, None, false, false, cx);
+        (middle, leaf)
+    });
+    cx.run_until_parked();
+    h.edit(cx, Target::Text(leaf), 1..1);
+    h.page.update(cx, |p, cx| p.show_levels(1, cx));
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.editing_node(), Some(h.a), "two levels up, not the middle row that is hidden too");
+        assert_eq!(p.edit.as_ref().unwrap().sel, 13..13);
+    });
+    h.command(cx, "edit.undo");
+    assert_eq!(h.page.read_with(cx, |p, _| p.editing_node()), Some(leaf));
+
+    h.page.update(cx, |p, cx| {
+        p.set_edit_only(None, cx);
+        p.model.block = Some(BlockSel { anchor: middle, head: h.b });
+        p.show_levels(1, cx);
+        assert!(p.model.block.is_some_and(|b| (b.anchor, b.head) == (h.a, h.b)));
+    });
+}
+
+#[gpui::test]
+fn a_tall_page_title_stays_visible_until_its_last_line(cx: &mut TestAppContext) {
+    use gpui::{px, size, ListOffset};
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let zoomed = session.update(cx, |s, cx| {
+        let zoomed = s.ws.tree.create_at(ROOT, 0, &"a long bullet ".repeat(200));
+        for i in 0..80 {
+            s.ws.tree.create_at(zoomed, i, "row");
+        }
+        s.commit_structure(None, None, None, false, false, cx);
+        zoomed
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, zoomed, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    cx.run_until_parked();
+    let mut fade_at = |top: f32| {
+        page.update(cx, |p, cx| {
+            p.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(top) });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        page.read_with(cx, |p, cx| (p.title_collapse(cx), p.scroll_px(cx), p.heights.item_span(0).unwrap().1))
+    };
+    let (fade, at, height) = fade_at(30.);
+    assert!(height > 600., "the title wraps: {height}");
+    assert_eq!((fade, at), (0., 30.), "a small scroll neither fades nor snaps it");
+    assert_eq!(fade_at(height - 120.).0, 0.);
+    assert_eq!(fade_at(height - 2.).0, 1.);
+}
+
 /// "Move to → new page" creates the page only when something moves into it, and the page plus
 /// the move are one undo step.
 #[gpui::test]

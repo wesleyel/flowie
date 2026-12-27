@@ -147,8 +147,9 @@ impl PageModel {
         changed
     }
 
-    /// At most one locally owned level disappears per step. Find its parent by
-    /// occurrence, not by following a projected row back to its source page.
+    /// The outermost row a fold just closed above `id`, before the page's rows follow it: what
+    /// still shows where `id` was. Found by occurrence, not by following a projected row back
+    /// to its source page.
     pub fn folded_parent(&self, id: NodeId, tree: &Tree) -> Option<NodeId> {
         let ix = self.row_index(id)?;
         let mut depth = self.rows[ix].depth;
@@ -157,15 +158,13 @@ impl PageModel {
             if row.depth >= depth {
                 continue;
             }
-            // A source on this page may fold the projected parent too. Walk
-            // through the virtual path until we reach its owning mirror.
             if tree.get(row.id).is_some_and(|n| n.collapsed) {
                 folded = Some(row.id);
             }
-            if !row.id.is_virtual() {
+            depth = row.depth;
+            if depth == 0 {
                 break;
             }
-            depth = row.depth;
         }
         folded
     }

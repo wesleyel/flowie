@@ -11,6 +11,7 @@ The files in `docs/dev/` document internal architecture, storage invariants, and
 | [UI Framework](dev/ui-framework.md) | Design tokens, themes and theme files, fonts and sizes, and how components use them |
 | [Performance & Benchmarks](dev/performance.md) | Seven timed actions (edit, page find, Markdown I/O); core (`bench-core`), desktop GPUI (`bench-app`), 100 MiB Wikipedia (`bench-wiki`), and sync (`bench-sync`) suites, plus pre-release `benchmarks.json` snapshots |
 | [Releases & Packaging](dev/releases.md) | Desktop releases (`release.yml`), Docker GHCR publishing (`docker.yml`), crates.io libraries (`crates.yml`), `web-preview` & `flowie.org` sync, and App Store packaging |
+| [Distribution Channels](dev/distribution.md) | Which channel and packaging tool each platform should use, signing options, and the order of work |
 | [iCloud Sync Internals](dev/icloud.md) | CloudKit container, record types, image files, and deploying schema changes |
 | [MCP Server Design Notes](dev/mcp.md) | Local MCP transport, `read_image` encoding/limits, and default/custom instructions |
 | [Versioning & Compatibility](dev/versioning.md) | SemVer rules, SQLite format migrations and backups, share packages, sync wire protocol, and MCP compatibility |

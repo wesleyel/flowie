@@ -550,8 +550,14 @@ x 修复斜杠、标签菜单无匹配后退格不再出现的问题 +editor @no
     推荐包用品牌色，备选用灰色；候选版不列 App Store 与网页版。
   x 官网下载页改为「平台 × 版本」一张表并高亮当前设备 @now @added(2026-12-27) @done(2026-12-27) @id(367)
     历史版本下移到页尾，沿用同一套徽章。
+  x 调研各平台分发渠道、签名与打包工具，写入 docs/dev/distribution.md @now @added(2026-12-27) @done(2026-12-27) @id(368)
   x Windows 提供 Inno Setup 按用户安装包，并让应用内更新改走安装器 #windows @later @added(2026-12-27) @done(2026-12-27) @id(369)
     winget 的便携包被应用内更新改写后无法正常升级，所以先做安装包再提交 winget。
+  - 安装包提交到 winget，后续版本自动更新清单 #windows @later @added(2026-12-27) @id(370)
+  - 选定 Windows 签名方案：向 SignPath 确认 App Store 付费版是否影响资格，或上架 Microsoft Store（MSIX） #windows @later @added(2026-12-27) @id(371)
+  - Linux 增加 arm64 AppImage 与 tar.gz，更新清单按架构区分 #linux @later @added(2026-12-27) @id(372)
+  - Linux 提供一行安装脚本，安装到 ~/.local #linux @later @added(2026-12-27) @id(373)
+  - 评估上架 Flathub：清单与 PR 必须由维护者手写，应用 ID 需改为反向域名 #linux @later @added(2026-12-27) @id(374)
 x 重做键盘优先的富文本编辑动线 +editor @now @added(2026-12-27) @done(2026-12-27) @id(375)
   x 高亮与行内代码退出浮窗，统一光标归属并显示横脚，格式先按后打，补高亮和删除线快捷键 @now @added(2026-12-27) @done(2026-12-27) @id(376)
     2026-12-27 标记隐藏后同一位置有两种归属且看不见，Enter 时而拆行时而弹窗。归属改为只看位置；先按格式键只记住样式，上屏时文字与标记一次写入，取消组词不丢。

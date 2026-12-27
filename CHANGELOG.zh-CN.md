@@ -6,6 +6,8 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.3.0-rc.1] - 2026-12-27
+
 ### 新增
 
 - **大纲**
@@ -163,7 +165,7 @@ Flowie 的重要变更记录于此。
   - **触控板与滚轮**：触控板滚动直接跟手。鼠标滚轮在 60 Hz 和 120 Hz 屏幕上都保留微调步长，反向时不拖尾，到页首或页尾即停。滚动遵循系统「减少动态效果」设置。
   - **页内查找**：按 Enter 直接定位第一条匹配项，不再停在它的父条目。阅读模式下可以循环跳转到上一个或下一个匹配项，当前行会保留淡色底纹。跳转到较远的匹配项时，即使附近有多行条目，目标行也能出现在视口内。
   - **中文长段落滚动更流畅**：含标签或公式的中文长段落滚动时更跟手，换行位置保持不变。
-  - **长大纲滚动**：可见行排版完成后，Flowie 停止反复检查排版任务和空闲重绘。CJK 滚动基准覆盖中文长段落、带单个标签和带单个公式的条目，并区分侧栏展开和收起两种状态。
+  - **长大纲滚动**：可见行排版完成后，Flowie 停止反复检查排版任务和空闲重绘。
   - **大跨度快速滚动往返更准**：在行高不一的超长页面里单次大幅下滑后再原路回滚，能准确回到原先的位置。
 - **iOS**
   - **删除后撤销**：删除正在输入的条目时，撤销提示不再一闪而过。
@@ -802,7 +804,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.0-rc.1...HEAD
+[1.3.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.2.3...v1.3.0-rc.1
 [1.2.3]: https://github.com/wesleyel/flowie/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/wesleyel/flowie/compare/v1.2.0...v1.2.1

@@ -1802,7 +1802,7 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
 name = "flowie-app"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1842,11 +1842,11 @@ dependencies = [
 
 [[package]]
 name = "flowie-bench-support"
-version = "1.2.3"
+version = "1.3.0"
 
 [[package]]
 name = "flowie-cloudkit"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-doc",
  "serde",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-core"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "crc32fast",
@@ -1879,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-debug"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-app",
  "flowie-core",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-doc"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-bench-support",
  "flowie-core",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-editor"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-core",
  "scrollmap",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-ffi"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "chrono",
  "flowie-core",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-server"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "axum",
  "flowie-core",
@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-sync"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-core",
  "proptest",
@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-ui"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "ashpd 0.13.13",
  "dirs 5.0.1",
@@ -2005,7 +2005,7 @@ dependencies = [
 
 [[package]]
 name = "flowie-wasm"
-version = "1.2.3"
+version = "1.3.0"
 dependencies = [
  "flowie-core",
  "flowie-doc",

@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.3.0-rc.1] - 2026-12-27
+
 ### Added
 
 - **Outline**
@@ -167,7 +169,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
   - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted. Jumping to a distant match now brings it into view even when nearby bullets wrap across several lines.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.
-  - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
+  - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 - **iOS**
   - **Undo after deleting**: The undo message no longer vanishes at once when you delete the bullet you are typing in.
@@ -815,7 +817,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.0-rc.1...HEAD
+[1.3.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.2.3...v1.3.0-rc.1
 [1.2.3]: https://github.com/wesleyel/flowie/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/wesleyel/flowie/compare/v1.2.0...v1.2.1

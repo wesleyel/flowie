@@ -123,29 +123,95 @@ fn is_markdown_ref_link(line: &str) -> bool {
     !label.is_empty() && !label.contains(']')
 }
 
-pub fn render_notes(version: &str, english: &str, chinese: &str, github: bool, github_repository: &str) -> String {
-    let mut out = format!("{english}\n\n---\n\n## 中文更新日志\n\n{chinese}\n");
-    if github {
-        let base = format!("https://github.com/{github_repository}/releases/download/v{version}");
-        out.push_str("\n## Downloads / 下载\n\n| Platform / 平台 | Download / 下载 |\n|---|---|\n");
-        let rows = [
-            ("macOS 13+ (Apple silicon)", "macos-arm64.dmg", " · [Mac App Store](https://apps.apple.com/app/id6835913837)"),
-            ("macOS 13+ (Intel)", "macos-x64.dmg", ""),
-            ("Windows 10/11 x64 (preview / 预览)", "windows-x64.zip", ""),
-            ("Linux x86_64, AppImage (preview / 预览; glibc 2.35+)", "linux-x86_64.AppImage", ""),
-            ("Linux x86_64, tar.gz (preview / 预览; glibc 2.35+)", "linux-x86_64.tar.gz", ""),
-        ];
-        for (platform, suffix, extra) in rows {
-            let file = format!("Flowie-{version}-{suffix}");
-            out.push_str(&format!("| {platform} | [{file}]({base}/{file}){extra} |\n"));
-        }
-        out.push_str(&format!(
-            "\n[Checksums / 校验文件 (SHA256SUMS.txt)]({base}/SHA256SUMS.txt) · \
-             [Installation and upgrading from a release candidate / 安装与候选版升级说明](https://flowie.org/download/) · \
-             [All versions / 全部版本](https://flowie.org/download/#versions)\n"
+/// Badge colors: the pick for each platform stands out, alternatives stay neutral.
+const BADGE_PRIMARY: &str = "1e6b8c";
+const BADGE_SECONDARY: &str = "6b7280";
+
+struct Badge<'a> {
+    label: &'a str,
+    message: &'a str,
+    /// Simple Icons slug understood by shields.io; empty when there is none (Windows has no icon there).
+    logo: &'a str,
+    url: String,
+}
+
+impl Badge<'_> {
+    fn render(&self, color: &str) -> String {
+        let logo = if self.logo.is_empty() { String::new() } else { format!("&logo={}&logoColor=white", self.logo) };
+        format!(
+            "[![{label} {message}](https://img.shields.io/badge/{l}-{m}-{color}?style=for-the-badge{logo})]({url})",
+            label = self.label,
+            message = self.message,
+            l = shields_escape(self.label),
+            m = shields_escape(self.message),
+            url = self.url,
+        )
+    }
+}
+
+/// Escapes text for a shields.io static badge path segment (`-`, `_` and spaces are special there).
+fn shields_escape(text: &str) -> String {
+    text.replace('-', "--").replace('_', "__").replace(' ', "_")
+}
+
+/// Renders the downloads table shown at the top of a GitHub release: one row per platform, one recommended badge each.
+fn render_downloads(version: &str, github_repository: &str) -> String {
+    let base = format!("https://github.com/{github_repository}/releases/download/v{version}");
+    let file = |suffix: &str| format!("{base}/Flowie-{version}-{suffix}");
+    let badge = |label, message, logo, url| Badge { label, message, logo, url };
+    let app_store = || "https://apps.apple.com/app/id6835913837".to_owned();
+    // The App Store and the browser app only carry stable versions.
+    let stable = !version.contains('-');
+
+    let mut mac_other = Vec::new();
+    if stable {
+        mac_other.push(badge("Mac", "App Store", "appstore", app_store()));
+    }
+    mac_other.push(badge("Homebrew", "cask", "homebrew", "https://flowie.org/download/#macos".to_owned()));
+
+    let mut rows = vec![
+        (
+            "**macOS** 13+",
+            vec![badge("Apple silicon", ".dmg", "apple", file("macos-arm64.dmg")), badge("Intel", ".dmg", "apple", file("macos-x64.dmg"))],
+            mac_other,
+        ),
+        ("**Windows** 10 / 11<br>Preview / 预览", vec![badge("Windows x64", ".zip", "", file("windows-x64.zip"))], vec![]),
+        (
+            "**Linux** glibc 2.35+<br>Preview / 预览",
+            vec![badge("x86_64", "AppImage", "linux", file("linux-x86_64.AppImage"))],
+            vec![badge("x86_64", ".tar.gz", "linux", file("linux-x86_64.tar.gz"))],
+        ),
+    ];
+    if stable {
+        rows.push(("**iPhone & iPad**", vec![badge("iOS", "App Store", "appstore", app_store())], vec![]));
+        rows.push((
+            "**Browser / 浏览器**<br>Preview / 预览",
+            vec![badge("Web", "Open", "webassembly", "https://flowie.org/app/".to_owned())],
+            vec![],
         ));
     }
+
+    let cell = |badges: &[Badge], color: &str| badges.iter().map(|b| b.render(color)).collect::<Vec<_>>().join(" ");
+    let mut out =
+        String::from("## Downloads / 下载\n\n| Platform / 平台 | Recommended / 推荐 | Other options / 其他方式 |\n|:--|:--|:--|\n");
+    for (platform, primary, other) in &rows {
+        out.push_str(&format!("| {platform} | {} | {} |\n", cell(primary, BADGE_PRIMARY), cell(other, BADGE_SECONDARY)));
+    }
+    out.push_str(&format!(
+        "\n[Installation help / 安装说明](https://flowie.org/download/) · \
+         [Checksums / 校验文件 (SHA256SUMS.txt)]({base}/SHA256SUMS.txt) · \
+         [All versions / 全部版本](https://flowie.org/download/#versions)\n"
+    ));
     out
+}
+
+pub fn render_notes(version: &str, english: &str, chinese: &str, github: bool, github_repository: &str) -> String {
+    let notes = format!("{english}\n\n---\n\n## 中文更新日志\n\n{chinese}\n");
+    if github {
+        format!("{}\n## What's changed\n\n{notes}", render_downloads(version, github_repository))
+    } else {
+        notes
+    }
 }
 
 #[cfg(test)]
@@ -186,11 +252,32 @@ mod tests {
     }
 
     #[test]
-    fn renders_github_downloads_with_sha256sums() {
+    fn renders_download_badges_above_the_notes() {
         let rendered = render_notes("1.2.3", "EN", "ZH", true, "wesleyel/flowie");
-        assert!(rendered.contains("Flowie-1.2.3-macos-arm64.dmg"));
-        assert!(rendered.contains("Flowie-1.2.3-macos-x64.dmg"));
-        assert!(rendered.contains("SHA256SUMS.txt"));
+        assert!(rendered.starts_with("## Downloads / 下载"));
+        assert!(rendered.find("SHA256SUMS.txt").unwrap() < rendered.find("\nEN\n").unwrap());
+        for suffix in ["macos-arm64.dmg", "macos-x64.dmg", "windows-x64.zip", "linux-x86_64.AppImage", "linux-x86_64.tar.gz"] {
+            let link = format!("](https://github.com/wesleyel/flowie/releases/download/v1.2.3/Flowie-1.2.3-{suffix})");
+            assert_eq!(rendered.matches(&link).count(), 1, "{suffix}");
+        }
+        assert!(rendered.contains("badge/x86__64-AppImage-1e6b8c"));
         assert!(!rendered.contains(".sha256)"));
+        // Every table row keeps the same three columns.
+        for row in rendered.lines().filter(|line| line.starts_with('|')) {
+            assert_eq!(row.matches('|').count(), 4, "{row}");
+        }
+    }
+
+    #[test]
+    fn candidate_downloads_skip_stable_only_channels() {
+        let rendered = render_notes("1.3.0-rc.1", "EN", "ZH", true, "wesleyel/flowie");
+        assert!(rendered.contains("Flowie-1.3.0-rc.1-macos-arm64.dmg"));
+        assert!(!rendered.contains("apps.apple.com"));
+        assert!(!rendered.contains("flowie.org/app/"));
+    }
+
+    #[test]
+    fn plain_notes_have_no_downloads() {
+        assert_eq!(render_notes("1.2.3", "EN", "ZH", false, "wesleyel/flowie"), "EN\n\n---\n\n## 中文更新日志\n\nZH\n");
     }
 }

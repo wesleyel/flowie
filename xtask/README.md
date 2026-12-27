@@ -26,7 +26,7 @@ Validate or render bilingual release notes from [`CHANGELOG.md`](../CHANGELOG.md
 ```bash
 cargo xtask check-notes --print-version           # Print [workspace.package].version from Cargo.toml
 cargo xtask check-notes --check                   # Validate current version (or latest -rc.N) in both changelogs
-cargo xtask check-notes <version> [--github]      # Print bilingual notes; --github appends Downloads table & SHA256SUMS.txt link
+cargo xtask check-notes <version> [--github]      # Print bilingual notes; --github puts the badge downloads table on top
 ```
 
 - **Environment**: `GITHUB_REPOSITORY` (defaults to `wesleyel/flowie` for `--github` download URLs).

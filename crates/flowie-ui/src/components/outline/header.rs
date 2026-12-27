@@ -684,7 +684,7 @@ impl OutlineFindBar {
                 .cursor_text()
                 .opacity(openness)
                 .border_b_1()
-                .border_color(theme.colors.border),
+                .border_color(if self.active { theme.colors.accent } else { theme.colors.border }),
         )
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             cx.stop_propagation();
@@ -695,7 +695,8 @@ impl OutlineFindBar {
             }
         })
         .children(field_el)
-        .when(self.active, |d| d.child(div().absolute().left_0().bottom_0().w(px(28. * theme.ui_scale)).h(px(2.)).bg(theme.colors.accent)))
+        // Sits on the 1px border, so the focused rule is 2px in total.
+        .when(self.active, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme.colors.accent)))
         .into_any_element()
     }
 }

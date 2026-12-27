@@ -432,8 +432,8 @@ impl RenderOnce for Keycap {
     }
 }
 
-/// The same writing rule as Find. Focus changes only the leading stroke,
-/// not the field's geometry or the selection in the list below it.
+/// The same writing rule as Find. Focus darkens and thickens the whole rule
+/// without changing the field's geometry or the selection in the list below it.
 pub fn search_field(theme: Theme, id: impl Into<ElementId>, focused: bool) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -442,10 +442,9 @@ pub fn search_field(theme: Theme, id: impl Into<ElementId>, focused: bool) -> St
         .gap_2()
         .px(px(7.))
         .border_b_1()
-        .border_color(theme.colors.border)
+        .border_color(if focused { theme.colors.accent } else { theme.colors.border })
         .text_size(theme.font_size.body)
         .cursor_text()
-        .when(focused, |d| {
-            d.child(div().absolute().left_0().bottom_0().w(theme.control.row()).max_w(gpui::relative(1.)).h(px(2.)).bg(theme.colors.accent))
-        })
+        // Sits on the 1px border, so the focused rule is 2px in total.
+        .when(focused, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(theme.colors.accent)))
 }

@@ -219,6 +219,16 @@ pub fn executable() -> std::io::Result<PathBuf> {
     Ok(exe)
 }
 
+/// Lets the Windows installer and uninstaller see that Flowie is running, so they ask to quit it first
+/// (`AppMutex` in `assets/windows/flowie.iss`). Windows releases the mutex when the process exits.
+#[cfg(target_os = "windows")]
+pub fn hold_running_mutex() {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name: Vec<u16> = "FlowieRunning\0".encode_utf16().collect();
+    // SAFETY: `name` is NUL-terminated and outlives the call; the handle is kept open on purpose.
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+}
+
 pub fn choose_display(app: gpui::Application) -> gpui::Application {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if std::env::var_os("FLOWIE_X11").is_some_and(|v| !v.is_empty() && v != "0") {

@@ -175,7 +175,11 @@ fn render_downloads(version: &str, github_repository: &str) -> String {
             vec![badge("Apple silicon", ".dmg", "apple", file("macos-arm64.dmg")), badge("Intel", ".dmg", "apple", file("macos-x64.dmg"))],
             mac_other,
         ),
-        ("**Windows** 10 / 11<br>Preview / 预览", vec![badge("Windows x64", ".zip", "", file("windows-x64.zip"))], vec![]),
+        (
+            "**Windows** 10 / 11<br>Preview / 预览",
+            vec![badge("Windows x64", "Installer", "", file("windows-x64-setup.exe"))],
+            vec![badge("Portable", ".zip", "", file("windows-x64.zip"))],
+        ),
         (
             "**Linux** glibc 2.35+<br>Preview / 预览",
             vec![badge("x86_64", "AppImage", "linux", file("linux-x86_64.AppImage"))],
@@ -256,7 +260,9 @@ mod tests {
         let rendered = render_notes("1.2.3", "EN", "ZH", true, "wesleyel/flowie");
         assert!(rendered.starts_with("## Downloads / 下载"));
         assert!(rendered.find("SHA256SUMS.txt").unwrap() < rendered.find("\nEN\n").unwrap());
-        for suffix in ["macos-arm64.dmg", "macos-x64.dmg", "windows-x64.zip", "linux-x86_64.AppImage", "linux-x86_64.tar.gz"] {
+        for suffix in
+            ["macos-arm64.dmg", "macos-x64.dmg", "windows-x64-setup.exe", "windows-x64.zip", "linux-x86_64.AppImage", "linux-x86_64.tar.gz"]
+        {
             let link = format!("](https://github.com/wesleyel/flowie/releases/download/v1.2.3/Flowie-1.2.3-{suffix})");
             assert_eq!(rendered.matches(&link).count(), 1, "{suffix}");
         }

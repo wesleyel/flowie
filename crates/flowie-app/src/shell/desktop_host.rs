@@ -774,6 +774,9 @@ pub fn run_desktop() {
         },
     };
 
+    #[cfg(target_os = "windows")]
+    desktop::hold_running_mutex();
+
     let (save_err_tx, save_err_rx) = futures::channel::mpsc::unbounded::<Option<String>>();
     let err_tx = save_err_tx.clone();
     // Read the outline on its own thread while the app, its fonts and the platform start up;

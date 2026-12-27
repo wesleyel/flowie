@@ -7,7 +7,8 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-const RELEASE_SUFFIXES: &[&str] = &["macos-arm64.dmg", "macos-x64.dmg", "windows-x64.zip", "linux-x86_64.tar.gz", "linux-x86_64.AppImage"];
+const RELEASE_SUFFIXES: &[&str] =
+    &["macos-arm64.dmg", "macos-x64.dmg", "windows-x64-setup.exe", "windows-x64.zip", "linux-x86_64.tar.gz", "linux-x86_64.AppImage"];
 
 /// Verifies all expected desktop release assets in `dir` for `version` and writes `SHA256SUMS.txt`.
 pub fn generate_release_sums(dir: &Path, version: &str) -> Result<()> {

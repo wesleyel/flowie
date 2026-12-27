@@ -61,7 +61,7 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 brew install --cask wesleyel/tap/flowie
 ```
 
-- **Windows 10/11（x64 预览版）与 Linux（x86_64 预览版）**：前往 [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) 或[官网下载页](https://flowie.org/zh-cn/download/)下载压缩包、AppImage 或 `.tar.gz`。
+- **Windows 10/11（x64 预览版）与 Linux（x86_64 预览版）**：前往 [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) 或[官网下载页](https://flowie.org/zh-cn/download/)下载 Windows 安装包、AppImage 或 `.tar.gz`。
 - **自建同步服务器（Docker / GHCR）**：
 
 ```bash

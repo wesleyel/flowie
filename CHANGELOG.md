@@ -41,6 +41,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
 - **iOS**
   - **Progress and counts**: Headings show how many of their to-dos are done, and a folded bullet shows how many children it hides. Tap the number to unfold it.
+- **Windows**
+  - **Installer**: Set Flowie up without an administrator account, open it from the Start menu, and double-click `.flowie` packages to import them. Updates keep the installed copy current, and uninstalling leaves your outline in place. The portable zip is still available.
 
 ### Changed
 

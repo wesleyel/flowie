@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 
 use crate::smoke;
-use crate::{command_exists, git_output, set_mode, workspace_version, TempDirGuard};
+use crate::{command_exists, find_in_path, git_output, set_mode, workspace_version, TempDirGuard};
 
 const APP_ID: &str = "flowie.spokey.cn";
 const LINUX_BUNDLED_LIBS: &[&str] = &["libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libxcb-xkb.so.1"];
@@ -475,16 +475,60 @@ fn package_windows(root: &Path, binary: &Path, outdir_in: &Path, smoke_test: boo
     let zip_path = outdir.join(format!("Flowie-{version}-windows-x64.zip"));
     let _ = fs::remove_file(&zip_path);
     compress_windows_zip(&stage, &zip_path)?;
+    let setup_path = build_windows_setup(root, &stage, &outdir, &version)?;
 
     if smoke_test {
         let smoke_dir = workdir.path.join("smoke");
         fs::create_dir_all(&smoke_dir)?;
         expand_windows_zip(&zip_path, &smoke_dir)?;
         smoke::run_quiet(&smoke_dir.join("Flowie/Flowie.exe"))?;
+        let setup = setup_path.as_deref().context("missing Windows installer (Inno Setup 6 is required for --smoke-test)")?;
+        smoke_test_windows_setup(setup, &workdir.path.join("installed"))?;
     }
 
     println!("{}", zip_path.display());
+    if let Some(setup) = setup_path {
+        println!("{}", setup.display());
+    }
     Ok(())
+}
+
+/// Compiles `assets/windows/flowie.iss`, or returns `None` when Inno Setup isn't installed.
+fn build_windows_setup(root: &Path, stage: &Path, outdir: &Path, version: &str) -> Result<Option<PathBuf>> {
+    let Some(iscc) = find_iscc() else {
+        eprintln!("package: Inno Setup (ISCC.exe) not found, skipping the Windows installer");
+        return Ok(None);
+    };
+    let name = format!("Flowie-{version}-windows-x64-setup");
+    let setup = outdir.join(format!("{name}.exe"));
+    let _ = fs::remove_file(&setup);
+    // Test versions such as 1.3.0-test.0a1b2c3d aren't SemVer releases, so only the numeric part is used.
+    let file_version = version.split('-').next().unwrap_or(version);
+    run_status(
+        Command::new(iscc)
+            .arg("/Qp")
+            .arg(format!("/DAppVersion={version}"))
+            .arg(format!("/DFileVersion={file_version}"))
+            .arg(format!("/DStageDir={}", plain_windows_path(stage)))
+            .arg(format!("/O{}", plain_windows_path(outdir)))
+            .arg(format!("/F{name}"))
+            .arg(plain_windows_path(&root.join("assets/windows/flowie.iss"))),
+        "ISCC",
+    )?;
+    if !setup.is_file() {
+        bail!("ISCC produced no {}", setup.display());
+    }
+    Ok(Some(setup))
+}
+
+fn find_iscc() -> Option<PathBuf> {
+    if let Some(iscc) = env_non_empty("ISCC") {
+        return Some(PathBuf::from(iscc));
+    }
+    find_in_path("ISCC").or_else(|| {
+        let program_files = env_non_empty("ProgramFiles(x86)")?;
+        Some(Path::new(&program_files).join("Inno Setup 6").join("ISCC.exe")).filter(|p| p.is_file())
+    })
 }
 
 /// `canonicalize` returns `\\?\C:\…` paths on Windows. PowerShell takes the `?` for a wildcard and other tools
@@ -492,6 +536,51 @@ fn package_windows(root: &Path, binary: &Path, outdir_in: &Path, smoke_test: boo
 fn plain_windows_path(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text).replace('/', r"\")
+}
+
+/// Installs, updates over a running `mcp` helper (the in-app update path) and uninstalls again.
+fn smoke_test_windows_setup(setup: &Path, dir: &Path) -> Result<()> {
+    let dir_arg = format!("/DIR={}", plain_windows_path(dir));
+    let run_setup = |extra: &[&str], label: &str| {
+        let mut cmd = Command::new(setup);
+        cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).arg(&dir_arg).args(extra);
+        run_with_timeout(&mut cmd, Duration::from_secs(120), label)
+    };
+    let exe = dir.join("Flowie.exe");
+    // The in-app updater recognizes an installed copy by this file.
+    let uninstaller = dir.join("unins000.exe");
+
+    run_setup(&[], "Windows installer")?;
+    if !uninstaller.is_file() {
+        bail!("the installer left no {}", uninstaller.display());
+    }
+    smoke::run_quiet(&exe)?;
+    run_checked_quiet("reg", &["query", r"HKCU\Software\Classes\Flowie.Package\shell\open\command"], None)?;
+
+    let helper = Command::new(&exe).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().context("starting an mcp helper")?;
+    let mut helper = ChildGuard(Some(helper));
+    thread::sleep(Duration::from_secs(1));
+    if !helper.is_alive()? {
+        bail!("the mcp helper exited before the update could be tested");
+    }
+    run_setup(&["/FORCECLOSEAPPLICATIONS"], "Windows installer over a running helper")?;
+    helper.kill_and_wait();
+    smoke::run_quiet(&exe)?;
+
+    run_with_timeout(
+        Command::new(&uninstaller).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]),
+        Duration::from_secs(120),
+        "uninstaller",
+    )?;
+    // The uninstaller finishes from a temporary copy of itself.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while exe.exists() {
+        if Instant::now() >= deadline {
+            bail!("{} is still there after uninstalling", exe.display());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 fn compress_windows_zip(stage_dir: &Path, dest_zip: &Path) -> Result<()> {
@@ -981,9 +1070,20 @@ mod tests {
     }
 
     #[test]
-    fn strips_verbatim_prefix_for_windows_tools() {
+    fn strips_verbatim_prefix_for_inno_setup() {
         assert_eq!(plain_windows_path(Path::new(r"\\?\D:\a\flowie\dist")), r"D:\a\flowie\dist");
-        assert_eq!(plain_windows_path(Path::new("D:/a/assets/AppIcon.ico")), r"D:\a\assets\AppIcon.ico");
+        assert_eq!(plain_windows_path(Path::new("D:/a/assets/windows/flowie.iss")), r"D:\a\assets\windows\flowie.iss");
+    }
+
+    #[test]
+    fn installer_script_matches_the_app() {
+        let root = crate::repo_root();
+        let script = fs::read_to_string(root.join("assets/windows/flowie.iss")).unwrap();
+        assert!(script.starts_with('\u{feff}'), "ISCC needs the BOM to read the Chinese texts");
+        // Changing the ID would make Windows and winget treat updates as a second app.
+        assert!(script.contains("AppId={{69D14BEE-EAFF-4FE4-B125-071922C2D90F}"));
+        let platform = fs::read_to_string(root.join("crates/flowie-ui/src/platform/desktop/mod.rs")).unwrap();
+        assert!(script.contains("AppMutex=FlowieRunning") && platform.contains("\"FlowieRunning\\0\""));
     }
 
     #[test]

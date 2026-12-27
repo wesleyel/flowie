@@ -61,7 +61,7 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 brew install --cask wesleyel/tap/flowie
 ```
 
-- **Windows 10/11 (x64 preview) & Linux (x86_64 preview)**: download the portable zip, AppImage, or `.tar.gz` from [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) or the [Downloads page](https://flowie.org/download/).
+- **Windows 10/11 (x64 preview) & Linux (x86_64 preview)**: download the Windows package, AppImage, or `.tar.gz` from [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) or the [Downloads page](https://flowie.org/download/).
 - **Self-hosted sync server (Docker / GHCR)**:
 
 ```bash

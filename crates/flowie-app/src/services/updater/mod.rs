@@ -24,6 +24,16 @@ use flowie_ui::platform::{self, UpdateKind};
 use gpui::{App, Context, Entity, EventEmitter, Task};
 use serde::Deserialize;
 
+/// How the running copy was installed, which decides the package that can update it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallKind {
+    /// A Mac app, a portable Windows folder or an unpacked Linux archive: files are replaced in place.
+    Archive,
+    AppImage,
+    /// Installed by the Windows installer, which also does the update so Windows keeps the right version.
+    WindowsInstaller,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateAsset {
     pub name: String,
@@ -119,6 +129,7 @@ struct ManifestAssets {
     macos_x64: Option<ManifestAsset>,
     macos: Option<ManifestAsset>,
     windows_x64: Option<ManifestAsset>,
+    windows_x64_setup: Option<ManifestAsset>,
     linux_appimage: Option<ManifestAsset>,
     linux_tar_gz: Option<ManifestAsset>,
 }
@@ -213,7 +224,7 @@ pub fn parse_manifest_json(
     include_prereleases: bool,
     os: Os,
     arch: &str,
-    is_appimage: bool,
+    install: InstallKind,
 ) -> Result<Option<UpdateRelease>, String> {
     let manifest: RawManifest = serde_json::from_str(raw).map_err(|e| format!("invalid update manifest: {e}"))?;
     let is_pre = manifest.prerelease || manifest.version.contains('-');
@@ -230,9 +241,11 @@ pub fn parse_manifest_json(
             "x86_64" => manifest.assets.macos_x64.or(manifest.assets.macos),
             _ => manifest.assets.macos,
         },
+        // Without an installer in the release, replacing Flowie.exe still updates an installed copy.
+        Os::Windows if install == InstallKind::WindowsInstaller => manifest.assets.windows_x64_setup.or(manifest.assets.windows_x64),
         Os::Windows => manifest.assets.windows_x64,
         Os::Linux => {
-            if is_appimage {
+            if install == InstallKind::AppImage {
                 manifest.assets.linux_appimage.or(manifest.assets.linux_tar_gz)
             } else {
                 manifest.assets.linux_tar_gz.or(manifest.assets.linux_appimage)
@@ -514,29 +527,39 @@ mod tests {
                 "macos_arm64": { "name": "Flowie-1.3.0-rc.1-macos-arm64.dmg", "url": "https://media.flowie.org/a-arm64.dmg", "sha256": "abc", "size": 100 },
                 "macos_x64": { "name": "Flowie-1.3.0-rc.1-macos-x64.dmg", "url": "https://media.flowie.org/a-x64.dmg", "sha256": "abd", "size": 110 },
                 "windows_x64": { "name": "Flowie-1.3.0-rc.1-windows-x64.zip", "url": "https://media.flowie.org/w.zip", "sha256": "def", "size": 200 },
+                "windows_x64_setup": { "name": "Flowie-1.3.0-rc.1-windows-x64-setup.exe", "url": "https://media.flowie.org/w-setup.exe", "sha256": "dee", "size": 210 },
                 "linux_appimage": { "name": "Flowie-1.3.0-rc.1-linux-x86_64.AppImage", "url": "https://media.flowie.org/l.AppImage", "sha256": "ghi", "size": 300 },
                 "linux_tar_gz": { "name": "Flowie-1.3.0-rc.1-linux-x86_64.tar.gz", "url": "https://media.flowie.org/l.tar.gz", "sha256": "jkl", "size": 400 }
             }
         }"####;
 
-        assert_eq!(parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap(), None);
+        assert_eq!(parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", InstallKind::Archive).unwrap(), None);
 
-        let mac_arm = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "aarch64", false).unwrap().unwrap();
+        let mac_arm = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "aarch64", InstallKind::Archive).unwrap().unwrap();
         assert_eq!(mac_arm.version, "1.3.0-rc.1");
         assert_eq!(mac_arm.localized_notes("zh-CN"), "### 新增\n- 更快");
         assert_eq!(mac_arm.localized_notes("en"), "### Added\n- Fast");
         assert_eq!(mac_arm.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-macos-arm64.dmg");
 
-        let mac_x64 = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "x86_64", false).unwrap().unwrap();
+        let mac_x64 = parse_manifest_json(raw, "1.2.2", true, Os::Mac, "x86_64", InstallKind::Archive).unwrap().unwrap();
         assert_eq!(mac_x64.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-macos-x64.dmg");
 
-        let appimage = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", true).unwrap().unwrap();
+        let portable = parse_manifest_json(raw, "1.2.2", true, Os::Windows, "x86_64", InstallKind::Archive).unwrap().unwrap();
+        assert_eq!(portable.asset.unwrap().name, "Flowie-1.3.0-rc.1-windows-x64.zip");
+        let installed = parse_manifest_json(raw, "1.2.2", true, Os::Windows, "x86_64", InstallKind::WindowsInstaller).unwrap().unwrap();
+        assert_eq!(installed.asset.unwrap().name, "Flowie-1.3.0-rc.1-windows-x64-setup.exe");
+        let no_setup = raw.replace("windows_x64_setup", "other");
+        let installed =
+            parse_manifest_json(&no_setup, "1.2.2", true, Os::Windows, "x86_64", InstallKind::WindowsInstaller).unwrap().unwrap();
+        assert_eq!(installed.asset.unwrap().name, "Flowie-1.3.0-rc.1-windows-x64.zip");
+
+        let appimage = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", InstallKind::AppImage).unwrap().unwrap();
         assert_eq!(appimage.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-linux-x86_64.AppImage");
 
-        let targz = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", false).unwrap().unwrap();
+        let targz = parse_manifest_json(raw, "1.2.2", true, Os::Linux, "x86_64", InstallKind::Archive).unwrap().unwrap();
         assert_eq!(targz.asset.as_ref().unwrap().name, "Flowie-1.3.0-rc.1-linux-x86_64.tar.gz");
 
-        assert_eq!(parse_manifest_json(raw, "1.3.0", true, Os::Mac, "aarch64", false).unwrap(), None);
+        assert_eq!(parse_manifest_json(raw, "1.3.0", true, Os::Mac, "aarch64", InstallKind::Archive).unwrap(), None);
     }
 
     #[test]
@@ -547,9 +570,9 @@ mod tests {
                 "macos": { "name": "Flowie-1.2.3-macos.zip", "url": "https://media.flowie.org/a.zip", "sha256": "abc", "size": 100 }
             }
         }"####;
-        let mac_arm = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap().unwrap();
+        let mac_arm = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", InstallKind::Archive).unwrap().unwrap();
         assert_eq!(mac_arm.asset.as_ref().unwrap().name, "Flowie-1.2.3-macos.zip");
-        let mac_x64 = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "x86_64", false).unwrap().unwrap();
+        let mac_x64 = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "x86_64", InstallKind::Archive).unwrap().unwrap();
         assert_eq!(mac_x64.asset.as_ref().unwrap().name, "Flowie-1.2.3-macos.zip");
     }
 
@@ -589,7 +612,7 @@ mod tests {
             ],
             "assets": {}
         }"####;
-        let rel = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", false).unwrap().unwrap();
+        let rel = parse_manifest_json(raw, "1.2.2", false, Os::Mac, "aarch64", InstallKind::Archive).unwrap().unwrap();
         let versions: Vec<&str> = rel.history.iter().map(|h| h.version.as_str()).collect();
         assert_eq!(versions, vec!["1.3.0", "1.2.3"]);
     }

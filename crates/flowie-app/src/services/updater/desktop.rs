@@ -8,11 +8,22 @@ use flowie_sync::http;
 use flowie_ui::platform::{UpdateKind, OS};
 use sha2::{Digest, Sha256};
 
-use super::{parse_app_store_lookup_json, parse_manifest_json, UpdateAsset, UpdateRelease};
+use super::{parse_app_store_lookup_json, parse_manifest_json, InstallKind, UpdateAsset, UpdateRelease};
 
 const R2_BASE: &str = "https://media.flowie.org/updates";
 const SITE_BASE: &str = "https://flowie.org/updates";
 const ITUNES_LOOKUP_BASE: &str = "https://itunes.apple.com/lookup?id=6835913837";
+
+fn install_kind() -> InstallKind {
+    if std::env::var_os("APPIMAGE").is_some() {
+        InstallKind::AppImage
+    } else if cfg!(target_os = "windows") && std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").is_file()) {
+        // Inno Setup puts its uninstaller next to Flowie.exe.
+        InstallKind::WindowsInstaller
+    } else {
+        InstallKind::Archive
+    }
+}
 
 pub fn fetch_latest_release(
     running_version: &str,
@@ -56,13 +67,12 @@ pub fn fetch_latest_release(
     };
 
     let mut last_err = String::new();
-    let is_appimage = std::env::var_os("APPIMAGE").is_some();
+    let install = install_kind();
 
     for url in candidates {
         match agent.get(&url).set("User-Agent", "flowie-desktop-updater").call() {
             Ok(resp) => match resp.into_string() {
-                Ok(body) => match parse_manifest_json(&body, running_version, include_prereleases, OS, std::env::consts::ARCH, is_appimage)
-                {
+                Ok(body) => match parse_manifest_json(&body, running_version, include_prereleases, OS, std::env::consts::ARCH, install) {
                     Ok(res) => return Ok(res),
                     Err(err) => last_err = err,
                 },
@@ -369,6 +379,35 @@ fn install_and_relaunch(archive_path: &Path, workdir: &Path) -> Result<(), Strin
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if archive_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        // The installer can only run once Flowie has quit, and `workdir` is gone by then.
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("flowie-setup-{pid}"));
+        fs::create_dir_all(&dir).map_err(|e| format!("couldn't create installer dir: {e}"))?;
+        let setup = dir.join("Flowie-setup.exe");
+        fs::copy(archive_path, &setup).map_err(|e| format!("couldn't keep the installer: {e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("couldn't locate executable: {e}"))?;
+        let quote = |path: &Path| path.to_string_lossy().replace('\'', "''");
+        // Forcing apps closed only reaches `Flowie.exe mcp` helpers, which lock the file. Flowie starts again
+        // even when the installer fails, which leaves the old version in place.
+        let script = format!(
+            "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+             Start-Process -Wait -FilePath '{setup}' \
+             -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/FORCECLOSEAPPLICATIONS'; \
+             Start-Process -FilePath '{exe}'; \
+             Remove-Item -Recurse -Force -LiteralPath '{dir}'",
+            setup = quote(&setup),
+            exe = quote(&exe),
+            dir = quote(&dir),
+        );
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("couldn't start the installer: {e}"))?;
+        return Ok(());
+    }
 
     let stage = workdir.join("stage");
     fs::create_dir_all(&stage).map_err(|e| format!("couldn't create staging dir: {e}"))?;

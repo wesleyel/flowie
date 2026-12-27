@@ -66,12 +66,13 @@ cargo xtask package --platform <macos-arm64|macos-x64|windows-x64|linux-x64> [--
 ```
 
 - **macOS (`macos-arm64` / `macos-x64`)**: verifies Mach-O slice via `lipo`, wraps `Flowie.app` with `Info.plist` metadata + `plutil -lint`, signs/notarizes into `Flowie-<version>-macos-<arch>.dmg`, and with `--smoke-test` mounts the DMG, verifies `codesign`, runs `smoke-mcp`, launches with a temporary `FLOWIE_DB`, and tests `--background`.
-- **Windows (`windows-x64`)**: stages `Flowie.exe` + `LICENSE`, archives `Flowie-<version>-windows-x64.zip` via `pwsh`/`powershell`, and with `--smoke-test` extracts and runs `smoke-mcp`.
+- **Windows (`windows-x64`)**: stages `Flowie.exe` + `LICENSE`, archives `Flowie-<version>-windows-x64.zip` via `pwsh`/`powershell`, and (when Inno Setup 6 is installed) compiles [`assets/windows/flowie.iss`](../assets/windows/flowie.iss) into the per-user `Flowie-<version>-windows-x64-setup.exe`. `--smoke-test` requires the installer: it runs `smoke-mcp` on the extracted zip, then installs, updates over a running `mcp` helper and uninstalls.
 - **Linux (`linux-x64`)**: validates desktop/MIME metadata when validators are present, packages `.tar.gz` and (when `appimagetool` + `patchelf` exist) `.AppImage` with bundled `xkbcommon` libs, and with `--smoke-test` verifies both archives plus `ldd` rpath resolution inside the extracted AppImage.
 - **Environment**:
   - `FLOWIE_VERSION` (output filename version, defaults to `Cargo.toml` version)
   - `FLOWIE_MARKETING_VERSION`, `FLOWIE_BUILD_NUMBER` (macOS `Info.plist`)
   - macOS signing/notarization: `APPLE_DEVELOPER_ID_CERTIFICATE_P12`, `APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`, `APPLE_NOTARY_API_KEY`, or local `APPLE_SIGN_IDENTITY` + `APPLE_NOTARY_PROFILE`
+  - Windows: `ISCC` (path to `ISCC.exe` when it's not on `PATH` or in `Program Files (x86)\Inno Setup 6`)
   - Linux: `APPIMAGETOOL`, `ARCH`
 
 ### `bundle-macos`
@@ -104,7 +105,7 @@ cargo xtask bundle-linux <binary> [outdir]
 
 ### `checksum`
 
-Verify all five desktop release archives (`macos-arm64.dmg`, `macos-x64.dmg`, `windows-x64.zip`, `linux-x86_64.tar.gz`, `linux-x86_64.AppImage`) for `<version>` inside `<dir>` and write `<dir>/SHA256SUMS.txt`.
+Verify all six desktop release packages (`macos-arm64.dmg`, `macos-x64.dmg`, `windows-x64-setup.exe`, `windows-x64.zip`, `linux-x86_64.tar.gz`, `linux-x86_64.AppImage`) for `<version>` inside `<dir>` and write `<dir>/SHA256SUMS.txt`.
 
 ```bash
 cargo xtask checksum --version <version> <dir>

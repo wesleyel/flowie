@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Outline**
+  - **Accurate to-do progress**: The number of finished to-dos beside a bullet no longer comes up short after you move bullets that contain a mirror of their own parent.
+
 ## [1.3.0-rc.1] - 2026-12-27
 
 ### Added

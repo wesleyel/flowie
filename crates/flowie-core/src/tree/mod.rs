@@ -2242,10 +2242,9 @@ mod tests {
         lb.sort();
         assert_eq!(la, lb);
         // What `t` remembers from the last check must equal counting from scratch.
-        let looped = mirrors_loop(t);
         for id in t.nodes().map(|n| n.id).chain([ROOT]) {
             let (kept, counted) = (t.todos_below(id), fresh.todos_below(id));
-            assert!(looped || kept == counted, "{kept:?} != {counted:?}");
+            assert_eq!(kept, counted);
             assert_eq!(t.child_count(id, true), fresh.child_count(id, true));
         }
     }

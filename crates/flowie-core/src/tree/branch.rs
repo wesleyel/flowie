@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use super::{BlockKind, Node, NodeId, NodeIdMap, Tree, ROOT};
+use super::{BlockKind, Node, NodeId, NodeIdMap, NodeIdSet, Tree, ROOT};
 
 /// The to-dos below a bullet, at any depth. Mirrors count as what they show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -66,19 +66,29 @@ impl Tree {
             return *known;
         }
         // A branch being summed counts as empty if it turns up below itself, which only
-        // mirrors that arrived from another device can cause.
+        // mirrors that arrived from another device can cause. The sums that leaves short
+        // depend on where counting started, so they only serve this call.
+        let mut unsettled = NodeIdSet::default();
+        unsettled.insert(id);
         todos.insert(id, TodoCount::default());
-        let mut stack = vec![(id, children.iter(), TodoCount::default())];
+        let mut stack = vec![(id, children.iter(), TodoCount::default(), false)];
         loop {
-            let (branch, rest, sum) = stack.last_mut().expect("the asked branch ends the loop");
+            let (branch, rest, sum, short) = stack.last_mut().expect("the asked branch ends the loop");
             let Some(&child) = rest.next() else {
-                let (branch, sum) = (*branch, *sum);
+                let (branch, sum, short) = (*branch, *sum, *short);
                 todos.insert(branch, sum);
-                stack.pop();
-                match stack.last_mut() {
-                    Some((_, _, above)) => above.add(sum),
-                    None => return sum,
+                if !short {
+                    unsettled.remove(&branch);
                 }
+                stack.pop();
+                let Some((_, _, above, above_short)) = stack.last_mut() else {
+                    for branch in unsettled {
+                        todos.remove(&branch);
+                    }
+                    return sum;
+                };
+                above.add(sum);
+                *above_short |= short;
                 continue;
             };
             let node = self.node_real(child);
@@ -92,9 +102,11 @@ impl Tree {
             }
             if let Some(known) = todos.get(&source.id) {
                 sum.add(*known);
+                *short |= unsettled.contains(&source.id);
             } else {
+                unsettled.insert(source.id);
                 todos.insert(source.id, TodoCount::default());
-                stack.push((source.id, below.iter(), TodoCount::default()));
+                stack.push((source.id, below.iter(), TodoCount::default(), false));
             }
         }
     }
@@ -176,6 +188,23 @@ mod tests {
         let id = t.create_at(parent, usize::MAX, text);
         t.set_kind(id, BlockKind::Todo);
         id
+    }
+
+    #[test]
+    fn a_count_cut_short_by_a_loop_is_not_remembered() {
+        let mut t = Tree::new();
+        let a = t.create_at(ROOT, 0, "a");
+        let b = t.create_at(a, 0, "b");
+        todo(&mut t, a, "task");
+        // Another device put a mirror of `a` below `a` itself.
+        let mut mirror = Node::new(NodeId::random(), b, "a0".into());
+        mirror.mirror = a;
+        t.apply_remote([crate::tree::Remote::Put(mirror)]);
+        assert_eq!(t.todos_below(a), count(0, 1));
+        // Once `b` is out, it shows all of `a` through the mirror.
+        assert!(t.move_to(b, ROOT, 1));
+        assert_eq!((t.todos_below(a), t.todos_below(b)), (count(0, 1), count(0, 1)));
+        assert_eq!(t.todos_below(ROOT), count(0, 2));
     }
 
     #[test]

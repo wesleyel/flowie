@@ -463,7 +463,7 @@ fn package_windows(root: &Path, binary: &Path, outdir_in: &Path, smoke_test: boo
         bail!("Windows binary not found: {}", binary.display());
     }
     fs::create_dir_all(outdir_in)?;
-    let outdir = outdir_in.canonicalize()?;
+    let outdir = PathBuf::from(plain_windows_path(&outdir_in.canonicalize()?));
     let version = env_non_empty("FLOWIE_VERSION").unwrap_or(workspace_version(root)?);
 
     let workdir = TempDirGuard::new("flowie-package-windows")?;
@@ -487,10 +487,17 @@ fn package_windows(root: &Path, binary: &Path, outdir_in: &Path, smoke_test: boo
     Ok(())
 }
 
+/// `canonicalize` returns `\\?\C:\…` paths on Windows. PowerShell takes the `?` for a wildcard and other tools
+/// may not accept the prefix either.
+fn plain_windows_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text).replace('/', r"\")
+}
+
 fn compress_windows_zip(stage_dir: &Path, dest_zip: &Path) -> Result<()> {
     let shell = find_pwsh().context("pwsh or powershell is required to package Windows zip")?;
     let script = format!(
-        "$PSNativeCommandUseErrorActionPreference = $true; Compress-Archive -Path '{}' -DestinationPath '{}'",
+        "$PSNativeCommandUseErrorActionPreference = $true; Compress-Archive -LiteralPath '{}' -DestinationPath '{}'",
         ps_escape(&stage_dir.display().to_string()),
         ps_escape(&dest_zip.display().to_string()),
     );
@@ -500,7 +507,7 @@ fn compress_windows_zip(stage_dir: &Path, dest_zip: &Path) -> Result<()> {
 fn expand_windows_zip(zip_path: &Path, dest_dir: &Path) -> Result<()> {
     let shell = find_pwsh().context("pwsh or powershell is required to expand Windows zip")?;
     let script = format!(
-        "$PSNativeCommandUseErrorActionPreference = $true; Expand-Archive -Path '{}' -DestinationPath '{}'",
+        "$PSNativeCommandUseErrorActionPreference = $true; Expand-Archive -LiteralPath '{}' -DestinationPath '{}'",
         ps_escape(&zip_path.display().to_string()),
         ps_escape(&dest_dir.display().to_string()),
     );
@@ -971,6 +978,12 @@ mod tests {
             assert!(plist.contains("<key>public.filename-extension</key><array><string>flowie</string></array>"));
         }
         assert!(!render_info_plist("Helper", APP_ID, "1.2.4", None).contains("CFBundleURLTypes"));
+    }
+
+    #[test]
+    fn strips_verbatim_prefix_for_windows_tools() {
+        assert_eq!(plain_windows_path(Path::new(r"\\?\D:\a\flowie\dist")), r"D:\a\flowie\dist");
+        assert_eq!(plain_windows_path(Path::new("D:/a/assets/AppIcon.ico")), r"D:\a\assets\AppIcon.ico");
     }
 
     #[test]

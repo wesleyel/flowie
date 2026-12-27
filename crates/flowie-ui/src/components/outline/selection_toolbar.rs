@@ -221,7 +221,8 @@ fn toolbar_cell<T: Clone + 'static>(
                     .child(key),
             )
         })
-        .when(active, |d| {
+        // The key sits where the underline would be.
+        .when(active && key.is_none(), |d| {
             let bar_color = if enabled { theme.colors.accent } else { theme.colors.accent.opacity(0.4) };
             d.child(
                 div()

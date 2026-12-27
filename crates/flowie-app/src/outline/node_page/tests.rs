@@ -4299,6 +4299,42 @@ fn the_formula_field_opens_at_its_end_beside_the_formula(cx: &mut TestAppContext
     });
 }
 
+/// A formula in the last row scrolls up until its bar fits below, and a formula has no format bar.
+#[gpui::test]
+fn the_formula_bar_gets_room_below_the_last_row(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        for i in 0..40 {
+            s.ws.tree.create_at(ROOT, i, "row");
+        }
+        let row = s.ws.tree.create_at(ROOT, 40, "last $x$");
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(500.)));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 5, window, cx));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.set_edit_only(Some(Edit { sel: 5..8, ..Edit::new(Target::Text(row), 5) }), cx);
+        p.toggle_format_bar(window, cx);
+        assert_eq!(p.toolbar_open(), None);
+        p.open_math_bar(p.capsule_for_raw(Target::Text(row), 6, cx).unwrap(), window, cx);
+    });
+    for _ in 0..8 {
+        page.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    page.read_with(cx, |p, cx| {
+        let anchor = p.math_bar_anchor(cx).expect("the formula is on screen");
+        let bar = gpui::px(40.);
+        assert!(matches!(anchor.place(gpui::px(240.), bar, gpui::px(4.)), Some((_, false))), "{anchor:?}");
+    });
+}
+
 #[gpui::test]
 fn pending_styles_survive_a_cancelled_composition(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler;

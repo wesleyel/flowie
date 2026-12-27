@@ -617,6 +617,10 @@ impl NodePage {
         if self.row_fully_on_screen(id) {
             return;
         }
+        // The list's own reveal knows nothing of the room the formula bar takes below the row.
+        if self.math_bar.is_some() && self.list_item(id).is_some_and(|ix| self.reveal_list_item_by_map(ix)) {
+            return;
+        }
         self.reveal(id);
     }
 

@@ -10,7 +10,7 @@ use gpui::{point, px, size, AnyElement, App, Bounds, Context, Pixels, Window};
 use crate::actions::{keymap, ActionId};
 use crate::page::{PageEvent, ShellOverlayActive};
 use flowie_ui::components::outline::selection_toolbar::{
-    selection_format_toolbar, SelectionToolbarItem, SelectionToolbarMetrics, SelectionToolbarPlacement,
+    selection_format_toolbar, SelectionToolbarItem, SelectionToolbarMetrics, SelectionToolbarPlacement, TOOLBAR_EDGE_MARGIN,
 };
 use flowie_ui::t;
 use flowie_ui::ui::anim::{EnterAnim, MotionFrame};
@@ -213,6 +213,11 @@ impl NodePage {
         if !self.edit_allows_inline_formatting(cx) || self.math_bar.is_some() || self.capsule_panel.is_some() {
             return;
         }
+        // Inside a formula there is nothing to format. An unseen bar must not take keys.
+        let Some((target, sel)) = self.edit.as_ref().map(|e| (e.target, e.sel.clone())) else { return };
+        if self.selection_formats(target, &sel, cx).is_none() {
+            return;
+        }
         self.close_inline();
         self.popover.close();
         self.selection_toolbar.show(self.edit.as_ref(), true);
@@ -406,7 +411,7 @@ impl NodePage {
         let keys = self.toolbar_open() == Some(true);
         let color = if keys { self.current_color(cx) } else { None };
         let theme = cx.theme();
-        let items: Vec<SelectionToolbarItem<SelectionToolbarAction>> = {
+        let mut items: Vec<SelectionToolbarItem<SelectionToolbarAction>> = {
             let cfg = self.config.read(cx).config();
             let colors = (0..COLOR_ACTIONS.len() as u8).map(Some).chain([None]).map(SelectionToolbarAction::Color);
             let extra = colors.chain([SelectionToolbarAction::Clear]).filter(|_| keys);
@@ -441,7 +446,12 @@ impl NodePage {
                 })
                 .collect()
         };
-        let metrics = SelectionToolbarMetrics::compute(theme.ui_scale, &items);
+        let mut metrics = SelectionToolbarMetrics::compute(theme.ui_scale, &items);
+        if keys && metrics.size.width + TOOLBAR_EDGE_MARGIN * 2. > window.viewport_size().width {
+            // A narrow window keeps the colors: the styles have shortcuts of their own.
+            items.drain(..SelectionToolbarAction::ALL.len());
+            metrics = SelectionToolbarMetrics::compute(theme.ui_scale, &items);
+        }
 
         let placement = if layout_rev == Some(revision) {
             let Some((first, last)) = self.selection_lines(&sel, cx) else {
@@ -452,7 +462,14 @@ impl NodePage {
             let list_vp = self.list.viewport_bounds();
             let (safe_top, safe_bottom) =
                 if list_vp.size.height > px(0.) { (list_vp.top(), list_vp.bottom()) } else { (px(0.), viewport.height) };
-            SelectionToolbarPlacement::resolve_lines(first, last, viewport, safe_top, safe_bottom, metrics.size)
+            SelectionToolbarPlacement::resolve_lines(first, last, viewport, safe_top, safe_bottom, metrics.size).or_else(|| {
+                // The bar reads keys, so it stays in sight even when the selection fills the page.
+                let origin = point(
+                    ((viewport.width - metrics.size.width) * 0.5).max(px(0.)).round(),
+                    (safe_bottom - TOOLBAR_EDGE_MARGIN - metrics.size.height).round(),
+                );
+                keys.then(|| SelectionToolbarPlacement { origin, bounds: Bounds::new(origin, metrics.size), above: true })
+            })
         } else if self.selection_toolbar.active_target == Some(target) {
             // Keep the bar steady for the single frame between an in-place format toggle and `on_painted`.
             self.selection_toolbar.last_placement

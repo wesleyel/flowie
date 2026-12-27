@@ -141,6 +141,19 @@ fn build_link_entries(
     entries
 }
 
+/// The query between a menu's trigger at `start` and the caret, or `None` once the text there
+/// no longer belongs to that menu.
+fn live_query(kind: InlineKind, start: usize, text: &str, caret: usize) -> Option<&str> {
+    let from = start + trigger_len(kind);
+    let trigger = text.get(start..from)?;
+    let query = text.get(from..caret)?;
+    let live = match kind {
+        InlineKind::Slash(c) | InlineKind::Tag(c) => trigger.starts_with(c) && !query.contains(char::is_whitespace),
+        InlineKind::Link => trigger == "[[" && !query.chars().any(flowie_core::markup::is_link_close_bracket),
+    };
+    live.then_some(query)
+}
+
 fn slash_entry_shortcut(exec: &InlineExec, cfg: &crate::config::AppConfig) -> Option<String> {
     match exec {
         InlineExec::Dispatch(bt) => {
@@ -160,7 +173,8 @@ fn local_template_vars() -> TemplateVars {
 }
 
 impl NodePage {
-    pub(super) fn close_inline(&mut self) {
+    pub(crate) fn close_inline(&mut self) {
+        self.inline_hidden = None;
         let was_link = self.inline.take().is_some_and(|i| i.kind == InlineKind::Link);
         self.inline_link_search = None;
         let mut cache = self.inline_cache.borrow_mut();
@@ -169,6 +183,13 @@ impl NodePage {
         if was_link {
             cache.clear();
         }
+    }
+
+    /// Hide a menu with no matches, remembering its trigger so [`Self::check_inline`] can restore it.
+    fn hide_inline(&mut self, cx: &App) {
+        let hidden = self.inline.clone().zip(self.inline_query(cx));
+        self.close_inline();
+        self.inline_hidden = hidden;
     }
 
     fn inline_query(&self, cx: &App) -> Option<String> {
@@ -661,6 +682,7 @@ impl NodePage {
 
     fn open_inline_at(&mut self, kind: InlineKind, node: NodeId, start: usize, cx: &mut Context<Self>) {
         self.inline_link_search = None;
+        self.inline_hidden = None;
         if kind == InlineKind::Link {
             self.inline_cache.borrow_mut().clear();
         }
@@ -669,7 +691,7 @@ impl NodePage {
         self.ensure_inline_link_search(cx);
         self.inline_entries_len = self.cached_inline_entries(cx).len();
         if self.inline_entries_len == 0 && kind != InlineKind::Link {
-            self.close_inline();
+            self.hide_inline(cx);
         }
     }
 
@@ -710,19 +732,7 @@ impl NodePage {
                     return;
                 }
             }
-            let valid = i_node == node
-                && caret >= from
-                && caret <= text.len()
-                && text.get(i_start..from).is_some_and(|t| match kind {
-                    InlineKind::Slash(c) => t.starts_with(c),
-                    InlineKind::Tag(c) => t.starts_with(c),
-                    InlineKind::Link => t == "[[",
-                })
-                && match kind {
-                    InlineKind::Link => !text[from..caret].chars().any(flowie_core::markup::is_link_close_bracket),
-                    _ => !text[from..caret].contains(char::is_whitespace),
-                };
-            if valid {
+            if i_node == node && live_query(kind, i_start, &text, caret).is_some() {
                 if let Some(i) = self.inline.as_mut() {
                     i.selected = 0;
                 }
@@ -730,11 +740,24 @@ impl NodePage {
                 self.ensure_inline_link_search(cx);
                 self.inline_entries_len = self.cached_inline_entries(cx).len();
                 if self.inline_entries_len == 0 && !matches!(self.inline.as_ref().map(|i| i.kind), Some(InlineKind::Link)) {
-                    self.close_inline();
+                    self.hide_inline(cx);
                 }
                 return;
             }
             self.close_inline();
+        } else if let Some((i, emptied_by)) = &self.inline_hidden {
+            let (kind, start) = (i.kind, i.start);
+            match live_query(kind, start, &text, caret).filter(|_| i.node == node) {
+                // Entries match by substring, so a longer query can't match either.
+                Some(query) if query.starts_with(emptied_by.as_str()) => {}
+                Some(_) => {
+                    self.open_inline_at(kind, node, start, cx);
+                    if self.inline.is_some() {
+                        return;
+                    }
+                }
+                None => self.inline_hidden = None,
+            }
         }
         let inserted_chars = inserted.chars().count();
         if inserted_chars == 0 || caret == 0 || caret > text.len() {

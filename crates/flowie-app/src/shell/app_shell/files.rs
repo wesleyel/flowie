@@ -51,7 +51,7 @@ impl AppShell {
             ph.node_page.update(cx, |np, cx| {
                 np.set_menu_target(None, cx);
                 np.popover.close();
-                np.inline = None;
+                np.close_inline();
                 np.popup_scroll = gpui::ScrollHandle::new();
             });
         });

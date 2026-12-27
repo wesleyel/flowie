@@ -4114,6 +4114,71 @@ fn template_notice_shortens_only_the_confirmation_not_the_slash_result(cx: &mut 
 }
 
 #[gpui::test]
+fn inline_menu_returns_when_a_non_matching_query_is_deleted(cx: &mut TestAppContext) {
+    use super::inline::InlineKind;
+
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        s.ws.tree.create_at(ROOT, 0, "#work");
+        let row = s.ws.tree.create_at(ROOT, 1, "");
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let page = cx.new(|cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
+    cx.add_window(|_, _| Root);
+    cx.run_until_parked();
+
+    page.update(cx, |p, cx| {
+        let kind = |p: &NodePage| p.inline.as_ref().map(|i| i.kind);
+        p.set_edit_only(Some(Edit::new(Target::Text(row), 0)), cx);
+        for (trigger, expected) in [("/", InlineKind::Slash('/')), ("#", InlineKind::Tag('#'))] {
+            p.replace_edit_text(0..0, trigger, false, cx);
+            assert_eq!(kind(p), Some(expected));
+            let all = p.inline_entries_len;
+            for at in 1..5 {
+                p.replace_edit_text(at..at, "z", false, cx);
+            }
+            assert_eq!(kind(p), None, "no entry matches");
+            for at in (2..5).rev() {
+                p.replace_edit_text(at..at + 1, "", false, cx);
+                assert_eq!(kind(p), None, "still no entry matches");
+            }
+            p.replace_edit_text(1..2, "", false, cx);
+            assert_eq!(kind(p), Some(expected), "back to the bare trigger");
+            assert_eq!(p.inline_entries_len, all);
+            p.replace_edit_text(0..1, "", false, cx);
+            assert_eq!(kind(p), None, "deleting the trigger closes the menu");
+        }
+
+        // Replacing the whole query brings the menu back too.
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "zzzz", false, cx);
+        p.replace_edit_text(1..5, "h", false, cx);
+        assert_eq!(kind(p), Some(InlineKind::Slash('/')));
+
+        // A dismissed menu stays closed.
+        p.close_inline();
+        p.replace_edit_text(1..2, "", false, cx);
+        assert_eq!(kind(p), None);
+
+        // A space ends the command, and a link can still start while the slash menu is hidden.
+        p.replace_edit_text(0..1, "", false, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "zz", false, cx);
+        p.replace_edit_text(3..3, " ", false, cx);
+        p.replace_edit_text(3..4, "", false, cx);
+        p.replace_edit_text(1..3, "", false, cx);
+        assert_eq!(kind(p), None);
+        p.replace_edit_text(0..1, "", false, cx);
+        p.replace_edit_text(0..0, "/", false, cx);
+        p.replace_edit_text(1..1, "zz", false, cx);
+        p.replace_edit_text(3..3, "[[", false, cx);
+        assert_eq!(kind(p), Some(InlineKind::Link));
+    });
+}
+
+#[gpui::test]
 fn slash_menu_lists_and_ranks_templates_and_inserts_in_single_undo_step(cx: &mut TestAppContext) {
     use super::inline::InlineExec;
 

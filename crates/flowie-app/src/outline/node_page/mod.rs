@@ -258,6 +258,9 @@ pub struct NodePage {
     pub menu_target: Option<NodeId>,
     pub(crate) drag_state: Option<structure::ActiveDragState>,
     pub inline: Option<Inline>,
+    /// A slash or tag menu hidden because nothing matched, with the query that emptied it.
+    /// It comes back when that query is shortened or changed into one that matches.
+    inline_hidden: Option<(Inline, String)>,
     inline_link_search: Option<inline::InlineLinkSearch>,
     pub inline_entries_len: usize,
     pub popup_scroll: ScrollHandle,
@@ -519,6 +522,7 @@ impl NodePage {
             menu_target: None,
             drag_state: None,
             inline: None,
+            inline_hidden: None,
             inline_link_search: None,
             inline_entries_len: 0,
             popup_scroll: ScrollHandle::new(),

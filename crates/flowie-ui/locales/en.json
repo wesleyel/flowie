@@ -450,7 +450,7 @@
       },
       "http": {
         "title": "HTTP transport",
-        "description": "Expose Flowie's MCP server over Streamable HTTP (/mcp) and legacy HTTP+SSE (/sse) without a separate bridge script.",
+        "description": "Expose Flowie's MCP server over Streamable HTTP (/mcp) and legacy HTTP+SSE (/sse).",
         "enabled": {
           "label": "Enable HTTP server",
           "hint": "Binds 127.0.0.1 only by default. Requires agent access above Off."

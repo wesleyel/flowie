@@ -414,7 +414,7 @@
       },
       "http": {
         "title": "HTTP 传输",
-        "description": "直接通过 Streamable HTTP（/mcp）和兼容旧版的 HTTP+SSE（/sse）提供 MCP 服务，无需再手搭中转脚本。",
+        "description": "通过 Streamable HTTP（/mcp）和兼容旧版的 HTTP+SSE（/sse）提供 MCP 服务。",
         "enabled": {
           "label": "启用 HTTP 服务",
           "hint": "默认仅监听 127.0.0.1（本机）。需开启只读或读写访问权限。"

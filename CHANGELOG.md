@@ -30,7 +30,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Pictures included**: bullets can point at images in the image folder, and adding, swapping or deleting pictures can ship in the same batch.
   - **Read outline images**: agents can inspect photos, screenshots and vector diagrams already inside your outline (including in read-only mode, without setting an image folder), automatically rendered and scaled to a comfortable size.
   - **Custom agent instructions**: add your own rules in Settings → Agent (such as which page to check first or when to ask before deleting); Flowie appends them to its default MCP instructions whenever agent access is enabled.
-  - **Built-in HTTP MCP server**: connect remote or local HTTP/SSE AI clients directly from Settings → Agent (with port selection, loopback-only default, optional remote access, and a copyable Bearer token) without running a separate bridge script.
+  - **Built-in HTTP MCP server**: connect remote or local HTTP/SSE AI clients directly from Settings → Agent (with port selection, loopback-only default, optional remote access, and a copyable Bearer token).
   - **Read, edit, write back**: reading a subtree to the agent can carry bullet identity, mirrors, folds and stars, so writing it back keeps them.
 - **Reading**
   - **Resize outline text**: use the keyboard to increase, decrease or reset text size without scaling the rest of the interface. In the Windows app, you can also hold Ctrl and turn the mouse wheel over the active outline.

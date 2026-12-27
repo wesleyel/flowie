@@ -401,12 +401,14 @@ impl PageHost {
     pub(crate) fn open_sidebar_page(&mut self, id: NodeId, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_sidebar_drawer(window, cx);
         self.navigate(PageRoute::Node(id), Some(window), cx);
+        self.sidebar.keep_place(&self.session.read(cx).ws.tree, id);
     }
 
     /// Re-run a saved search across the entire outline (Home / `ROOT`).
     pub(crate) fn run_saved_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_sidebar_drawer(window, cx);
         self.navigate(PageRoute::Node(ROOT), Some(window), cx);
+        self.sidebar.keep_place(&self.session.read(cx).ws.tree, ROOT);
         self.node_page.update(cx, |np, cx| np.search_for(&query, window, cx));
         cx.notify();
     }
@@ -2031,6 +2033,56 @@ mod tests {
             h.navigate(PageRoute::Trash, Some(window), cx);
             assert!(h.active_trash().unwrap().read(cx).body_motion.sample_at(0.0, false).is_settled());
         });
+    }
+
+    #[gpui::test]
+    fn sidebar_scrolls_to_a_page_opened_elsewhere_but_not_to_its_own_rows(cx: &mut gpui::TestAppContext) {
+        use crate::config::AppConfig;
+        use flowie_doc::Workspace;
+        use flowie_ui::platform;
+        use gpui::{px, size};
+
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            ThemeRegistry::with_custom(&[]).install(cx);
+        });
+        let mut tree = Tree::new();
+        let pages: Vec<NodeId> = (0..60)
+            .map(|ix| {
+                let page = tree.create_at(ROOT, ix, &format!("Page {ix}"));
+                tree.create_at(page, 0, "Child");
+                page
+            })
+            .collect();
+        tree.set_star(pages[59], "Page 59".into());
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_open = true;
+        let config = cx.new(|_| ConfigStore::new(cfg));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+        let (host, cx) = cx.add_window_view(|_, cx| PageHost::new(session, config, files, pages[0], HashMap::new(), false, None, cx));
+        cx.simulate_resize(size(px(1200.), px(640.)));
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            host.read_with(cx, |h, _| h.sidebar.scroll_handle().0.borrow().base_handle.offset().y)
+        };
+        assert_eq!(settle(cx), px(0.));
+
+        // A favourite is already under the pointer, though the same page is far below in the outline.
+        host.update_in(cx, |h, window, cx| h.open_sidebar_page(pages[59], window, cx));
+        assert_eq!(settle(cx), px(0.));
+
+        host.update_in(cx, |h, window, cx| h.navigate(PageRoute::Node(pages[40]), Some(window), cx));
+        let followed = settle(cx);
+        assert!(followed < px(-100.), "the current page is out of view: {followed:?}");
+        // A page already in view leaves the list alone, and so does scrolling away by hand.
+        host.update_in(cx, |h, window, cx| h.navigate(PageRoute::Node(pages[38]), Some(window), cx));
+        assert_eq!(settle(cx), followed);
+        host.read_with(cx, |h, _| h.sidebar.scroll_handle().scroll_to_item(0, gpui::ScrollStrategy::Top));
+        host.update(cx, |_, cx| cx.notify());
+        assert_eq!(settle(cx), px(0.));
     }
 
     #[gpui::test]

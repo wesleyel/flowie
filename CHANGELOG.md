@@ -136,6 +136,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Floating window border**: Fixed doubled outlines at rounded corners, the footer background extending beyond the rounded corners, and a dark rectangular frame remaining on Windows 10.
   - **Floating window appearance**: Unified rounded corners and shadows for the Quick Capture window on Windows and Linux.
 - **UI**
+  - **Sidebar follows the page**: When you open a page from search, a link or Back and Forward, the sidebar scrolls to it if it is out of view. Clicking a page in the sidebar leaves the list where it is.
   - **Template confirmations**: Saving or removing a template with a long name now shows a short preview instead of repeating the whole first line.
   - **Template list paging**: Page Up and Page Down now move by the number of templates that fit on screen. Resizing keeps your selection visible, and filtering brings the first match back into view.
   - **Clearer search prompts**: The hints in Search & Jump, Commands, and Templates are easier to read before you start typing.

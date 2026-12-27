@@ -109,6 +109,9 @@ impl SettingsPage {
             accent_hint: t!("settings.appearance.accent.hint").into(),
             accent_selected,
             accent_choices,
+            landscape_label: t!("settings.appearance.landscape.label").into(),
+            landscape_hint: t!("settings.appearance.landscape.hint").into(),
+            landscape: cfg.sidebar_landscape,
             text_group_title: t!("settings.appearance.group.text").into(),
             ui_font,
             ui_size: SizeStepperProps {
@@ -164,6 +167,10 @@ impl SettingsPage {
                 self.open_select = None;
                 let name = name.to_string();
                 self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.accent = name.clone()));
+                cx.notify();
+            }
+            AppearanceTabIntent::ToggleLandscape => {
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.sidebar_landscape = !c.sidebar_landscape));
                 cx.notify();
             }
             AppearanceTabIntent::SetFont(role, family) => {

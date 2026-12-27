@@ -391,6 +391,8 @@ pub struct AppConfig {
     /// The sidebar's Outline section shows only its header.
     #[serde(default)]
     pub sidebar_outline_collapsed: bool,
+    /// Draw the landscape at the bottom of the sidebar, where there is room for it.
+    pub sidebar_landscape: bool,
     /// Ids of the Settings sidebar sections that show only their header.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_sections_collapsed: Vec<String>,
@@ -435,6 +437,7 @@ impl Default for AppConfig {
             sidebar_width: 0,
             sidebar_starred_collapsed: false,
             sidebar_outline_collapsed: false,
+            sidebar_landscape: true,
             settings_sections_collapsed: Vec::new(),
             language: String::new(),
             smooth_scroll: true,
@@ -749,8 +752,9 @@ mod tests {
         });
         let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
         let mut saved = serde_json::to_value(&cfg).unwrap();
-        // Added since; empty is its default.
+        // Added since, each at its default.
         assert_eq!(saved["fonts"].as_object_mut().unwrap().remove("heading"), Some("".into()));
+        assert_eq!(saved.as_object_mut().unwrap().remove("sidebar_landscape"), Some(true.into()));
         assert_eq!(saved, old);
     }
 

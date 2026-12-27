@@ -676,11 +676,8 @@ pub(crate) fn build_dock_chrome(
         .then(|| updater.and_then(|u| project_dock_update(&u.read(cx).state, &cfg.skipped_update_version)))
         .flatten();
     SidebarDockChrome {
-        show_landscape: landscape_visible(
-            width_px,
-            (win_h - flowie_ui::components::page_chrome::chrome_height(ui_scale)).max(0.),
-            ui_scale,
-        ),
+        show_landscape: cfg.sidebar_landscape
+            && landscape_visible(width_px, (win_h - flowie_ui::components::page_chrome::chrome_height(ui_scale)).max(0.), ui_scale),
         active,
         settings_label: t!("sidebar.dock_settings"),
         settings_shortcut,
@@ -798,6 +795,18 @@ mod tests {
         let b = NodeId((1_u128 << 120) | 5);
         assert_ne!(page_key(*b"tree", a), page_key(*b"tree", b));
         assert_ne!(page_key(*b"tree", a), page_key(*b"star", a));
+    }
+
+    #[gpui::test]
+    fn the_landscape_can_be_turned_off(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            platform::install_platform(platform::create_host(), cx);
+            let shown = |cfg: &AppConfig| build_dock_chrome(240., 900., 1., None, cfg, None, cx).show_landscape;
+            let mut cfg = AppConfig::default();
+            assert!(shown(&cfg));
+            cfg.sidebar_landscape = false;
+            assert!(!shown(&cfg));
+        });
     }
 
     #[test]

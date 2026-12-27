@@ -379,6 +379,10 @@
         "pink": "Pink",
         "graphite": "Graphite"
       },
+      "landscape": {
+        "label": "Sidebar illustration",
+        "hint": "The landscape at the bottom of the sidebar. Turn it off for more room for your outline."
+      },
       "font": {
         "ui": {
           "label": "Interface font",

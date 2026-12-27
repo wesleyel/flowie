@@ -548,6 +548,7 @@ pub enum AppearanceTabIntent {
     SelectDarkTheme(&'static str),
     NewCustomTheme,
     SetAccent(SharedString),
+    ToggleLandscape,
     SetFont(FontRole, SharedString),
     ResetFont(FontRole),
     SetUiSize(u8),
@@ -572,6 +573,9 @@ pub struct AppearanceTabProps<'a> {
     pub accent_hint: SharedString,
     pub accent_selected: SharedString,
     pub accent_choices: Vec<Choice>,
+    pub landscape_label: SharedString,
+    pub landscape_hint: SharedString,
+    pub landscape: bool,
     pub text_group_title: SharedString,
     pub ui_font: FontPickerProps,
     pub ui_size: SizeStepperProps,
@@ -644,12 +648,17 @@ impl AppearanceTabProps<'_> {
             .on_dismiss(move |window, cx| on_accent_dismiss(AppearanceTabIntent::DismissSelect, window, cx))
             .on_select(move |val, window, cx| on_accent_select(AppearanceTabIntent::SetAccent(val.clone()), window, cx));
 
+        let on_landscape = emit.clone();
+        let landscape = Switch::new("sidebar-landscape", self.landscape)
+            .on_click(move |_, window, cx| on_landscape(AppearanceTabIntent::ToggleLandscape, window, cx));
+
         let colors = SettingsGroup::new()
             .title(self.theme_group_title)
             .child(SettingRow::new(self.theme_mode_label).description(self.theme_mode_hint).control(mode))
             .child(SettingRow::new(self.light_theme_label).stacked().control(light_gallery))
             .child(SettingRow::new(self.dark_theme_label).stacked().control(dark_gallery))
             .child(SettingRow::new(self.accent_label).description(self.accent_hint).control(accent))
+            .child(SettingRow::new(self.landscape_label).description(self.landscape_hint).inline_control(landscape))
             .when_some(custom_row, |d, row| d.child(row));
 
         let open_select = self.open_select;

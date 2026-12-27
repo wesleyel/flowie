@@ -39,6 +39,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Resize outline text**: use the keyboard to increase, decrease or reset text size without scaling the rest of the interface. In the Windows app, you can also hold Ctrl and turn the mouse wheel over the active outline.
 - **UI**
   - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
+  - **Hide the sidebar illustration**: Turn off **Sidebar illustration** in **Settings → Appearance** to remove the landscape at the bottom of the sidebar and give your outline more room.
 - **iOS**
   - **Progress and counts**: Headings show how many of their to-dos are done, and a folded bullet shows how many children it hides. Tap the number to unfold it.
 - **Windows**

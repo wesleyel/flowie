@@ -889,6 +889,9 @@ impl StandaloneAllTabsSettingsConsumer {
                     accent_hint: "Highlight ink".into(),
                     accent_selected: "".into(),
                     accent_choices: vec![Choice::new("", "Theme"), Choice::new("Blue", "Blue")],
+                    landscape_label: "Sidebar illustration".into(),
+                    landscape_hint: "Landscape below the outline".into(),
+                    landscape: true,
                     text_group_title: "Text".into(),
                     ui_font: FontPickerProps {
                         role: FontRole::Ui,
@@ -1177,7 +1180,7 @@ impl Render for StandaloneAllTabsSettingsConsumer {
 fn settings_all_tab_projections_render_and_emit_typed_intents_without_app_host(cx: &mut TestAppContext) {
     init_default_theme(cx);
 
-    let (view, cx) = mount_view(cx, win(1100., 1080.), |_, cx| StandaloneAllTabsSettingsConsumer::new(cx));
+    let (view, cx) = mount_view(cx, win(1100., 1180.), |_, cx| StandaloneAllTabsSettingsConsumer::new(cx));
 
     // 1. General tab: click bottom Settings file button, mutate author_name_field, and open top Language select.
     let col = view.read_with(cx, |v, _| v.body_scroll.bounds_for_item(0).expect("general column laid out"));

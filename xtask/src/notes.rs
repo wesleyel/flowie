@@ -210,12 +210,21 @@ fn render_downloads(version: &str, github_repository: &str) -> String {
 }
 
 pub fn render_notes(version: &str, english: &str, chinese: &str, github: bool, github_repository: &str) -> String {
-    let notes = format!("{english}\n\n---\n\n## 中文更新日志\n\n{chinese}\n");
     if github {
-        format!("{}\n## What's changed\n\n{notes}", render_downloads(version, github_repository))
+        format!(
+            "{}\n## What's changed / 更新日志\n\n{}\n{}",
+            render_downloads(version, github_repository),
+            collapsed("English", english),
+            collapsed("中文", chinese)
+        )
     } else {
-        notes
+        format!("{english}\n\n---\n\n## 中文更新日志\n\n{chinese}\n")
     }
+}
+
+/// A section GitHub shows folded. Markdown inside it only renders after a blank line.
+fn collapsed(summary: &str, body: &str) -> String {
+    format!("<details>\n<summary><b>{summary}</b></summary>\n\n{body}\n\n</details>\n")
 }
 
 #[cfg(test)]
@@ -272,6 +281,17 @@ mod tests {
         for row in rendered.lines().filter(|line| line.starts_with('|')) {
             assert_eq!(row.matches('|').count(), 4, "{row}");
         }
+    }
+
+    #[test]
+    fn github_notes_fold_each_language() {
+        let rendered = render_notes("1.2.3", "### Added", "### 新增", true, "wesleyel/flowie");
+        assert!(rendered.ends_with(
+            "## What's changed / 更新日志\n\n\
+             <details>\n<summary><b>English</b></summary>\n\n### Added\n\n</details>\n\n\
+             <details>\n<summary><b>中文</b></summary>\n\n### 新增\n\n</details>\n"
+        ));
+        assert!(!rendered.contains("<details open"));
     }
 
     #[test]

@@ -69,6 +69,6 @@ DMG, tap and App Store already cover the platform. The official `homebrew/cask` 
 
 ## Release page and website
 
-- GitHub releases open with a badge table (`cargo xtask check-notes <version> --github`): one row per platform, brand-colored badges for the recommended package and gray for alternatives. Candidates leave out the App Store and browser rows, which only carry stable versions.
+- GitHub releases open with a badge table (`cargo xtask check-notes <version> --github`): one row per platform, brand-colored badges for the recommended package and gray for alternatives. Candidates leave out the App Store and browser rows, which only carry stable versions. The English and Chinese changelogs below it are collapsed by default.
 - `flowie.org/download/` uses one platform × edition table and highlights the visitor's row. Its badges come from the release assets at build time.
 - When adding a package format, update `render_downloads` in `xtask/src/notes.rs`, `RELEASE_SUFFIXES` in `xtask/src/checksum.rs`, the asset lists in `$FLOWIE_SITE_DIR/scripts/sync-upstream.mjs` and `sync-r2.mjs`, and `packagesOf` in `DownloadPage.astro`.

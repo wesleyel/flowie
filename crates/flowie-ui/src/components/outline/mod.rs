@@ -23,8 +23,8 @@ pub use rows::{
 use std::ops::Range;
 
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, radians, svg, AnyElement, App, Bounds, Div, ElementId, FocusHandle, FontWeight, Hsla,
-    IntoElement, Pixels, Rgba, SharedString, Stateful, TextLayout, Transformation, Window,
+    canvas, div, prelude::*, px, radians, svg, AnyElement, App, Bounds, Div, ElementId, FocusHandle, FontWeight, Hsla, IntoElement, Pixels,
+    Rgba, SharedString, Stateful, TextLayout, Transformation, Window,
 };
 
 use crate::components::Checkbox;
@@ -854,6 +854,7 @@ pub struct OutlinePlainEditorProps {
     pub text_len: usize,
     pub sel: Range<usize>,
     pub caret: usize,
+    pub caret_foot: crate::text::rich::CaretFoot,
     pub marked: Option<Range<usize>>,
     pub caret_color: Hsla,
     pub sel_color: Hsla,
@@ -873,6 +874,7 @@ pub fn outline_plain_editor(
     let reveal_layout = props.reveal_caret.then(|| layout.clone());
     let sel = props.sel;
     let caret = props.caret;
+    let caret_foot = props.caret_foot;
     let marked = props.marked;
     let caret_color = props.caret_color;
     let sel_color = props.sel_color;
@@ -906,10 +908,7 @@ pub fn outline_plain_editor(
                     }
                     if sel.is_empty() && focus.is_focused(window) {
                         if let Some(p) = pos(caret) {
-                            window.paint_quad(fill(
-                                Bounds::new(point(p.x - px(0.5), p.y + lh * 0.12), gpui::size(px(2.), lh * 0.76)),
-                                caret_color,
-                            ));
+                            caret_foot.paint_caret(p, lh, caret_color, window);
                         }
                     }
                     on_painted(layout, bounds, caret_center_y, window, cx);

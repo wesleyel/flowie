@@ -424,6 +424,120 @@ fn toggle_inside_matching_style(raw: &str, sp: &Span, s: usize, e: usize) -> Tex
     TextEdit { range: 0..raw.len(), insert: out, sel: sel_start..sel_end }
 }
 
+/// An inline style as its opening and closing markers.
+pub type StyleMarkers = (&'static str, &'static str);
+
+/// The styles typed text can carry before there is any text to wrap. Code comes first: nothing
+/// nests inside it, so it has to be the innermost wrapper.
+const CARET_STYLES: [StyleMarkers; 5] = [("`", "`"), ("**", "**"), ("*", "*"), ("~~", "~~"), ("==", "==")];
+
+/// The style `open`/`close` stand for, when it can apply to text not typed yet.
+pub fn caret_style(open: &str, close: &str) -> Option<StyleMarkers> {
+    CARET_STYLES.into_iter().find(|style| *style == (open, close))
+}
+
+/// What a format command does at a bare caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretToggle {
+    /// The same place on screen has a raw offset with the wanted styles: move the caret there.
+    Step(usize),
+    /// The style applies to the text typed next.
+    Pending,
+    /// The caret is inside code, a link or a formula, which can't hold the style.
+    Refused,
+}
+
+/// Toggle a style at a bare caret without writing empty markers into the text.
+pub fn toggle_at_caret(raw: &str, pos: usize, style: StyleMarkers) -> CaretToggle {
+    if !has_potential_markup(raw) {
+        return CaretToggle::Pending;
+    }
+    let pos = raw.floor_char_boundary(pos.min(raw.len()));
+    let parsed = markup::parse_markup(raw);
+    let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape).collect();
+    // The opening markers around an offset, `_` counted as `*`.
+    let around = |at: usize| -> Vec<&str> {
+        let mut open: Vec<&str> = spans
+            .iter()
+            .filter(|sp| inner_range(sp).start <= at && at <= inner_range(sp).end)
+            .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] })
+            .collect();
+        open.sort_unstable();
+        open
+    };
+    let mut wanted = around(pos);
+    match wanted.iter().position(|open| *open == style.0) {
+        Some(ix) => {
+            wanted.remove(ix);
+        }
+        None => {
+            wanted.push(style.0);
+            wanted.sort_unstable();
+        }
+    }
+    let step = spans
+        .iter()
+        .flat_map(|sp| sp.markers())
+        .flat_map(|m| [m.start, m.end])
+        .filter(|&at| at != pos && all_hidden_in(&spans, at.min(pos), at.max(pos)) && around(at) == wanted)
+        .min_by_key(|at| at.abs_diff(pos));
+    if let Some(at) = step {
+        return CaretToggle::Step(at);
+    }
+    if parsed.spans.iter().any(|sp| is_atomic_non_nesting_span(sp) && sp.range.start < pos && pos < sp.range.end) {
+        return CaretToggle::Refused;
+    }
+    CaretToggle::Pending
+}
+
+/// Insert `new` at `pos` and toggle `styles` over it. Leading spaces stay outside the markers,
+/// since `* a*` is not italic. A style the surrounding markup can't take is left out.
+pub fn insert_styled(raw: &str, pos: usize, new: &str, styles: &[StyleMarkers]) -> RichTextEdit {
+    let mut edit = apply_rich_edit(raw, pos..pos, new, false);
+    let mut range = edit.inserted_range.clone();
+    range.start += new.len() - new.trim_start().len();
+    // Text that brings its own markup keeps it: toggling over it could switch styles off.
+    if range.is_empty() || !markup::parse_markup(new).spans.is_empty() {
+        return edit;
+    }
+    let plain = markup::plain_text(&edit.text);
+    for style in CARET_STYLES.into_iter().filter(|style| styles.contains(style)) {
+        let toggled = rich_toggle_wrap(&edit.text, range.clone(), style.0, style.1);
+        let text = toggled.apply(&edit.text);
+        if text != edit.text && markup::plain_text(&text) == plain {
+            range = toggled.sel;
+            edit.text = text;
+        }
+    }
+    // A later style wraps the markers of an earlier one: come back to the letters themselves.
+    let typed = new.trim_start();
+    if let Some(at) = edit.text[range.clone()].find(typed) {
+        range = range.start + at..range.start + at + typed.len();
+    }
+    edit.inserted_range = range;
+    edit
+}
+
+/// Where a space typed at the end of italic text goes: past the closing marker, because `*a *`
+/// is not italic and would show its asterisks until the next letter.
+pub fn italic_space_exit(raw: &str, pos: usize) -> Option<usize> {
+    if !raw.contains(['*', '_']) {
+        return None;
+    }
+    markup::parse_markup(raw).spans.iter().find_map(|sp| {
+        let close = sp.close.as_ref()?;
+        (is_folded_rich_span(sp) && close.start == pos && span_matches_delims(raw, sp, "*", "*")).then_some(close.end)
+    })
+}
+
+/// The offset just past the style that ends where the formatted text `sel` ends.
+pub fn style_exit(raw: &str, sel: &Range<usize>) -> Option<usize> {
+    markup::parse_markup(raw).spans.iter().find_map(|sp| {
+        let close = sp.close.as_ref()?;
+        (matches!(sp.kind, SpanKind::Style | SpanKind::Code) && inner_range(sp) == *sel).then_some(close.end)
+    })
+}
+
 /// Toggle `open`/`close` inline formatting over `sel` when markers are hidden:
 /// - Shrinks `sel` inwards past outer hidden markers matching `(open, close)` and expands across
 ///   fully covered inner spans so drag-selections (`**bold`, `**bold**`, `bold**`) unwrap cleanly.
@@ -844,6 +958,57 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BOLD: StyleMarkers = ("**", "**");
+    const ITALIC: StyleMarkers = ("*", "*");
+    const MARK: StyleMarkers = ("==", "==");
+    const CODE: StyleMarkers = ("`", "`");
+
+    #[test]
+    fn caret_toggle_steps_over_hidden_markers_or_waits_for_text() {
+        use CaretToggle::{Pending, Refused, Step};
+        for (raw, pos, style, expected) in [
+            ("", 0, BOLD, Pending),
+            ("plain", 2, BOLD, Pending),
+            ("**ab**", 4, BOLD, Step(6)),
+            ("**ab**", 6, BOLD, Step(4)),
+            ("**ab**", 0, BOLD, Step(2)),
+            ("**ab**", 3, BOLD, Pending),
+            ("**ab**", 4, ITALIC, Pending),
+            ("==ab==", 4, MARK, Step(6)),
+            ("`ab`", 3, CODE, Step(4)),
+            ("`ab`", 4, CODE, Step(3)),
+            ("`ab`", 2, CODE, Refused),
+            ("`ab`", 2, BOLD, Refused),
+            ("***ab***", 5, ITALIC, Step(6)),
+            ("_ab_", 3, ITALIC, Step(4)),
+            ("[ab](https://x.org)", 2, BOLD, Refused),
+        ] {
+            assert_eq!(toggle_at_caret(raw, pos, style), expected, "{raw:?} at {pos} with {style:?}");
+        }
+    }
+
+    #[test]
+    fn styled_insertions_wrap_new_text_and_leave_the_caret_inside() {
+        for (raw, pos, new, styles, text, caret) in [
+            ("", 0, "字", &[BOLD][..], "**字**", 5),
+            ("ab", 1, "x", &[MARK], "a==x==b", 4),
+            // Switching a style off splits it.
+            ("**ab**", 3, "x", &[BOLD], "**a**x**b**", 6),
+            ("", 0, "x", &[BOLD, ITALIC], "***x***", 4),
+            ("", 0, "x", &[CODE, MARK], "==`x`==", 4),
+            ("a", 1, " x", &[ITALIC], "a *x*", 4),
+            // Pasted markup keeps its own styles.
+            ("", 0, "**x**", &[BOLD], "**x**", 5),
+        ] {
+            let edit = insert_styled(raw, pos, new, styles);
+            assert_eq!((edit.text.as_str(), edit.inserted_range.end), (text, caret), "{raw:?} + {new:?}");
+        }
+        assert_eq!(italic_space_exit("*ab*", 3), Some(4));
+        assert_eq!(italic_space_exit("**ab**", 4), None);
+        assert_eq!(style_exit("a **b** c", &(4..5)), Some(7));
+        assert_eq!(style_exit("**a**b**c**", &(5..6)), None);
+    }
 
     #[test]
     fn rich_edge_insertions_preserve_raw_bytes_and_caret_offsets() {

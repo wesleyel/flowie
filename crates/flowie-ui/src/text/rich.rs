@@ -6,7 +6,10 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui::{Font, FontStyle, FontWeight, Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle};
+use gpui::{
+    fill, point, px, size, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, StrikethroughStyle, TextRun,
+    UnderlineStyle, Window,
+};
 use mathglyph::MathLayout;
 use outlinemd::markup::{self, find_highlights, Kind};
 use unicode_segmentation::UnicodeSegmentation;
@@ -288,9 +291,11 @@ struct Folding {
     hidden_markers: Vec<Range<usize>>,
     /// Hidden backslash ranges of folded `SpanKind::Escape` spans (`\` in `\$`, `\*`, …).
     escape_opens: Vec<Range<usize>>,
-    /// Closing marker ranges of folded non-internal capsules (external links, inline code, `==highlight==`)
+    /// Closing marker ranges of folded external links and inline code,
     /// where a display click/cursor at the right edge should land outside the capsule.
     capsule_closes: Vec<Range<usize>>,
+    /// What folded styles, inline code and external links wrap (raw ranges without markers).
+    styled: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's raw range.
     internal_links: Vec<(Range<usize>, Range<usize>)>,
     /// External links and math formulas currently folded (raw ranges), skipped by word motion.
@@ -316,6 +321,7 @@ impl Folding {
             hidden_markers: Vec::new(),
             escape_opens: Vec::new(),
             capsule_closes: Vec::new(),
+            styled: Vec::new(),
             internal_links: Vec::new(),
             folded_links: Vec::new(),
             folded_math: Vec::new(),
@@ -359,9 +365,10 @@ impl Folding {
             if span.kind == markup::SpanKind::Escape {
                 f.escape_opens.push(span.open.clone());
             }
-            let is_capsule = matches!(span.kind, markup::SpanKind::Link { .. } | markup::SpanKind::Code)
-                || (span.kind == markup::SpanKind::Style && raw.get(span.open.clone()) == Some("=="));
-            if is_capsule {
+            if let (Some(close), false) = (&span.close, span.kind == markup::SpanKind::Escape) {
+                f.styled.push(span.open.end..close.start);
+            }
+            if matches!(span.kind, markup::SpanKind::Link { .. } | markup::SpanKind::Code) {
                 if let Some(close) = &span.close {
                     f.capsule_closes.push(close.clone());
                 }
@@ -406,6 +413,38 @@ fn hides(hidden: &[Range<usize>], run: &Range<usize>) -> bool {
     hidden.get(i).is_some_and(|h| h.start <= run.start && run.end <= h.end)
 }
 
+/// A short stroke at the bottom of the caret, showing what style typed text takes where the
+/// hidden markers leave that open. It points at the text whose style continues.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretFoot {
+    #[default]
+    None,
+    /// At the end of a style, still inside it.
+    Before,
+    /// At the start of a style, already inside it.
+    After,
+    /// A style was switched on or off for the text typed next.
+    Both,
+}
+
+impl CaretFoot {
+    /// Paint the caret at `origin` in a line `line_height` tall, with its foot.
+    pub fn paint_caret(self, origin: Point<Pixels>, line_height: Pixels, color: Hsla, window: &mut Window) {
+        let (left, width, foot) = (origin.x - px(0.5), px(2.), px(4.));
+        let (top, height) = (origin.y + line_height * 0.12, line_height * 0.76);
+        window.paint_quad(fill(Bounds::new(point(left, top), size(width, height)), color));
+        let stroke = |x: Pixels, window: &mut Window| {
+            window.paint_quad(fill(Bounds::new(point(x, top + height - px(1.5)), size(foot, px(1.5))), color));
+        };
+        if matches!(self, CaretFoot::Before | CaretFoot::Both) {
+            stroke(left - foot, window);
+        }
+        if matches!(self, CaretFoot::After | CaretFoot::Both) {
+            stroke(left + width, window);
+        }
+    }
+}
+
 /// How the editor's raw text maps to what it shows. Inline syntax markers stay
 /// hidden while editing, and internal `flowie:` links act as indivisible atoms.
 #[derive(Clone, Debug, Default)]
@@ -417,8 +456,10 @@ pub struct EditMap {
     hidden_markers: Vec<Range<usize>>,
     /// Hidden backslash ranges of folded `SpanKind::Escape` spans.
     escape_opens: Vec<Range<usize>>,
-    /// Closing marker ranges of folded capsules (`[…](url)`, `` `code` ``, `==…==`).
+    /// Closing marker ranges of folded external links and inline code.
     capsule_closes: Vec<Range<usize>>,
+    /// What folded styles, inline code and external links wrap (raw ranges without markers).
+    styled: Vec<Range<usize>>,
     /// Each internal link's raw range and its label's display range.
     atoms: Vec<(Range<usize>, Range<usize>)>,
     /// External links and math formulas currently folded (raw ranges), treated as units by word motion.
@@ -517,8 +558,9 @@ impl EditMap {
     }
 
     fn from_folding(raw: &str, folding: Folding) -> EditMap {
-        let Folding { hidden, hidden_markers, escape_opens, capsule_closes, internal_links, folded_links, folded_math, tokens, .. } =
-            folding;
+        let Folding {
+            hidden, hidden_markers, escape_opens, capsule_closes, styled, internal_links, folded_links, folded_math, tokens, ..
+        } = folding;
         let mut segs = Vec::new();
         let (mut at, mut disp) = (0, 0);
         for m in hidden {
@@ -541,7 +583,7 @@ impl EditMap {
                 (link, d0..d0 + label.len())
             })
             .collect();
-        EditMap { raw_len: raw.len(), segs, hidden_markers, escape_opens, capsule_closes, atoms, folded_links, folded_math, tokens }
+        EditMap { raw_len: raw.len(), segs, hidden_markers, escape_opens, capsule_closes, styled, atoms, folded_links, folded_math, tokens }
     }
 
     /// Where the shown text ends.
@@ -565,7 +607,7 @@ impl EditMap {
 
     /// The raw offset for display offset `disp`, never inside an internal link or hidden marker:
     /// a point on an internal link's label goes to whichever end is nearer, and the trailing edge
-    /// of a capsule (`[label](url)`, `` `code` ``, `==highlight==`) lands outside its closing marker.
+    /// of a link or code (`[label](url)`, `` `code` ``) lands outside its closing marker.
     pub fn to_raw(&self, disp: usize) -> usize {
         if disp == 0 {
             return 0;
@@ -700,6 +742,28 @@ impl EditMap {
             raw = m.end;
         }
         raw
+    }
+
+    /// The raw offset a moved caret takes among those that share its place on screen, whichever
+    /// way it came: typing continues the style of the character to its left, except that code and
+    /// links never grow at their edges.
+    pub fn settle(&self, raw: usize) -> usize {
+        let left = self.skip_hidden_left(raw.min(self.raw_len));
+        let right = self.skip_hidden_right(left);
+        self.capsule_closes.iter().filter(|c| left <= c.start && c.end <= right).map(|c| c.end).max().unwrap_or(left)
+    }
+
+    /// Which side of a style's edge a caret at `raw` is on, when it is inside the style.
+    pub fn caret_foot(&self, raw: usize) -> CaretFoot {
+        let at = self.to_display(raw);
+        let inside = || self.styled.iter().filter(|s| s.start <= raw && raw <= s.end);
+        if inside().any(|s| self.to_display(s.end) == at) {
+            CaretFoot::Before
+        } else if inside().any(|s| self.to_display(s.start) == at) {
+            CaretFoot::After
+        } else {
+            CaretFoot::None
+        }
     }
 
     /// Whether `raw` sits at the visual start of the line (no visible glyphs or folded math before it).
@@ -1512,12 +1576,12 @@ mod tests {
         assert_eq!(map.offset_for_column(raw, 1), 3); // **a|b**
         assert_eq!(map.offset_for_column(raw, 2), 6); // **ab**| [web](...)
 
-        // Trailing display edge of capsules (`[web](...)`, `==hi==`, `` `cd` ``) maps outside closing syntax.
+        // The trailing display edge of links and code maps outside closing syntax, a highlight's inside.
         let link_end = raw.find(" ==hi==").unwrap();
         let hi_end = raw.find(" `cd`").unwrap();
         let code_end = raw.find(" ef").unwrap();
         assert_eq!(map.to_raw("ab web".len()), link_end);
-        assert_eq!(map.to_raw("ab web hi".len()), hi_end);
+        assert_eq!(map.to_raw("ab web hi".len()), hi_end - "==".len());
         assert_eq!(map.to_raw("ab web hi cd".len()), code_end);
 
         // Snap and word motion always eject offsets out of hidden URLs and delimiters.
@@ -1552,6 +1616,30 @@ mod tests {
             back_steps += 1;
         }
         assert_eq!(back_steps, display.chars().count());
+    }
+
+    #[test]
+    fn a_settled_caret_depends_only_on_its_place() {
+        for (raw, styled_end, settled, foot) in [
+            ("a **b** c", 7, 5, CaretFoot::Before),
+            ("==b==", 5, 3, CaretFoot::Before),
+            ("{red}b{/}c", 9, 6, CaretFoot::Before),
+            ("`b` c", 2, 3, CaretFoot::None),
+            ("[b](https://x.org) c", 2, 18, CaretFoot::None),
+            // Code ends inside the bold around it.
+            ("**`b`** c", 7, 5, CaretFoot::Before),
+        ] {
+            let map = EditMap::for_selection(raw, false, &(0..0));
+            for from in [styled_end, settled, map.settle(settled)] {
+                assert_eq!(map.settle(from), settled, "{raw:?} from {from}");
+            }
+            assert_eq!(map.caret_foot(settled), foot, "{raw:?}");
+        }
+        // At the start of a style, typing continues the text before it.
+        let map = EditMap::for_selection("a **b** c", false, &(0..0));
+        assert_eq!((map.settle(4), map.caret_foot(2)), (2, CaretFoot::None));
+        assert_eq!(map.caret_foot(4), CaretFoot::After);
+        assert_eq!(EditMap::for_selection("**b**", false, &(0..0)).settle(2), 0);
     }
 
     #[test]

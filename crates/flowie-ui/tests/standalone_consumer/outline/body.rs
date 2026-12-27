@@ -497,6 +497,7 @@ impl Render for StandaloneOutlineConsumer {
                         text_len,
                         sel: edit.sel.clone(),
                         caret: edit.sel.end,
+                        caret_foot: Default::default(),
                         marked: edit.marked.clone(),
                         caret_color: theme.colors.caret,
                         sel_color: theme.colors.selection,

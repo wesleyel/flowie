@@ -143,6 +143,7 @@ impl NodePage {
                 if let Some(prev) = prev {
                     let off = self.offset_for_col(prev, col, cx);
                     self.start_edit(Target::Text(prev), off, window, cx);
+                    self.settle_caret(cx);
                 }
             }
             Some(Target::Note(id)) => self.start_edit(Target::Text(id), 0, window, cx),
@@ -172,6 +173,7 @@ impl NodePage {
                 if let Some(next) = next {
                     let off = self.offset_for_col(next, col, cx);
                     self.start_edit(Target::Text(next), off, window, cx);
+                    self.settle_caret(cx);
                 }
             }
             Some(Target::Note(id)) => {
@@ -260,6 +262,7 @@ impl NodePage {
                     let off = self.offset_for_col(target, self.char_col(cx), cx);
                     self.scroll_page_to_row(dir, target);
                     self.begin_edit(Target::Text(target), off, false, cx);
+                    self.settle_caret(cx);
                     return;
                 }
                 let target_row = self.page_target_row(id, dir);
@@ -268,6 +271,7 @@ impl NodePage {
                         let off = self.offset_for_col(self.model.zoom, self.char_col(cx), cx);
                         self.scroll_page_to_row(dir, self.model.zoom);
                         self.begin_edit(Target::Text(self.model.zoom), off, false, cx);
+                        self.settle_caret(cx);
                     } else {
                         let to = if dir < 0 { 0 } else { self.edit_text(cx).len() };
                         self.move_caret(to, select, cx);
@@ -283,6 +287,7 @@ impl NodePage {
                     let off = self.offset_for_col(target_row, self.char_col(cx), cx);
                     self.scroll_page_to_row(dir, target_row);
                     self.begin_edit(Target::Text(target_row), off, false, cx);
+                    self.settle_caret(cx);
                 }
             }
         }

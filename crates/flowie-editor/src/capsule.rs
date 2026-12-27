@@ -35,6 +35,12 @@ pub enum CapsuleKind {
 }
 
 impl CapsuleKind {
+    /// Highlights and inline code are ordinary text with a look: clicking, Return and F2 edit
+    /// them in place instead of opening the capsule panel.
+    pub fn is_styled_text(&self) -> bool {
+        matches!(self, CapsuleKind::Highlight(_) | CapsuleKind::Code(_))
+    }
+
     pub fn is_navigable(&self) -> bool {
         !matches!(self, Self::Highlight(_) | Self::Code(_) | Self::Math { .. } | Self::Image { .. })
     }

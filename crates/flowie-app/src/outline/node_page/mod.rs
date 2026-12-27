@@ -155,6 +155,18 @@ pub struct Edit {
     pub mouse_dragged: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
+    /// Styles switched on or off at a bare caret, waiting for text to apply to.
+    pending: Option<PendingStyles>,
+    /// A selection just formatted, and the offset past its style where Right leaves it.
+    formatted: Option<(Range<usize>, usize)>,
+}
+
+/// Styles for the text typed next at `at`. They lapse once the caret or `text` changes.
+#[derive(Clone)]
+struct PendingStyles {
+    at: usize,
+    text: String,
+    styles: Vec<flowie_editor::rich_edit::StyleMarkers>,
 }
 
 impl Edit {
@@ -176,6 +188,8 @@ impl Edit {
             mouse_dragged: false,
             mouse_anchor: None,
             selected_atom_on_press: None,
+            pending: None,
+            formatted: None,
         }
     }
 

@@ -427,7 +427,10 @@ impl NodePage {
         let sel = match ev.click_count {
             2 => word_range(&text, raw_ix),
             3.. => 0..text.len(),
-            _ => raw_ix..raw_ix,
+            _ => {
+                let at = self.settled_caret(raw_ix, cx);
+                at..at
+            }
         };
         if let Some(edit) = self.edit.as_mut() {
             edit.sel = sel;
@@ -456,7 +459,8 @@ impl NodePage {
                         return;
                     }
                     let cap = this.capsule_at_edit_point(ev.position, cx);
-                    if let Some(cap) = cap.filter(|_| !ev.modifiers.shift) {
+                    // Highlights and code are plain text to a click; Option-click still selects them whole.
+                    if let Some(cap) = cap.filter(|c| !ev.modifiers.shift && (ev.modifiers.alt || !c.kind.is_styled_text())) {
                         if ev.modifiers.alt {
                             this.commit_composition(cx);
                             this.popover_hover_at(None, ev.position, cx);
@@ -498,6 +502,7 @@ impl NodePage {
                         let text = this.edit_text(cx);
                         let ix = text.floor_char_boundary(ix.min(text.len()));
                         let link = this.link_at_point(ev.position, cx);
+                        let settled = this.settled_caret(ix, cx);
                         if let Some(e) = this.edit.as_mut() {
                             if ev.click_count >= 2 {
                                 e.sel = match (ev.click_count, link) {
@@ -511,9 +516,10 @@ impl NodePage {
                                 e.reversed = ix < anchor;
                                 e.sel = anchor.min(ix)..anchor.max(ix);
                             } else {
-                                e.sel = ix..ix;
+                                e.sel = settled..settled;
                                 e.reversed = false;
                             }
+                            e.pending = None;
                             e.marked = None;
                             e.selecting_with_mouse = true;
                             e.mouse_dragged = false;
@@ -654,6 +660,7 @@ impl NodePage {
             || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == edit.target);
         let sel = if panel_open_here { 0..0 } else { map.to_display(edit.sel.start)..map.to_display(edit.sel.end) };
         let caret = map.to_display(edit.caret());
+        let caret_foot = self.caret_foot(&map, cx);
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
         let typewriter = self.config.read(cx).config().typewriter_mode;
         let reveal_caret = self.reveal_input_caret && !typewriter;
@@ -666,6 +673,7 @@ impl NodePage {
                 text_len,
                 sel,
                 caret,
+                caret_foot,
                 marked,
                 caret_color,
                 sel_color,
@@ -745,6 +753,7 @@ impl NodePage {
         let map_for_paint = map.clone();
         let layout_map = map.clone();
         let active_math = self.active_math_ring(cx);
+        let caret_foot = self.caret_foot(&map, cx);
         let mut el = SegmentedText::new(
             pieces,
             map,
@@ -799,7 +808,7 @@ impl NodePage {
                 }
             },
         );
-        el = el.with_badges(math_warning_badge_size(&cx.theme()), badges);
+        el = el.with_caret_foot(caret_foot).with_badges(math_warning_badge_size(&cx.theme()), badges);
         if let Some((range, border, bg)) = active_math {
             el = el.with_active_math(range, border, bg);
         }
@@ -878,7 +887,7 @@ impl EntityInputHandler for NodePage {
         let range = self.range_from_utf16(&range_utf16, cx);
         let map = self.ensure_edit_map(cx);
         let selection = if range.is_empty() {
-            let caret = map.snap_nearest(range.start);
+            let caret = map.settle(map.snap_nearest(range.start));
             caret..caret
         } else {
             // A text-system selection must not split a link, formula or hidden syntax.

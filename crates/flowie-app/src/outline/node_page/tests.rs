@@ -4114,6 +4114,165 @@ fn template_notice_shortens_only_the_confirmation_not_the_slash_result(cx: &mut 
 }
 
 #[gpui::test]
+fn styles_switched_on_at_the_caret_wait_for_text(cx: &mut TestAppContext) {
+    use flowie_ui::text::rich::CaretFoot;
+    let h = Harness::new(cx);
+    let foot = |p: &NodePage, cx: &gpui::App| p.caret_foot(&p.edit_map(cx), cx);
+    let caret = |p: &NodePage| p.edit.as_ref().unwrap().sel.clone();
+    let start = |raw: &str, at: usize, cx: &mut TestAppContext| {
+        h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.b, raw);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        h.edit(cx, Target::Text(h.b), at..at);
+    };
+    let text = |cx: &mut TestAppContext| h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone());
+
+    // Nothing is written until text arrives, and one undo removes text and markers together.
+    start("甲", 3, cx);
+    h.page.update(cx, |p, cx| {
+        p.wrap("**", "**", cx);
+        assert_eq!(p.edit_text(cx), "甲");
+        assert_eq!(foot(p, cx), CaretFoot::Both);
+        p.replace_edit_text(3..3, "乙", false, cx);
+        assert_eq!(p.edit_text(cx), "甲**乙**");
+        assert_eq!(foot(p, cx), CaretFoot::Before);
+        // The same key at the end steps out, and back in.
+        p.wrap("**", "**", cx);
+        assert_eq!((caret(p), foot(p, cx)), (10..10, CaretFoot::None));
+        p.wrap("**", "**", cx);
+        assert_eq!(caret(p), 8..8);
+    });
+    h.command(cx, "edit.undo");
+    assert_eq!(text(cx), "甲");
+
+    // Pressing the key twice, or moving away, leaves nothing behind.
+    h.page.update(cx, |p, cx| {
+        p.move_caret(3, false, cx);
+        p.wrap("*", "*", cx);
+        p.wrap("*", "*", cx);
+        assert_eq!(foot(p, cx), CaretFoot::None);
+        p.wrap("==", "==", cx);
+        p.move_caret(0, false, cx);
+        p.move_caret(3, false, cx);
+        p.replace_edit_text(3..3, "x", false, cx);
+        assert_eq!(p.edit_text(cx), "甲x");
+    });
+
+    // Several styles at once, and a space typed first.
+    start("a", 1, cx);
+    h.page.update(cx, |p, cx| {
+        p.wrap("**", "**", cx);
+        p.wrap("*", "*", cx);
+        p.replace_edit_text(1..1, " ", false, cx);
+        p.replace_edit_text(2..2, "b", false, cx);
+        assert_eq!(p.edit_text(cx), "a ***b***");
+    });
+
+    // Words typed in italics never show their asterisks.
+    start("", 0, cx);
+    h.page.update(cx, |p, cx| {
+        p.wrap("*", "*", cx);
+        for ch in ["a", " ", "b"] {
+            p.replace_edit_text(caret(p), ch, false, cx);
+            let raw = p.edit_text(cx);
+            assert_eq!(p.edit_map(cx).display_len(), raw.replace('*', "").len(), "{raw:?}");
+        }
+        assert_eq!(p.edit_text(cx), "*a* *b*");
+    });
+
+    // Switching a style off inside it splits it.
+    start("**ab**", 3, cx);
+    h.page.update(cx, |p, cx| {
+        p.wrap("**", "**", cx);
+        p.replace_edit_text(3..3, "x", false, cx);
+        p.replace_edit_text(caret(p), "y", false, cx);
+        assert_eq!(p.edit_text(cx), "**a**xy**b**");
+    });
+}
+
+#[gpui::test]
+fn pending_styles_survive_a_cancelled_composition(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let h = Harness::new(cx);
+    for (raw, at, styled) in [("甲", 3, "甲==字=="), ("**ab**", 3, "**a==字==b**")] {
+        h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.b, raw);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        h.edit(cx, Target::Text(h.b), at..at);
+        h.window
+            .update(cx, |_, window, cx| {
+                h.page.update(cx, |p, cx| {
+                    p.wrap("==", "==", cx);
+                    // Deleting every composed letter, then Escape: the style still waits.
+                    p.replace_and_mark_text_in_range(None, "z", Some(1..1), window, cx);
+                    p.replace_and_mark_text_in_range(None, "zi", Some(2..2), window, cx);
+                    assert_eq!(p.edit_text(cx), styled.replace("字", "zi"));
+                    p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
+                    assert_eq!((p.edit_text(cx).as_str(), p.is_composing()), (raw, false));
+                    p.replace_and_mark_text_in_range(None, "z", Some(1..1), window, cx);
+                    p.cancel_composition(Some(window), cx);
+                    assert_eq!(p.edit_text(cx), raw);
+                    p.replace_and_mark_text_in_range(None, "zi", Some(2..2), window, cx);
+                    p.replace_text_in_range(None, "字", window, cx);
+                    assert_eq!(p.edit_text(cx), styled);
+                });
+            })
+            .unwrap();
+        h.command(cx, "edit.undo");
+        assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), raw);
+    }
+}
+
+#[gpui::test]
+fn highlights_and_code_edit_as_text(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let start = |raw: &str, sel: std::ops::Range<usize>, cx: &mut TestAppContext| {
+        h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.b, raw);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        h.edit(cx, Target::Text(h.b), sel);
+    };
+
+    // F2 has nothing to open, and Return splits the highlight into two.
+    start("==ab==", 3..3, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                assert!(!p.edit_capsule_with_f2(window, cx));
+                p.newline(window, cx);
+                assert!(p.capsule_panel.is_none());
+                assert_eq!(p.edit_text(cx), "==b==");
+            });
+        })
+        .unwrap();
+    assert_eq!(h.session.read_with(cx, |s, _| s.ws.tree.node(h.b).text.clone()), "==a==");
+
+    // Both arrows reach the end of a style with the same result; formatting then Right leaves it.
+    start("a==b==c", 3..3, cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                let caret = |p: &NodePage| p.edit.as_ref().unwrap().sel.clone();
+                p.right(window, cx);
+                assert_eq!(caret(p), 4..4);
+                p.right(window, cx);
+                p.left(window, cx);
+                assert_eq!(caret(p), 4..4);
+                p.edit.as_mut().unwrap().sel = 6..7;
+                p.wrap("**", "**", cx);
+                assert_eq!(p.edit_text(cx), "a==b==**c**");
+                p.right(window, cx);
+                p.replace_edit_text(caret(p), "d", false, cx);
+                assert_eq!(p.edit_text(cx), "a==b==**c**d");
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn inline_menu_returns_when_a_non_matching_query_is_deleted(cx: &mut TestAppContext) {
     use super::inline::InlineKind;
 
@@ -8061,12 +8220,23 @@ fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: 
         cx.run_until_parked();
     };
 
-    // 1. Clicking ==highlight== while editing keeps it folded and opens its popover directly below.
+    let right_click = |cx: &mut gpui::VisualTestContext, at| {
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    // 1. Clicking ==highlight== while editing only places the caret; a right-click opens its popover.
     page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
     cx.run_until_parked();
     let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
     let hl_pt = point_at(&page, cx, hl_ix);
     click(cx, hl_pt);
+    page.read_with(cx, |p, _| {
+        assert!(p.capsule_panel.is_none());
+        assert!(p.edit.as_ref().unwrap().sel.is_empty());
+    });
+    right_click(cx, hl_pt);
     page.read_with(cx, |p, cx| {
         let panel = p.capsule_panel.as_ref().expect("highlight popover");
         assert_eq!(panel.capsule.kind, CapsuleKind::Highlight("重要结论".into()));
@@ -8110,7 +8280,7 @@ fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: 
     cx.run_until_parked();
     let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
     let hl_pt = point_at(&page, cx, hl_ix);
-    click(cx, hl_pt);
+    right_click(cx, hl_pt);
     page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::RemoveHighlight, window, cx));
     cx.run_until_parked();
     session.read_with(cx, |s, _| {
@@ -9494,7 +9664,12 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     // 1. At `**加粗**|`: markers stay folded throughout marked text (no fold jump),
     //    and Chinese punctuation `，测试` commits cleanly without exposing asterisks.
     let bold_end = "**加粗**".len();
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_a), bold_end, window, cx));
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row_a), bold_end, window, cx);
+        // The row's end is inside the bold; the Bold command steps out of it.
+        p.wrap("**", "**", cx);
+        assert_eq!(p.edit.as_ref().unwrap().sel, bold_end..bold_end);
+    });
     cx.run_until_parked();
 
     let x_before_ime = page.read_with(cx, |p, cx| {
@@ -10445,9 +10620,10 @@ fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket
 
                 p.start_edit(Target::Text(r_esc_bold), 6, window, cx);
                 p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
-                assert_eq!(p.edit.as_ref().unwrap().sel, 4..4);
+                // At the start of the bold, typing continues the text before it.
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
                 p.replace_text_in_range(None, "x", window, cx);
-                assert_eq!(p.edit_text(cx), "a **x\\$5**");
+                assert_eq!(p.edit_text(cx), "a x**\\$5**");
             });
         })
         .unwrap();

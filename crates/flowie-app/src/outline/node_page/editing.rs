@@ -9,9 +9,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::config::ParagraphEnter;
 use crate::page::PageEvent;
 use flowie_ui::text::editor::EditLayout;
-use flowie_ui::text::rich::EditMap;
+use flowie_ui::text::rich::{CaretFoot, EditMap};
 
-use super::{BlockSel, Edit, ImeReset, NodePage, Target};
+use super::{BlockSel, Edit, ImeReset, NodePage, PendingStyles, Target};
+use flowie_editor::rich_edit::{self, CaretToggle, StyleMarkers};
 
 impl NodePage {
     pub fn edit_text(&self, cx: &App) -> String {
@@ -124,6 +125,42 @@ impl NodePage {
             }
         }
         std::borrow::Cow::Owned(EditMap::for_selection(&raw, code, &display_sel))
+    }
+
+    /// `raw` with the side of any hidden markers a moved caret takes. At a soft wrap the caret
+    /// keeps its line.
+    pub(super) fn settled_caret(&self, raw: usize, cx: &App) -> usize {
+        let to = self.edit_map(cx).settle(raw);
+        match self.edit.as_ref().and_then(|e| e.layout.as_ref()) {
+            Some(EditLayout::Segmented(layout)) if !layout.same_line(raw, to) => raw,
+            _ => to,
+        }
+    }
+
+    /// Apply [`Self::settled_caret`] to the caret of a row just entered.
+    pub(super) fn settle_caret(&mut self, cx: &App) {
+        let Some(at) = self.edit.as_ref().filter(|e| e.sel.is_empty()).map(|e| e.sel.start) else { return };
+        let at = self.settled_caret(at, cx);
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = at..at;
+        }
+    }
+
+    /// Styles waiting for text at the caret, while it and `text` are as they were.
+    fn pending_styles(&self, text: &str) -> &[StyleMarkers] {
+        self.edit
+            .as_ref()
+            .filter(|e| e.sel.is_empty() && e.preedit.is_none())
+            .and_then(|e| e.pending.as_ref().filter(|p| p.at == e.sel.start && p.text == text))
+            .map_or(&[], |p| &p.styles)
+    }
+
+    pub(super) fn caret_foot(&self, map: &EditMap, cx: &App) -> CaretFoot {
+        let Some(e) = self.edit.as_ref().filter(|e| e.sel.is_empty() && !self.is_composing()) else { return CaretFoot::None };
+        if e.pending.is_some() && !self.pending_styles(self.input_text(cx)).is_empty() {
+            return CaretFoot::Both;
+        }
+        map.caret_foot(e.sel.start)
     }
 
     pub(super) fn ensure_edit_map(&mut self, cx: &App) -> &EditMap {
@@ -312,6 +349,7 @@ impl NodePage {
             }
             let marked = e.marked.take();
             let preedit = e.preedit.take();
+            e.pending = None;
             e.cached_map = None;
             Some((e.target, marked, preedit))
         }) else {
@@ -416,7 +454,28 @@ impl NodePage {
         let body_kind = self.edit_body_kind(cx);
         let is_code = matches!(target, Target::Text(_)) && body_kind == Some(BlockKind::Code);
         let new = self.sanitize_edit_input(target, &old, &range, new, line_break, cx);
-        let rich_edit = flowie_editor::rich_edit::apply_rich_edit(&old, range, &new, is_code);
+        // Composing text already carries the pending styles, so later updates only replace it.
+        let composing = self.edit.as_ref().is_some_and(|e| e.preedit.is_some());
+        if composing && new.is_empty() && self.edit.as_ref().is_some_and(|e| e.pending.is_some()) {
+            self.drop_styled_composition(cx);
+            return;
+        }
+        let types = !is_code && !composing && !line_break && final_sel.is_none() && range.is_empty() && !new.contains('\n');
+        let mut styles = if types { self.pending_styles(&old).to_vec() } else { Vec::new() };
+        // Spaces have no visible style: they pass by the markers, and the next letter takes it.
+        let spaces = types && !new.is_empty() && new.trim().is_empty();
+        let mut range = range;
+        if spaces && styles.is_empty() {
+            if let Some(exit) = rich_edit::italic_space_exit(&old, range.start) {
+                range = exit..exit;
+                styles = vec![("*", "*")];
+            }
+        }
+        let rich_edit = if styles.is_empty() || spaces {
+            rich_edit::apply_rich_edit(&old, range, &new, is_code)
+        } else {
+            rich_edit::insert_styled(&old, range.start, &new, &styles)
+        };
         let text = rich_edit.text;
         let inserted_range = rich_edit.inserted_range;
         let caret = inserted_range.end;
@@ -428,6 +487,13 @@ impl NodePage {
             }
             None => caret..caret,
         };
+        if let Some(e) = self.edit.as_mut() {
+            e.formatted = None;
+            // Styles outlive a composition in case it is cancelled.
+            if !mark {
+                e.pending = (spaces && !styles.is_empty()).then(|| PendingStyles { at: caret, text: text.clone(), styles });
+            }
+        }
 
         if mark {
             if new.is_empty() {
@@ -526,6 +592,22 @@ impl NodePage {
         }
     }
 
+    /// Every composed letter was deleted: drop the markers written around them and keep the
+    /// styles for what is typed next.
+    fn drop_styled_composition(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.edit.as_mut() else { return };
+        let Some(p) = e.preedit.take() else { return };
+        e.sel = p.base_sel;
+        e.reversed = p.base_reversed;
+        e.marked = None;
+        e.cached_map = None;
+        let src = self.session.read(cx).ws.tree.source(p.base_source);
+        self.heights.invalidate_row(src);
+        self.reveal_input_caret = true;
+        self.check_inline("", cx);
+        cx.notify();
+    }
+
     pub fn start_edit(&mut self, target: Target, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.begin_edit(target, offset, true, cx);
         window.focus(&self.focus, cx);
@@ -567,11 +649,16 @@ impl NodePage {
                 prev.reversed = false;
                 prev.marked = None;
                 prev.ime_reset = None;
+                prev.pending = None;
+                prev.formatted = None;
                 prev
             }
             _ => Edit::new(target, off),
         };
         self.edit = Some(edit);
+        if off == len {
+            self.settle_caret(cx);
+        }
         self.reveal_input_caret = true;
         if prev != Some(target) {
             self.invalidate_query_row_if_needed(prev, cx);
@@ -604,9 +691,14 @@ impl NodePage {
         self.commit_composition(cx);
         let len = self.edit_text(cx).len();
         let Some(caret) = self.edit.as_ref().map(Edit::caret) else { return };
-        let offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
+        let mut offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
+        if !select {
+            offset = self.settled_caret(offset, cx);
+        }
         let Some(e) = self.edit.as_mut() else { return };
         e.ime_reset = None;
+        e.pending = None;
+        e.formatted = None;
         if select {
             let anchor = if e.reversed { e.sel.end } else { e.sel.start };
             e.reversed = offset < anchor;
@@ -876,9 +968,7 @@ impl NodePage {
         let parsed = flowie_core::markup::parse_markup(&text);
         let caret = caret.min(text.len());
         let mut end = caret;
-        while let Some(span) =
-            parsed.spans.iter().find(|s| flowie_editor::rich_edit::is_folded_rich_span(s) && s.close.is_some() && s.open.end == end)
-        {
+        while let Some(span) = parsed.spans.iter().find(|s| rich_edit::is_folded_rich_span(s) && s.close.is_some() && s.open.end == end) {
             end = span.open.start;
         }
         let caret_shift = caret - end;
@@ -890,7 +980,7 @@ impl NodePage {
             return;
         }
         let final_sel = (caret_shift > 0).then(|| {
-            let preview = flowie_editor::rich_edit::apply_rich_edit(&text, start..end, "", false);
+            let preview = rich_edit::apply_rich_edit(&text, start..end, "", false);
             let tail_from_caret = text.len() - caret;
             let raw_pos = preview.text.floor_char_boundary(preview.text.len().saturating_sub(tail_from_caret));
             let pos = EditMap::for_selection(&preview.text, false, &(raw_pos..raw_pos)).snap(raw_pos, true);
@@ -909,7 +999,7 @@ impl NodePage {
             return;
         }
         let code = self.edit_is_code(cx);
-        self.kill_buffer = flowie_editor::rich_edit::copy_rich_range(&text, start..len, code);
+        self.kill_buffer = rich_edit::copy_rich_range(&text, start..len, code);
         self.replace_edit_text(start..len, "", false, cx);
     }
 
@@ -948,7 +1038,12 @@ impl NodePage {
         let Some(e) = self.edit.as_ref() else { return };
         if !e.sel.is_empty() {
             let s = e.sel.end;
+            let exit = e.formatted.clone().filter(|(sel, _)| *sel == e.sel).map(|(_, exit)| exit);
             self.move_caret(s, false, cx);
+            // After formatting a selection, Right goes on in the text around it.
+            if let (Some(exit), Some(e)) = (exit, self.edit.as_mut()) {
+                e.sel = exit..exit;
+            }
             return;
         }
         let caret = e.caret();
@@ -1073,10 +1168,16 @@ impl NodePage {
         if !self.edit_allows_inline_formatting(cx) {
             return;
         }
+        if self.edit.as_ref().is_some_and(|e| e.sel.is_empty()) {
+            if let Some(style) = rich_edit::caret_style(open, close) {
+                self.toggle_caret_style(style, cx);
+                return;
+            }
+        }
         let Some(e) = self.edit.as_ref() else { return };
         let prev_sel = e.sel.clone();
         let text = self.edit_text(cx);
-        let edit = flowie_editor::rich_edit::rich_toggle_wrap(&text, prev_sel.clone(), open, close);
+        let edit = rich_edit::rich_toggle_wrap(&text, prev_sel.clone(), open, close);
         if edit.range.is_empty() && edit.insert.is_empty() {
             if edit.sel == prev_sel {
                 return;
@@ -1095,6 +1196,33 @@ impl NodePage {
         }
         let next = edit.apply(&text);
         self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel), false, cx);
+        if let Some(e) = self.edit.as_mut() {
+            e.formatted = rich_edit::style_exit(&next, &e.sel).map(|exit| (e.sel.clone(), exit));
+        }
+        cx.notify();
+    }
+
+    /// Format command at a bare caret: enter or leave the style beside it, or keep the style for
+    /// the text typed next. The bullet's text doesn't change yet, so there is nothing to undo.
+    fn toggle_caret_style(&mut self, style: StyleMarkers, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+        self.seal_history(cx);
+        let text = self.edit_text(cx);
+        let mut styles = self.pending_styles(&text).to_vec();
+        let Some(e) = self.edit.as_mut() else { return };
+        let at = e.sel.start;
+        if let Some(ix) = styles.iter().position(|s| *s == style) {
+            styles.remove(ix);
+        } else {
+            match rich_edit::toggle_at_caret(&text, at, style) {
+                CaretToggle::Step(to) if styles.is_empty() => e.sel = to..to,
+                CaretToggle::Refused => return,
+                _ => styles.push(style),
+            }
+        }
+        e.pending = (!styles.is_empty()).then_some(PendingStyles { at, text, styles });
+        self.close_inline();
+        self.reveal_input_caret = true;
         cx.notify();
     }
 
@@ -1104,7 +1232,7 @@ impl NodePage {
         }
         let Some(e) = self.edit.as_ref() else { return };
         let text = self.edit_text(cx);
-        let edit = flowie_editor::rich_edit::rich_insert_link(&text, e.sel.clone());
+        let edit = rich_edit::rich_insert_link(&text, e.sel.clone());
         if edit.range.is_empty() && edit.insert.is_empty() {
             return;
         }

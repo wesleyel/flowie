@@ -32,14 +32,15 @@
       - Click [Quick start: zooming](flowie:@zoom) from view mode to jump there — this bullet appears at the bottom of that page under Backlinks
       - Open a flowie://node/ link on desktop to jump to a bullet. Add ?expand=all for the whole branch or ?expand=none for direct children. Your saved folds stay the same.
       - Type `[[` (or /link) to link to any bullet
-        - Inline capsules (links, #tags, @mentions, dates, and ==highlights==) stay styled while editing — click one (or press F2 / Enter inside it) to edit it in the popover below ({{mod:alt}}-click selects it instead)
+        - Inline capsules (links, #tags, @mentions and dates) stay styled while editing — click one (or press F2 / Enter inside it) to edit it in the popover below ({{mod:alt}}-click selects it instead)
         - Renaming a #tag in the popover renames it everywhere (including nested #parent/child subtags)
         - Group tags into hierarchies with `/` (such as #work/design): clicking or searching #work matches all of its subtags too
       - Live mirrors (/mirror) show the same bullet in multiple places — try editing either line below:
         - I'm the original — edit me and watch the copy update  [id:mirror]
         -  [mirror:mirror]
     - ## Lab 4: Rich formatting, math, blocks & images  [collapsed]
-      - Styled text stays rendered while you click, select, and edit: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~, `code` ({{key:code}}), ==highlight== (`/highlight`), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
+      - Styled text stays rendered while you click, select, and edit: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~ ({{key:strikethrough}}), `code` ({{key:code}}), ==highlight== ({{key:highlight}}), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
+      - Press a format key before typing to style what comes next, and press it again to stop. A small foot on the caret means the next letter takes the style beside it
       - Native LaTeX math: formulas render live in place inside the bullet as atomic capsules — type `$` (or a second `$` for display math), click $e^{i\pi}+1=0$ or the display formula below, or drag-select a formula to edit LaTeX in the compact bottom bar while seeing it update live with a subtle outline. Press Enter to confirm and continue typing right after the capsule, or right-click to copy or convert to plain text (escaped `\$` and prices like `$5` stay literal):
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - Block types (try / at a bullet's start):

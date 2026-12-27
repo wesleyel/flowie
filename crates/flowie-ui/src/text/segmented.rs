@@ -18,7 +18,7 @@ use crate::config::MathAlign;
 use crate::text::editor::{
     leading_pill_icon, paint_pill_icon, pill_left_reserve, pill_right_reserve, AnnotationBand, PILL_CAP_PAD_X, PILL_OUTER_GAP,
 };
-use crate::text::rich::{self, EditMap, Piece, PillSpan, MATH_SCALE};
+use crate::text::rich::{self, CaretFoot, EditMap, Piece, PillSpan, MATH_SCALE};
 
 /// Successive tokens can be slices of the same highlight. An inline
 /// formula has no display bytes, but its ink must break the highlight.
@@ -1044,6 +1044,11 @@ impl SegmentedLayout {
         None
     }
 
+    /// Whether carets at raw offsets `a` and `b` show on the same visual line.
+    pub fn same_line(&self, a: usize, b: usize) -> bool {
+        self.line_index_for_raw(a) == self.line_index_for_raw(b)
+    }
+
     pub fn move_y(&self, text: &str, caret: usize, dy: Pixels, map: &EditMap) -> Option<usize> {
         if self.lines.is_empty() || dy == Pixels::ZERO {
             return None;
@@ -1121,6 +1126,7 @@ pub struct SegmentedText {
     show_caret: bool,
     autoscroll: bool,
     active_math: Option<(Range<usize>, Hsla, Hsla)>,
+    caret_foot: CaretFoot,
     badges: Badges,
     on_painted: Option<OnPainted>,
 }
@@ -1164,9 +1170,15 @@ impl SegmentedText {
             show_caret,
             autoscroll,
             active_math: None,
+            caret_foot: CaretFoot::None,
             badges: Badges::default(),
             on_painted: Some(Box::new(on_painted)),
         }
+    }
+
+    pub fn with_caret_foot(mut self, foot: CaretFoot) -> Self {
+        self.caret_foot = foot;
+        self
     }
 
     /// A row at rest: no selection, caret or composition.
@@ -1416,7 +1428,7 @@ impl Element for SegmentedText {
         // 4. 2px active caret.
         if self.show_caret {
             if let Some((p, h)) = seg.position_for_raw(self.caret_raw, &self.map) {
-                window.paint_quad(fill(Bounds::new(point(p.x - px(0.5), p.y + h * 0.12), size(px(2.), h * 0.76)), self.caret_color));
+                self.caret_foot.paint_caret(p, h, self.caret_color, window);
             }
         }
 

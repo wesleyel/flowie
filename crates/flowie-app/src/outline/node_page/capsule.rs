@@ -255,12 +255,17 @@ impl NodePage {
     /// The capsule the selection is exactly, or else the one the caret touches (inside it, or
     /// at either edge, the one after the caret first).
     pub fn capsule_at_caret(&self, cx: &App) -> Option<CapsuleSpan> {
+        self.touched_capsule(cx, |_| true)
+    }
+
+    fn touched_capsule(&self, cx: &App, wanted: impl Fn(&CapsuleSpan) -> bool) -> Option<CapsuleSpan> {
         if let Some(cap) = self.selected_capsule(cx) {
-            return Some(cap);
+            return Some(cap).filter(|c| wanted(c));
         }
         let e = self.edit.as_ref().filter(|e| e.sel.is_empty())?;
         let caret = e.sel.start;
-        self.capsule_for_raw(e.target, caret, cx).or_else(|| caret.checked_sub(1).and_then(|ix| self.capsule_for_raw(e.target, ix, cx)))
+        let at = |ix| self.capsule_for_raw(e.target, ix, cx).filter(|c| wanted(c));
+        at(caret).or_else(|| caret.checked_sub(1).and_then(at))
     }
 
     /// An image bullet as a capsule over its caption.
@@ -468,7 +473,7 @@ impl NodePage {
     }
 
     pub(super) fn edit_capsule_with_f2(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(cap) = self.capsule_at_caret(cx) else { return false };
+        let Some(cap) = self.touched_capsule(cx, |c| !c.kind.is_styled_text()) else { return false };
         let Some(edit) = self.edit.as_ref() else { return false };
         let fallback = edit.bounds.map(|b| b.origin).unwrap_or_default();
         let reversed = !edit.sel.is_empty() && edit.reversed;

@@ -21,7 +21,7 @@ extension View {
 
 // MARK: - Custom Component 1: FloatingTopBar
 
-/// Floating top navigation bar for a pane: subtle non-fading top gradient, constant-position Back
+/// Floating top navigation bar for a pane: solid ground behind the status bar, constant-position Back
 /// button (with Back + Forward history menu), center Title Capsule (with path / journal menu), and
 /// trailing `⋯` Page Menu button. Morphs in-place during multi-select.
 struct FloatingTopBar: View {
@@ -109,18 +109,10 @@ struct FloatingTopBar: View {
         }
         .frame(height: safeAreaTop + Self.barHeight + 6, alignment: .top)
         .background(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: Color(uiColor: FlowieTheme.bg), location: 0),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.96), location: 0.50),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0.80), location: 0.76),
-                    .init(color: Color(uiColor: FlowieTheme.bg).opacity(0), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: max(128, safeAreaTop + Self.barHeight + 28))
-            .allowsHitTesting(false)
+            // Rows scroll under the glass at full strength; only the status bar keeps a solid ground.
+            Color(uiColor: FlowieTheme.bg)
+                .frame(height: safeAreaTop)
+                .allowsHitTesting(false)
         }
         .animation(Motion.standardAnimation, value: page.isEditing)
         .animation(Motion.standardAnimation, value: page.isSelecting)

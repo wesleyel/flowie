@@ -170,6 +170,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
 - **iOS**
   - **Undo after deleting**: The undo message no longer vanishes at once when you delete the bullet you are typing in.
+  - **Crisp page titles**: The top of a page no longer fades out under the floating bar, which had left iPad titles half gray.
 
 ## [1.2.3] - 2026-12-10
 

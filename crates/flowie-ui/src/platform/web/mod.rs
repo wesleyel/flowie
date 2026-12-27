@@ -13,7 +13,7 @@ use wasm_bindgen::JsCast;
 use crate::i18n::t;
 use crate::platform::{
     web_os_from_ua, OpenSpec, Os, PickedFile, PlatformCapabilities, PlatformError, PlatformHost, SaveSpec, SaveTarget, UpdateKind,
-    WindowFrameStyle, MONO_FONT,
+    WindowFrameStyle,
 };
 
 pub fn web_os() -> Os {
@@ -72,7 +72,6 @@ impl WebPlatformHost {
             supports_close_action_setting: false,
             supports_window_frame: false,
             update_kind: if is_official_host() { UpdateKind::Web } else { UpdateKind::None },
-            mono_font: MONO_FONT,
             os_display_name: "Browser",
             file_manager_name: t!("settings.general.file_manager_other"),
             show_web_header_links: true,

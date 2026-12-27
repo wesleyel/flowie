@@ -5,6 +5,7 @@ use flowie_core::{journal, markup, BlockKind, NodeId, Tree, ROOT};
 
 use super::{BulletView, Crumb, ImageView, IndexedPage, RowView};
 use crate::numbering::Numbering;
+use crate::summary::RowSummary;
 use crate::Workspace;
 
 /// How much of a page's children's text goes into the index (characters).
@@ -36,13 +37,14 @@ pub(super) fn bullet_view(tree: &Tree, id: NodeId) -> BulletView {
 }
 
 pub(super) fn kind_name(kind: BlockKind) -> String {
-    format!("{kind:?}").to_lowercase()
+    kind.name().to_owned()
 }
 
 pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, depth: u16, hide_completed: bool) -> Option<RowView> {
     let tree = &ws.tree;
     let node = tree.get(id)?;
-    let source = tree.content(id);
+    // Most rows aren't mirrors and already hold their own content.
+    let source = if node.mirror == ROOT { node } else { tree.content(id) };
     let kind = source.kind;
     let image = (kind == BlockKind::Image && !source.image.is_empty()).then(|| {
         let blob = ws.blobs.get(&source.image);
@@ -52,6 +54,11 @@ pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, de
             height: blob.map_or(0, |b| b.height),
         }
     });
+    let (child_count, todos_done, todos_total) = match RowSummary::of(tree, id, depth, node.collapsed, hide_completed) {
+        RowSummary::None => (0, 0, 0),
+        RowSummary::Children(n) => (n, 0, 0),
+        RowSummary::Todos(count) => (0, count.done, count.total),
+    };
     Some(RowView {
         id: id.to_string(),
         depth,
@@ -64,6 +71,9 @@ pub(super) fn row_view(ws: &Workspace, numbering: &mut Numbering, id: NodeId, de
         is_mirror: node.mirror != ROOT,
         number: if kind == BlockKind::Numbered { numbering.number(tree, id, hide_completed) } else { 0 },
         image,
+        child_count,
+        todos_done,
+        todos_total,
     })
 }
 
@@ -84,7 +94,8 @@ pub fn pack_rows(rows: &[RowView]) -> Vec<u8> {
             | u8::from(image.is_some()) << 3
             | u8::from(image.is_some_and(|i| i.path.is_some())) << 4
             | u8::from(row.is_mirror) << 5
-            | u8::from(row.number > 0) << 6;
+            | u8::from(row.number > 0) << 6
+            | u8::from(row.child_count > 0 || row.todos_total > 0) << 7;
         out.extend_from_slice(&row.depth.to_le_bytes());
         out.push(flags);
         for s in [&row.id, &row.text, &row.note, &row.kind] {
@@ -99,6 +110,11 @@ pub fn pack_rows(rows: &[RowView]) -> Vec<u8> {
         }
         if row.number > 0 {
             out.extend_from_slice(&row.number.to_le_bytes());
+        }
+        if flags >> 7 == 1 {
+            for n in [row.child_count, row.todos_done, row.todos_total] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
         }
     }
     out

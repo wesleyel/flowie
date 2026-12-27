@@ -451,15 +451,12 @@ fn auxiliary_home_padding(nav_gap: Option<f32>) -> (f32, f32) {
 
 pub fn render_auxiliary_title(title: impl Into<SharedString>, theme: &Theme) -> Div {
     let t = theme.content.title;
-    let mut heading = div()
+    let heading = div()
         .font_family(theme.fonts.heading)
         .text_size(px(t.size))
         .line_height(px(t.line_height))
         .font_weight(FontWeight::BOLD)
         .child(title.into());
-    if let Some(fallbacks) = theme.heading_fallbacks() {
-        heading.text_style().font_fallbacks = Some(fallbacks);
-    }
     div().pt_2().pb_3().child(heading)
 }
 

@@ -14,6 +14,7 @@ use flowie_ui::components::settings::{
 use flowie_ui::components::Choice;
 use flowie_ui::i18n::{self, t};
 use flowie_ui::platform::{self, Os};
+use flowie_ui::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -83,7 +84,7 @@ impl SettingsPage {
             author_id_value: id_label.into_any_element(),
             author_id_copy_label: t!("settings.general.author_id.copy").into(),
             author_id_paste_label: t!("settings.general.author_id.paste").into(),
-            mono_font: caps.mono_font.into(),
+            mono_font: cx.theme().fonts.mono.into(),
             storage_group_title: t!("settings.general.group.storage").into(),
             data_label: t!("settings.general.data").into(),
             data_hint: t!("settings.general.data_hint").into(),

@@ -12,16 +12,16 @@ use gpui::{
 };
 
 use crate::page::{note_metrics, row_metrics_with, FormatMenuAllowsFormatting, PageEvent};
+use flowie_ui::components::outline::popover::math_warning_badge_size;
 use flowie_ui::components::outline::{
     outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_plain_editor, outline_row_ink,
     OutlinePlainEditorProps,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
-use flowie_ui::text::display::{render_rich_pieces_with, MathDisplayLayout, RichDisplayOptions, RichMathClick};
 use flowie_ui::text::editor::{caret_index_for_position, EditLayout, PilledText};
 use flowie_ui::text::rich::{self, Click, EditMap, Piece, PillSpan, Style};
-use flowie_ui::text::segmented::SegmentedText;
+use flowie_ui::text::segmented::{SegmentedLayout, SegmentedText};
 use flowie_ui::ui::anim::{Channel, PRESET};
 use flowie_ui::ui::theme::ActiveTheme;
 
@@ -76,7 +76,7 @@ impl NodePage {
             font.family = theme.fonts.mono.into();
         } else if heading {
             font.weight = FontWeight::BOLD;
-            font = theme.heading_font(font);
+            font.family = theme.fonts.heading.into();
         } else {
             font.family = theme.fonts.content.into();
         }
@@ -145,9 +145,11 @@ impl NodePage {
             } else {
                 let line_h_px = window.pixel_snap(px(line_h));
                 let focused = self.focus.is_focused(window);
+                let badges = self.math_badges(&pieces, "edit-math-warn", id, cx);
                 self.segmented_editor_element(
                     revision,
                     pieces,
+                    badges,
                     map,
                     raw.len(),
                     font,
@@ -249,97 +251,44 @@ impl NodePage {
                 .into_any_element();
         }
 
-        let folded = Rc::new(folded);
-        let fs = px(font_size);
-        let line_h_px = px(line_h);
-        let page = cx.entity();
-        // Keep per-glyph flex wrapping, but register mouse listeners once per
-        // row, not once for every CJK character alongside a tag or formula.
-        let mut targets = Vec::new();
-        let children = render_rich_pieces_with(
-            pieces,
-            &RichDisplayOptions {
-                font: &style.font,
-                font_size,
-                line_h,
-                color,
-                pill_radius: theme.radius.sm,
-                math_layout: MathDisplayLayout::BaselineAligned { align: math_align },
-            },
-            window,
-            |tok| {
-                targets.push(tok.target);
-                if tok.extra_depth > px(0.) {
-                    div().pb(tok.extra_depth).child(tok.element).into_any_element()
-                } else {
-                    tok.element.into_any_element()
-                }
-            },
-            |math| {
-                self.render_math_warning_badge(
-                    (if note { "note-math-warn" } else { "row-math-warn" }, id.as_usize() ^ math.raw_range.start),
-                    Some(id),
-                    math.source.clone(),
-                    math.display,
-                    math.diagnostics.clone(),
-                    math.hard_error.clone(),
-                    true,
-                    cx,
-                )
-            },
-            |math| {
-                let page = page.clone();
-                let math_start = math.raw_range.start;
-                Some(RichMathClick {
-                    id: (if note { "note-math" } else { "row-math" }, id.as_usize() ^ math_start).into(),
-                    on_click: Box::new(move |raw_ix, ev, window, app| {
-                        page.update(app, |this, cx| {
-                            if ev.button == MouseButton::Right {
-                                if !this.try_dismiss_capsule_panel(window, cx) {
-                                    cx.stop_propagation();
-                                    return;
-                                }
-                                if let Some(cap) = this
-                                    .capsule_for_raw(target, math_start, cx)
-                                    .filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
-                                {
-                                    this.open_math_context_menu(cap, ev.position, false, cx);
-                                    cx.stop_propagation();
-                                }
-                                return;
-                            }
-                            this.press_text(id, target, raw_ix.min(raw_len), Some(math_start), None, ev, window, cx);
-                        });
-                    }),
-                })
-            },
-        );
-        // Use the final child boxes (including math descenders and pill
-        // padding), never estimated advances or a cached viewport width.
-        let bounds = Rc::new(RefCell::new(Vec::<Bounds<Pixels>>::new()));
-        let target_at = {
-            let targets = Rc::new(targets);
-            let bounds = bounds.clone();
-            move |position| {
-                let bounds = bounds.borrow();
-                targets.iter().find(|t| bounds.get(t.child_index).is_some_and(|b| b.contains(&position))).cloned()
+        // The layout counts display offsets across the whole row, a piece from its own start.
+        let mut glyphs: Vec<(usize, usize, usize)> = Vec::new();
+        let mut clicks: Vec<(Range<usize>, Click)> = Vec::new();
+        let mut shown = 0;
+        for piece in &pieces {
+            if let Piece::Text { text, map, clicks: piece_clicks, .. } = piece {
+                glyphs.extend(map.iter().map(|&(display, raw, len)| (shown + display, raw, len)));
+                clicks.extend(piece_clicks.iter().map(|(r, click)| ((shown + r.start)..(shown + r.end), click.clone())));
+                shown += text.len();
             }
-        };
-        let hover = target_at.clone();
-        let left = target_at.clone();
+        }
+        let (glyphs, clicks) = (Rc::new(glyphs), Rc::new(clicks));
+        let badges = self.math_badges(&pieces, if note { "note-math-warn" } else { "row-math-warn" }, id, cx);
+        let painted: Rc<RefCell<Option<Rc<SegmentedLayout>>>> = Rc::default();
+        let paint_to = painted.clone();
+        let text = SegmentedText::resting(
+            pieces,
+            folded.clone(),
+            raw_len,
+            font,
+            px(font_size),
+            window.pixel_snap(px(line_h)),
+            color,
+            math_align,
+            theme.radius.sm,
+            move |layout, _, _, _| *paint_to.borrow_mut() = Some(layout),
+        )
+        .with_badges(math_warning_badge_size(&theme), badges);
+        let (hover, hover_clicks) = (painted.clone(), clicks.clone());
+        let (right, right_glyphs) = (painted.clone(), glyphs.clone());
         div()
-            .on_children_prepainted(move |boxes, _, _| *bounds.borrow_mut() = boxes)
             .id((if note { "note-text" } else { "row-text" }, id.as_usize()))
             .w_full()
-            .text_size(fs)
-            .line_height(line_h_px)
-            .flex()
-            .flex_wrap()
-            .items_end()
             .when(!reading_mode, |d| d.cursor_text())
             .when(reading_mode, |d| d.cursor_default())
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let link = hover(ev.position).and_then(|t| link_target(&t.clicks, t.glyph(ev.position)?));
+                let glyph = hover.borrow().as_ref().and_then(|layout| layout.display_index_at_point(ev.position));
+                let link = glyph.and_then(|d| link_target(&hover_clicks, d));
                 this.popover_hover_at(link.map(PopoverKind::Link), ev.position, cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
@@ -350,28 +299,60 @@ impl NodePage {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    let Some(t) = left(ev.position) else {
-                        this.press_text(id, target, raw_len, None, None, ev, window, cx);
+                    let Some(layout) = painted.borrow().clone() else { return };
+                    let raw_ix = folded.snap_nearest(layout.index_for_point(ev.position, true, &folded, raw_len));
+                    if let Some(math) = layout.pressed_math(ev.position) {
+                        this.press_text(id, target, raw_ix, Some(math), None, ev, window, cx);
                         return;
-                    };
-                    let glyph = t.glyph(ev.position);
-                    let click = glyph.and_then(|d| t.clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone()));
-                    let raw_hit = glyph.and_then(|d| t.raw_glyph(d));
-                    let raw_ix = folded.snap_nearest(t.raw_caret(ev.position).min(raw_len));
+                    }
+                    let glyph = layout.display_index_at_point(ev.position);
+                    let click = glyph.and_then(|d| clicks.iter().find(|(r, _)| r.contains(&d)).map(|(_, c)| c.clone()));
+                    let raw_hit = glyph.and_then(|d| rich::glyph_to_raw(&glyphs, d));
                     this.press_text(id, target, raw_ix, raw_hit, click, ev, window, cx);
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    let Some(raw_hit) = target_at(ev.position).and_then(|t| t.raw_glyph(t.glyph(ev.position)?)) else { return };
+                    let Some(layout) = right.borrow().clone() else { return };
+                    if let Some(math) = layout.pressed_math(ev.position) {
+                        if !this.try_dismiss_capsule_panel(window, cx) {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let cap = this.capsule_for_raw(target, math, cx);
+                        if let Some(cap) = cap.filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
+                            this.open_math_context_menu(cap, ev.position, false, cx);
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    let glyph = layout.display_index_at_point(ev.position);
+                    let Some(raw_hit) = glyph.and_then(|d| rich::glyph_to_raw(&right_glyphs, d)) else { return };
                     if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
                         cx.stop_propagation();
                     }
                 }),
             )
-            .children(children)
+            .child(text)
             .into_any_element()
+    }
+
+    /// The warning after each formula in `pieces` that needed repair, by the raw offset the
+    /// formula starts at. Shown at rest and while editing alike, so the text after it stays put.
+    fn math_badges(&self, pieces: &[Piece], key: &'static str, id: NodeId, cx: &mut Context<Self>) -> Vec<(usize, AnyElement)> {
+        let mut badges = Vec::new();
+        for piece in pieces {
+            let Piece::Math { source, display, raw_range, layout, diagnostics } = piece else { continue };
+            let hard_error = match layout {
+                None if !source.trim().is_empty() => rich::layout_math(source, *display).err().map(Into::into),
+                _ => None,
+            };
+            let key = (key, id.as_usize() ^ raw_range.start);
+            let badge = self.render_math_warning_badge(key, Some(id), source.clone(), *display, diagnostics.clone(), hard_error, true, cx);
+            badges.extend(badge.map(|badge| (raw_range.start, badge)));
+        }
+        badges
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -734,6 +715,7 @@ impl NodePage {
         &self,
         revision: u64,
         pieces: Vec<Piece>,
+        badges: Vec<(usize, AnyElement)>,
         map: EditMap,
         raw_len: usize,
         font: gpui::Font,
@@ -817,6 +799,7 @@ impl NodePage {
                 }
             },
         );
+        el = el.with_badges(math_warning_badge_size(&cx.theme()), badges);
         if let Some((range, border, bg)) = active_math {
             el = el.with_active_math(range, border, bg);
         }

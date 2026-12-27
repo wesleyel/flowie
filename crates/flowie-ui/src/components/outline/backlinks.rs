@@ -11,7 +11,7 @@ use scrollmap::wrap_lines;
 
 use super::{bullet_dot, bullet_row_with, indent_guides, note_metrics, outline_marker_width, OutlineGrid, OUTLINE_MARKER_GAP, PAD_X};
 use crate::config::LineSpacing;
-use crate::text::display::{render_rich_pieces, same_internal_link_id, MathDisplayLayout, RichDisplayOptions, RichMathPiece};
+use crate::text::display::{render_rich_pieces, same_internal_link_id, RichDisplayOptions, RichMathPiece};
 use crate::text::editor::PilledText;
 use crate::text::rich::{self, Click, Piece};
 use crate::ui::icons::icon;
@@ -157,15 +157,7 @@ pub fn render_footer_backlink_body(
     } else {
         let inline_children = render_rich_pieces(
             pieces,
-            &RichDisplayOptions {
-                font: &font,
-                font_size: props.font_size,
-                line_h: props.line_h,
-                color,
-                pill_radius: theme.radius.sm,
-                math_layout: MathDisplayLayout::Compact,
-            },
-            window,
+            &RichDisplayOptions { font: &font, font_size: props.font_size, line_h: props.line_h, color, pill_radius: theme.radius.sm },
             render_math_badge,
         );
         div().w_full().min_w_0().flex().flex_wrap().items_end().children(inline_children)

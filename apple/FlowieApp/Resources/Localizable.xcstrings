@@ -262,6 +262,23 @@
         }
       }
     },
+    "%lld of %lld to-dos done" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld of %2$lld to-dos done"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$lld 项待办，已完成 %1$lld 项"
+          }
+        }
+      }
+    },
     "%lld removed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2286,6 +2303,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "三级标题"
+          }
+        }
+      }
+    },
+    "Heading Font" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Heading Font"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标题字体"
           }
         }
       }
@@ -4315,6 +4349,23 @@
         }
       }
     },
+    "Rounded" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rounded"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圆体"
+          }
+        }
+      }
+    },
     "Saved Searches" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4566,6 +4617,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自建服务器"
+          }
+        }
+      }
+    },
+    "Serif" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Serif"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "衬线"
           }
         }
       }
@@ -4923,6 +4991,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "跟随系统"
+          }
+        }
+      }
+    },
+    "System Font" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Font"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统字体"
           }
         }
       }

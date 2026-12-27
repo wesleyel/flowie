@@ -3,59 +3,19 @@ import SwiftUI
 import UIKit
 import FlowieFFI
 
-/// Frosted glass surface used exclusively on floating chrome (`FloatingTopBar` and `BottomNavigationPill`).
-/// Falls back to solid `FlowieTheme.surface` when Reduce Transparency is enabled, and drops shadows in dark mode.
-struct FloatingGlass<S: InsettableShape>: ViewModifier {
-    let shape: S
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var themeRevision = FlowieTheme.revision
-
-    func body(content: Content) -> some View {
-        let _ = themeRevision
-        content
-            .background {
-                if reduceTransparency {
-                    shape.fill(Color(uiColor: FlowieTheme.surface))
-                } else {
-                    shape
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            if colorScheme == .dark {
-                                shape.fill(Color(uiColor: FlowieTheme.accent).opacity(0.06))
-                            } else {
-                                shape.fill(Color(uiColor: FlowieTheme.surface).opacity(0.68))
-                            }
-                        }
-                }
-            }
-            .overlay {
-                shape.strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
-            }
-            .shadow(
-                color: colorScheme == .dark ? .clear : Color(red: 28 / 255, green: 27 / 255, blue: 34 / 255).opacity(0.08),
-                radius: colorScheme == .dark ? 0 : 12,
-                x: 0,
-                y: colorScheme == .dark ? 0 : 4
-            )
-            .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
-                themeRevision = FlowieTheme.revision
-            }
-    }
-}
-
 /// Subtle tactile press-scale feedback (`0.95`) for floating chrome controls.
 struct FloatingPressButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(Motion.pressAnimation, value: configuration.isPressed)
     }
 }
 
 extension View {
-    func floatingGlass<S: InsettableShape>(_ shape: S) -> some View {
-        modifier(FloatingGlass(shape: shape))
+    /// The system's glass, for the bars floating over a page. The page itself never uses it.
+    func floatingGlass(_ shape: some Shape) -> some View {
+        glassEffect(.regular, in: shape)
     }
 }
 
@@ -162,8 +122,8 @@ struct FloatingTopBar: View {
             .frame(height: max(128, safeAreaTop + Self.barHeight + 28))
             .allowsHitTesting(false)
         }
-        .animation(.easeOut(duration: 0.18), value: page.isEditing)
-        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
+        .animation(Motion.standardAnimation, value: page.isEditing)
+        .animation(Motion.standardAnimation, value: page.isSelecting)
         .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
             themeRevision = FlowieTheme.revision
         }
@@ -228,7 +188,7 @@ struct FloatingTopBar: View {
             HStack(spacing: 8) {
                 if showsSidebarButton {
                     Button {
-                        withAnimation(.snappy) { nav.sidebar.toggle() }
+                        withAnimation(Motion.slideAnimation) { nav.sidebar.toggle() }
                     } label: {
                         Image(systemName: "sidebar.leading")
                             .font(.system(size: 17, weight: .medium))
@@ -470,7 +430,6 @@ struct BottomNavigationPill: View {
 
     @StateObject private var suppressedTodayTap = Local(false)
     @StateObject private var suppressedCaptureTap = Local(false)
-    @Environment(\.colorScheme) private var colorScheme
     @State private var themeRevision = FlowieTheme.revision
 
     private var activePageRef: PageRef {
@@ -540,7 +499,7 @@ struct BottomNavigationPill: View {
                     .opacity(globalEditing ? 0 : 1)
                     .allowsHitTesting(!globalEditing)
                     .accessibilityHidden(globalEditing)
-                    .animation(.easeOut(duration: 0.18), value: globalEditing)
+                    .animation(Motion.standardAnimation, value: globalEditing)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)) { _ in
@@ -679,18 +638,7 @@ struct BottomNavigationPill: View {
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Color(uiColor: FlowieTheme.onAccent))
                 .frame(width: Self.height, height: Self.height)
-                .background(Circle().fill(Color(uiColor: FlowieTheme.accent)))
-                .overlay {
-                    if colorScheme == .dark {
-                        Circle().strokeBorder(Color(uiColor: FlowieTheme.stroke), lineWidth: 1)
-                    }
-                }
-                .shadow(
-                    color: colorScheme == .dark ? .clear : Color(uiColor: FlowieTheme.accent).opacity(0.35),
-                    radius: colorScheme == .dark ? 0 : 12,
-                    x: 0,
-                    y: colorScheme == .dark ? 0 : 6
-                )
+                .glassEffect(.regular.tint(Color(uiColor: FlowieTheme.accent)), in: Circle())
         }
         .buttonStyle(FloatingPressButtonStyle())
         .simultaneousGesture(
@@ -823,8 +771,8 @@ private struct ObservedBottomPill<DefaultContent: View, SelectionContent: View>:
                     .accessibilityHidden(yields)
             }
         }
-        .animation(.easeOut(duration: 0.18), value: yields)
-        .animation(.easeOut(duration: 0.18), value: page.isSelecting)
+        .animation(Motion.standardAnimation, value: yields)
+        .animation(Motion.standardAnimation, value: page.isSelecting)
     }
 }
 
@@ -913,7 +861,7 @@ struct PageMenuSheet: View {
                     if nav.canSplit {
                         Toggle(isOn: Binding(
                             get: { !nav.singlePane },
-                            set: { two in withAnimation(.snappy) { nav.singlePane = !two } }
+                            set: { two in withAnimation(Motion.slideAnimation) { nav.singlePane = !two } }
                         )) {
                             Label(NSLocalizedString("Two Panes", comment: "Page menu toggle: the page before shows beside the current one (iPad landscape)"), systemImage: "rectangle.split.2x1")
                         }

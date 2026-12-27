@@ -548,6 +548,7 @@ fn settings_cards_render_and_emit_copy_and_lost_copy_intents_without_app_host(cx
     assert_eq!(next_font_index(Some(0), 4, false), Some(1));
     assert_eq!(font_picker_id(FontRole::Ui), "font-ui");
     assert_eq!(font_picker_id(FontRole::Content), "font-content");
+    assert_eq!(font_picker_id(FontRole::Heading), "font-heading");
     assert_eq!(font_picker_id(FontRole::Mono), "font-mono");
     assert_eq!(parse_theme_mode_id(theme_mode_id(ThemeMode::Dark)), ThemeMode::Dark);
     assert_eq!(parse_theme_mode_id(theme_mode_id(ThemeMode::Light)), ThemeMode::Light);
@@ -919,6 +920,15 @@ impl StandaloneAllTabsSettingsConsumer {
                         shown: self.content_size,
                         changed: self.content_size != 15,
                         range: 12..=24,
+                    },
+                    heading_font: FontPickerProps {
+                        role: FontRole::Heading,
+                        label: "Heading font".into(),
+                        hint: None,
+                        chosen: "".into(),
+                        trigger_label: "Default (System)".into(),
+                        empty_label: "No matching fonts".into(),
+                        choices: Vec::new(),
                     },
                     mono_font: FontPickerProps {
                         role: FontRole::Mono,

@@ -1,5 +1,6 @@
-//! Multi-segment wrapped line layout and GPUI element for edited rows containing
-//! folded `$…$` / `$$…$$` math formulas alongside styled text and inline pills.
+//! Multi-segment wrapped line layout and GPUI element for rows containing folded
+//! `$…$` / `$$…$$` math formulas alongside styled text and inline pills. A row at rest and
+//! the same row being edited use this one layout, so opening the editor moves no glyph.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -7,8 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    fill, point, px, quad, size, App, AvailableSpace, BorderStyle, Bounds, Corners, Edges, Element, ElementId, Font, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
+    fill, point, px, quad, size, AnyElement, App, AvailableSpace, BorderStyle, Bounds, Corners, Edges, Element, ElementId, Font,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign,
+    TextRun, Window,
 };
 use mathglyph::MathLayout;
 
@@ -120,8 +122,7 @@ pub struct SegmentedLayout {
 #[derive(Clone)]
 enum PreItem {
     Text {
-        text: SharedString,
-        runs: Vec<TextRun>,
+        shaped: ShapedLine,
         disp_range: Range<usize>,
         raw_map: Vec<(usize, usize, usize)>,
         raw_range: Range<usize>,
@@ -147,6 +148,23 @@ enum PreItem {
     Newline {
         raw_offset: usize,
     },
+}
+
+/// Warning icons that follow the formulas they are about.
+#[derive(Default)]
+struct Badges {
+    size: Size<Pixels>,
+    items: Vec<(usize, AnyElement)>,
+}
+
+impl Badges {
+    /// The room kept after the formula at `raw_start`, if it has a badge.
+    fn reserve(&self, raw_start: usize, display: bool) -> Pixels {
+        match self.items.iter().any(|(start, _)| *start == raw_start) {
+            true => self.size.width + if display { px(6.) } else { px(1.) },
+            false => px(0.),
+        }
+    }
 }
 
 /// Caret boundary nearest `x` in `shaped`. GPUI's `closest_index_for_x` returns the
@@ -188,12 +206,38 @@ fn effective_text_raw_range(raw_map: &[(usize, usize, usize)], disp_range: &Rang
     start..end
 }
 
+/// A wrap token before shaping: its range in the text and the room its pill caps need.
+struct Token {
+    range: Range<usize>,
+    pills: Vec<PillSpan>,
+    left_pad: Pixels,
+    right_pad: Pixels,
+}
+
+/// Shape `tokens` in the context of their neighbours, as an ordinary row is shaped, then cut the
+/// line at the token edges. Shaped one by one, tokens lose kerning, and a pair of Chinese
+/// punctuation marks the font closes up in an ordinary row stands wide apart. Only the gap
+/// around a pill separates text.
+fn shape_tokens(text: &str, runs: &[TextRun], tokens: &[Token], font_size: Pixels, window: &Window) -> Vec<ShapedLine> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let joined = |a: &Token, b: &Token| a.right_pad == px(0.) && b.left_pad == px(0.) && a.pills.is_empty() == b.pills.is_empty();
+    for group in tokens.chunk_by(joined) {
+        let range = group[0].range.start..group[group.len() - 1].range.end;
+        let line = SharedString::from(text[range.clone()].to_string());
+        let shaped = window.text_system().shape_line(line, font_size, &rich::slice_runs(runs, range.clone()), None);
+        let mut cursor = shaped.cursor();
+        out.extend(group.iter().map(|token| cursor.take_until(token.range.end - range.start)));
+    }
+    out
+}
+
 fn build_pre_items(
     pieces: &[Piece],
     edit_map: &EditMap,
     font: &Font,
     font_size: Pixels,
     line_height: Pixels,
+    badges: &Badges,
     window: &Window,
 ) -> Vec<PreItem> {
     let mfs = f32::from(font_size) * MATH_SCALE;
@@ -208,23 +252,32 @@ fn build_pre_items(
                     let part = part_start..part_end;
                     if !part.is_empty() {
                         let part_pills = rich::slice_pills(pills, part.clone());
-                        for rel_tok in rich::tokens_preserving_pills(&text[part.clone()], &part_pills) {
-                            let tok = (part.start + rel_tok.start)..(part.start + rel_tok.end);
-                            let disp_range = (global_disp + tok.start)..(global_disp + tok.end);
-                            let raw_map = slice_raw_map(map, &tok);
+                        let tokens: Vec<Token> = rich::tokens_preserving_pills(&text[part.clone()], &part_pills)
+                            .into_iter()
+                            .map(|rel| {
+                                let range = (part.start + rel.start)..(part.start + rel.end);
+                                let pills = rich::slice_pills(pills, range.clone());
+                                Token {
+                                    left_pad: pill_left_reserve(&pills, font_size),
+                                    right_pad: pill_right_reserve(&pills, range.len()),
+                                    pills,
+                                    range,
+                                }
+                            })
+                            .collect();
+                        let shaped = shape_tokens(text, runs, &tokens, font_size, window);
+                        for (tok, shaped) in tokens.into_iter().zip(shaped) {
+                            let disp_range = (global_disp + tok.range.start)..(global_disp + tok.range.end);
+                            let raw_map = slice_raw_map(map, &tok.range);
                             let raw_range = effective_text_raw_range(&raw_map, &disp_range, edit_map);
-                            let tok_pills = rich::slice_pills(pills, tok.clone());
-                            let left_pad = pill_left_reserve(&tok_pills, font_size);
-                            let right_pad = pill_right_reserve(&tok_pills, tok.len());
                             items.push(PreItem::Text {
-                                text: SharedString::from(text[tok.clone()].to_string()),
-                                runs: rich::slice_runs(runs, tok.clone()),
+                                shaped,
                                 disp_range,
                                 raw_map,
                                 raw_range,
-                                pills: tok_pills,
-                                left_pad,
-                                right_pad,
+                                pills: tok.pills,
+                                left_pad: tok.left_pad,
+                                right_pad: tok.right_pad,
                             });
                         }
                     }
@@ -257,9 +310,10 @@ fn build_pre_items(
                         }),
                     }
                 };
+                let badge = badges.reserve(raw_range.start, *display);
                 match laid {
                     Ok(Some(laid)) if *display => {
-                        let math_width = px(laid.width * mfs);
+                        let math_width = px(laid.width * mfs) + badge;
                         let height = (px(laid.total_height() * mfs) + px(8.)).max(line_height);
                         items.push(PreItem::DisplayMath {
                             laid: Ok(Some(laid)),
@@ -271,7 +325,7 @@ fn build_pre_items(
                     }
                     Ok(Some(laid)) => {
                         items.push(PreItem::InlineMath {
-                            width: px(laid.width * mfs) + px(2.),
+                            width: px(laid.width * mfs) + px(2.) + badge,
                             ascent: px(laid.height * mfs),
                             depth: px(laid.depth * mfs),
                             laid: Ok(Some(laid)),
@@ -300,7 +354,7 @@ fn build_pre_items(
                     }
                     Err(shaped) => {
                         if *display {
-                            let math_width = shaped.width;
+                            let math_width = shaped.width + badge;
                             let height = (shaped.ascent + shaped.descent + px(8.)).max(line_height);
                             items.push(PreItem::DisplayMath {
                                 laid: Err(shaped),
@@ -311,7 +365,7 @@ fn build_pre_items(
                             });
                         } else {
                             items.push(PreItem::InlineMath {
-                                width: shaped.width + px(2.),
+                                width: shaped.width + px(2.) + badge,
                                 ascent: shaped.ascent,
                                 depth: shaped.descent,
                                 laid: Err(shaped),
@@ -497,10 +551,10 @@ impl SegmentedLayout {
                         raw_range: raw_range.clone(),
                     });
                 }
-                PreItem::Text { text, runs, disp_range, raw_map, raw_range, pills, left_pad, right_pad } => {
+                PreItem::Text { shaped, disp_range, raw_map, raw_range, pills, left_pad, right_pad } => {
                     just_closed_display_math_end = None;
                     has_open_logical_line = true;
-                    let mut cur_shaped = window.text_system().shape_line(text.clone(), font_size, runs, None);
+                    let mut cur_shaped = shaped.clone();
                     let mut cur_disp = disp_range.clone();
                     let mut cur_map = raw_map.clone();
                     let mut cur_pills = pills.clone();
@@ -921,6 +975,31 @@ impl SegmentedLayout {
         None
     }
 
+    /// The start of the formula a press at `p` on a row at rest is for: a display formula takes
+    /// its whole line.
+    pub fn pressed_math(&self, p: Point<Pixels>) -> Option<usize> {
+        let bounds = self.bounds.get();
+        let rel_y = p.y - bounds.origin.y;
+        let line = self.lines.iter().find(|l| rel_y >= l.y && rel_y <= l.y + l.height)?;
+        match line.segs.as_slice() {
+            [LineSeg::Math { raw_range, display: true, .. }] => Some(raw_range.start),
+            _ => self.math_at_point(p).map(|range| range.start),
+        }
+    }
+
+    /// Where the badge of the formula at `raw_start` goes, relative to the layout.
+    fn badge_origin(&self, raw_start: usize, badge: Size<Pixels>) -> Option<Point<Pixels>> {
+        self.lines.iter().find_map(|line| {
+            line.segs.iter().find_map(|seg| match seg {
+                LineSeg::Math { x, width, raw_range, .. } if raw_range.start == raw_start => {
+                    let y = line.y + line.text_y_offset + (self.line_height - badge.height) * 0.5;
+                    Some(point(*x + *width - badge.width, y))
+                }
+                _ => None,
+            })
+        })
+    }
+
     pub fn math_anchor_bounds(&self, raw_start: usize) -> Option<(Pixels, Pixels, Pixels)> {
         let bounds = self.bounds.get();
         for line in &self.lines {
@@ -1022,7 +1101,8 @@ impl SegmentedLayout {
 
 type OnPainted = Box<dyn FnOnce(Rc<SegmentedLayout>, Bounds<Pixels>, &mut Window, &mut App)>;
 
-/// GPUI element rendering a multi-segment edited row (folded math + styled text + pills + selection + caret).
+/// GPUI element rendering a multi-segment row: folded math, styled text and pills, and while it
+/// is edited the selection and caret.
 pub struct SegmentedText {
     pieces: Vec<Piece>,
     map: EditMap,
@@ -1041,6 +1121,7 @@ pub struct SegmentedText {
     show_caret: bool,
     autoscroll: bool,
     active_math: Option<(Range<usize>, Hsla, Hsla)>,
+    badges: Badges,
     on_painted: Option<OnPainted>,
 }
 
@@ -1083,8 +1164,52 @@ impl SegmentedText {
             show_caret,
             autoscroll,
             active_math: None,
+            badges: Badges::default(),
             on_painted: Some(Box::new(on_painted)),
         }
+    }
+
+    /// A row at rest: no selection, caret or composition.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resting(
+        pieces: Vec<Piece>,
+        map: EditMap,
+        raw_len: usize,
+        font: Font,
+        font_size: Pixels,
+        line_height: Pixels,
+        text_color: Hsla,
+        math_align: MathAlign,
+        pill_radius: Pixels,
+        on_painted: impl FnOnce(Rc<SegmentedLayout>, Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let none = gpui::transparent_black();
+        Self::new(
+            pieces,
+            map,
+            raw_len,
+            font,
+            font_size,
+            line_height,
+            text_color,
+            math_align,
+            pill_radius,
+            0..0,
+            None,
+            0,
+            none,
+            none,
+            false,
+            false,
+            on_painted,
+        )
+    }
+
+    /// Put a badge of `size` after each formula in `badges`, given by the raw offset it starts at.
+    /// Pass the same ones at rest and while editing, or the text after a formula moves.
+    pub fn with_badges(mut self, size: Size<Pixels>, badges: Vec<(usize, AnyElement)>) -> Self {
+        self.badges = Badges { size, items: badges };
+        self
     }
 
     /// Draw a subtle focus outline around the math capsule currently edited in the bottom bar.
@@ -1149,7 +1274,7 @@ impl Element for SegmentedText {
         _cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let state: Rc<RefCell<Option<Rc<SegmentedLayout>>>> = Rc::new(RefCell::new(None));
-        let pre = Rc::new(build_pre_items(&self.pieces, &self.map, &self.font, self.font_size, self.line_height, window));
+        let pre = Rc::new(build_pre_items(&self.pieces, &self.map, &self.font, self.font_size, self.line_height, &self.badges, window));
         let map = self.map.clone();
         let raw_len = self.raw_len;
         let font = self.font.clone();
@@ -1183,10 +1308,16 @@ impl Element for SegmentedText {
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) {
         if let Some(seg) = state.borrow().as_ref() {
             seg.bounds.set(bounds);
+            let badge = self.badges.size;
+            for (raw_start, element) in &mut self.badges.items {
+                if let Some(at) = seg.badge_origin(*raw_start, badge) {
+                    element.prepaint_as_root(bounds.origin + at, badge.map(AvailableSpace::Definite), window, cx);
+                }
+            }
             if self.autoscroll {
                 if let Some((pt, lh)) = seg.position_for_raw(self.caret_raw, &self.map) {
                     window.request_autoscroll(Bounds::new(pt, size(px(1.), lh)));
@@ -1275,6 +1406,13 @@ impl Element for SegmentedText {
             }
         }
 
+        let badge = self.badges.size;
+        for (raw_start, element) in &mut self.badges.items {
+            if seg.badge_origin(*raw_start, badge).is_some() {
+                element.paint(window, cx);
+            }
+        }
+
         // 4. 2px active caret.
         if self.show_caret {
             if let Some((p, h)) = seg.position_for_raw(self.caret_raw, &self.map) {
@@ -1291,6 +1429,7 @@ impl Element for SegmentedText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::IntoElement as _;
 
     #[test]
     fn highlight_joins_text_slices_but_never_paints_across_a_formula() {
@@ -1350,7 +1489,7 @@ mod tests {
                     } else {
                         rich::build_display(raw, &style)
                     };
-                    let pre = build_pre_items(&pieces, &map, &font, font_size, line_height, window);
+                    let pre = build_pre_items(&pieces, &map, &font, font_size, line_height, &Badges::default(), window);
                     let layout =
                         SegmentedLayout::build(&pre, &map, raw.len(), &font, font_size, line_height, MathAlign::Center, wrap_width, window);
                     layout.bounds.set(Bounds::new(point(px(0.), px(0.)), layout.size()));
@@ -1421,6 +1560,83 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opening_the_editor_moves_no_glyph(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        let (size, line) = (px(15.), px(24.));
+        let cjk = "整理「需求」，**评审**：（第一轮）。 #项目/设计 之后再看";
+        let pills = "Plan **bold** and `code` before !!2026-12-20!! with @alex";
+        let math = r"能量 $E=mc^2$，破损 $\frac{1$ 之后 $$\int_0^1 x\,dx$$ 末尾";
+        for raw in [cjk, pills, math] {
+            cx.update(|window, _| {
+                // The caret is at the end, out of every marker, so nothing is unfolded.
+                let edit = rich::build_edit(raw, &(raw.len()..raw.len()), &style);
+                let rest = rich::build_display(raw, &style);
+                let badges = |pieces: &[Piece]| Badges {
+                    size: gpui::size(px(18.), px(16.)),
+                    items: pieces
+                        .iter()
+                        .filter_map(|piece| match piece {
+                            Piece::Math { raw_range, diagnostics, .. } if !diagnostics.is_empty() => {
+                                Some((raw_range.start, gpui::Empty.into_any_element()))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                };
+                for width in [None, Some(px(320.)), Some(px(140.))] {
+                    let [a, b] = [(&rest.0, &rest.1), (&edit.pieces, &edit.map)].map(|(pieces, map)| {
+                        let pre = build_pre_items(pieces, map, &font, size, line, &badges(pieces), window);
+                        let layout = SegmentedLayout::build(&pre, map, raw.len(), &font, size, line, MathAlign::Center, width, window);
+                        raw.char_indices().map(|(ix, _)| layout.position_for_raw(ix, map)).collect::<Vec<_>>()
+                    });
+                    assert_eq!(a, b, "`{raw}` at {width:?}");
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn text_beside_a_pill_is_shaped_like_an_ordinary_row(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let font = gpui::font("Inter");
+        let run = TextRun {
+            len: "他说：「好。」 ".len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let text = "他说：「好。」 ";
+        cx.update(|window, _| {
+            let whole = window.text_system().shape_line(text.into(), px(15.), std::slice::from_ref(&run), None);
+            let tokens: Vec<Token> = rich::tokens(text)
+                .into_iter()
+                .map(|range| Token { range, pills: Vec::new(), left_pad: px(0.), right_pad: px(0.) })
+                .collect();
+            assert!(tokens.len() > 4);
+            let mut x = px(0.);
+            for (token, shaped) in tokens.iter().zip(shape_tokens(text, &[run], &tokens, px(15.), window)) {
+                assert_eq!(shaped.text.as_ref(), &text[token.range.clone()]);
+                assert_eq!(x, whole.x_for_index(token.range.start));
+                x += shaped.width;
+            }
+            assert_eq!(x, whole.width);
+        });
+    }
+
+    #[gpui::test]
     fn cjk_punctuation_wraps_with_the_previous_glyph_and_keeps_raw_hits(cx: &mut gpui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
         let theme = crate::ui::theme::Theme::light();
@@ -1441,7 +1657,7 @@ mod tests {
             cx.update(|window, _| {
                 let edit = rich::build_edit(raw, &(dot..dot), &style);
                 for (pieces, map) in [rich::build_display(raw, &style), (edit.pieces, edit.map)] {
-                    let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), window);
+                    let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), &Badges::default(), window);
                     let layout =
                         |width| SegmentedLayout::build(&pre, &map, raw.len(), &font, px(15.), px(24.), MathAlign::Center, width, window);
                     // Force the old break immediately before the stop, independent of font metrics.
@@ -1481,7 +1697,7 @@ mod tests {
 
         cx.update(|window, _| {
             let ev = rich::build_edit(raw, &(0..0), &style);
-            let pre = build_pre_items(&ev.pieces, &ev.map, &font, font_size, line_height, window);
+            let pre = build_pre_items(&ev.pieces, &ev.map, &font, font_size, line_height, &Badges::default(), window);
             let layout = Rc::new(SegmentedLayout::build(
                 &pre,
                 &ev.map,

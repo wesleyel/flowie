@@ -20,6 +20,11 @@
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",
     "template_badge": "Template",
+    "show_children": {
+      "one": "Show {count} hidden item",
+      "other": "Show {count} hidden items"
+    },
+    "todo_progress": "{done} of {total} to-dos done",
     "searching": "Searching…",
     "search_count": {
       "one": "{count} match",
@@ -381,7 +386,11 @@
         },
         "content": {
           "label": "Outline font",
-          "hint": "Bullets, headings and notes."
+          "hint": "Bullets and notes."
+        },
+        "heading": {
+          "label": "Heading font",
+          "hint": "Page titles and headings. Follows the outline font by default."
         },
         "mono": {
           "label": "Code font"

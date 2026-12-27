@@ -9,7 +9,9 @@
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
-use gpui::{px, Pixels};
+use gpui::{px, App, Pixels};
+
+use crate::platform::{Os, MONO_FONT, OS};
 
 /// GPUI's name for the platform UI font (San Francisco, Segoe UI, …).
 pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
@@ -42,30 +44,59 @@ pub struct Fonts {
     pub ui: &'static str,
     /// Outline body text and notes.
     pub content: &'static str,
-    /// Page titles and outline headings (serif / Song by default).
+    /// Page titles and outline headings; the content font unless a theme or the user picks one.
     pub heading: &'static str,
     /// Code spans and blocks, ids, key caps.
     pub mono: &'static str,
 }
 
 impl Fonts {
+    /// Only fonts the machine already has: its own interface font for all text, and its
+    /// monospace font for code.
     pub fn system() -> Fonts {
-        Fonts { ui: SYSTEM_UI_FONT, content: SYSTEM_UI_FONT, heading: crate::platform::HEADING_FONT, mono: crate::platform::MONO_FONT }
+        let (ui, mono) = LINUX_FONTS.get().copied().unwrap_or((SYSTEM_UI_FONT, MONO_FONT));
+        Fonts { ui, content: ui, heading: ui, mono }
     }
 
-    /// `name` for a role, or the role's default when `name` is empty.
+    /// Settle on Linux's fonts by what is installed. GPUI finds a family there by its exact
+    /// name, so the system alias and generic names like `monospace` match nothing and end up
+    /// as one regular face: no bold, and code that isn't monospaced.
+    pub(super) fn find_installed(cx: &App) {
+        if OS == Os::Linux {
+            LINUX_FONTS.get_or_init(|| linux_fonts(&cx.text_system().all_font_names()));
+        }
+    }
+
+    /// `name` for a role, or the role's default when `name` is empty. Headings follow the
+    /// content font, so call [`Fonts::with_heading`] last.
     pub fn with(self, ui: &str, content: &str, mono: &str) -> Fonts {
         let pick = |name: &str, default: &'static str| if name.trim().is_empty() { default } else { intern(name.trim()) };
-        Fonts { ui: pick(ui, self.ui), content: pick(content, self.content), heading: self.heading, mono: pick(mono, self.mono) }
+        Fonts {
+            ui: pick(ui, self.ui),
+            content: pick(content, self.content),
+            heading: pick(content, self.content),
+            mono: pick(mono, self.mono),
+        }
     }
 
-    /// Override `heading`, keeping the theme or platform default when `heading` is empty.
+    /// Override `heading`, keeping the current one when `heading` is empty.
     pub fn with_heading(mut self, heading: &str) -> Fonts {
         if !heading.trim().is_empty() {
             self.heading = intern(heading.trim());
         }
         self
     }
+}
+
+static LINUX_FONTS: OnceLock<(&'static str, &'static str)> = OnceLock::new();
+
+/// The interface and monospace fonts for a Linux desktop with `installed` families: those the
+/// big distributions ship, their own ones first.
+fn linux_fonts(installed: &[String]) -> (&'static str, &'static str) {
+    const UI: &[&str] = &["Ubuntu Sans", "Ubuntu", "Adwaita Sans", "Cantarell", "Noto Sans", "DejaVu Sans", "Liberation Sans"];
+    const MONO: &[&str] = &["Ubuntu Sans Mono", "Adwaita Mono", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono", "Ubuntu Mono"];
+    let first = |known: &[&'static str], default| known.iter().copied().find(|k| installed.iter().any(|n| n == k)).unwrap_or(default);
+    (first(UI, SYSTEM_UI_FONT), first(MONO, MONO_FONT))
 }
 
 /// Interface text sizes, from small print to page headings.
@@ -170,12 +201,18 @@ mod tests {
     }
 
     #[test]
-    fn platform_heading_is_a_default_not_an_override() {
-        let original = Fonts::system();
-        assert_eq!(original.with_heading("  ").heading, crate::platform::HEADING_FONT);
-        let themed = original.with_heading("  Paper Serif  ").with("New UI", "Body", "Code");
-        assert_eq!(themed.heading, "Paper Serif");
-        assert_eq!(themed.content, "Body");
+    fn headings_follow_the_content_font_until_one_is_picked() {
+        let body = Fonts::system().with("New UI", "Body", "Code");
+        assert_eq!(body.with_heading("  ").heading, "Body");
+        let picked = body.with_heading("  Paper Serif  ");
+        assert_eq!((picked.heading, picked.content), ("Paper Serif", "Body"));
+    }
+
+    #[test]
+    fn linux_uses_fonts_that_are_installed() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(linux_fonts(&names(&["DejaVu Sans", "Cantarell", "DejaVu Sans Mono"])), ("Cantarell", "DejaVu Sans Mono"));
+        assert_eq!(linux_fonts(&[]), (SYSTEM_UI_FONT, MONO_FONT));
     }
 
     #[test]
@@ -184,7 +221,7 @@ mod tests {
         let b = intern(&String::from("Some Font"));
         assert!(std::ptr::eq(a, b));
         let f = Fonts::system().with("", " Serif ", "");
-        assert_eq!(f.ui, SYSTEM_UI_FONT);
+        assert_eq!(f.ui, Fonts::system().ui);
         assert_eq!(f.content, "Serif");
     }
 }

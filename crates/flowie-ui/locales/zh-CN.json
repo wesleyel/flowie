@@ -20,6 +20,11 @@
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",
     "template_badge": "模板",
+    "show_children": {
+      "one": "展开 {count} 个子条目",
+      "other": "展开 {count} 个子条目"
+    },
+    "todo_progress": "{total} 项待办，已完成 {done} 项",
     "searching": "搜索中…",
     "search_count": {
       "one": "{count} 条",
@@ -345,7 +350,11 @@
         },
         "content": {
           "label": "大纲字体",
-          "hint": "条目、标题和备注。"
+          "hint": "条目和备注。"
+        },
+        "heading": {
+          "label": "标题字体",
+          "hint": "页面标题和各级标题，默认跟随大纲字体。"
         },
         "mono": {
           "label": "代码字体"

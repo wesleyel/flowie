@@ -507,6 +507,30 @@ func checkExtendedBridge() throws {
     check(packed == unpacked, "pageRows matches page with numbered & mirror rows")
     check(packed[0].text == "First\nLine 2" && packed[0].number == 1 && packed[1].number == 2 && packed[2].isMirror, "multiline, numbers, and mirror flag")
 
+    // Summaries: progress while open, the children while folded, and both kept by edits.
+    let plan = try o.create(parent: nil, index: 3, text: "Plan").focus!.id
+    let steps = try (0..<2).map { try o.create(parent: plan, index: UInt32($0), text: "step \($0)").focus!.id }
+    _ = try o.setKindMany(ids: steps, kind: "todo")
+    let page = docs.page(.home)
+    page.reload()
+    func planRow() -> RowView { page.rows.first { $0.id == plan }! }
+    check(planRow().todosTotal == 2 && planRow().todosDone == 0, "to-dos counted")
+    page.toggle(page.rows.first { $0.id == steps[0] }!)
+    check(planRow().todosDone == 1, "the heading follows a to-do checked off below it")
+    page.toggleFold(planRow())
+    check(planRow().childCount == 2 && planRow().todosTotal == 0, "a folded row counts its children")
+    check(try o.pageRows(root: nil) == o.page(root: nil), "pageRows matches page with summaries")
+    _ = try o.delete(id: plan)
+
+    // Editing with the syntax hidden: "中**粗体**x", markers at 1..<3 and 5..<7.
+    let rich = "中**粗体**x"
+    let hidden = HiddenMarkup(runs: markup(text: rich))
+    check(hidden.ranges == [1..<3, 5..<7], "hidden syntax")
+    check(hidden.snapped(2) == 1 && hidden.snapped(4) == 4, "the caret stays out of hidden syntax")
+    check(hidden.before(7, in: rich) == NSRange(location: 4, length: 1) && hidden.after(1, in: rich) == NSRange(location: 3, length: 1), "keys skip hidden syntax")
+    check(HiddenMarkup(runs: markup(text: "**粗**")).before(2, in: "**粗**") == nil, "Backspace at the start of what is shown")
+    check(replaceText(text: rich, start: 3, end: 5, new: "", code: false).text == "中x", "formatting goes with its text")
+
     // Formatting, color, inline triggers, and RaTeX math scene.
     let recolored = recolorText(text: "hello", start: 0, end: 5, color: 4)
     check(recolored.text == "{blue}hello{/}" && activeTextColor(text: recolored.text, start: 6, end: 11) == 4, "recolorText & activeTextColor")

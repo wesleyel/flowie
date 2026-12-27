@@ -877,14 +877,19 @@ public final class PageModel: ObservableObject {
             readPage()
             onChange?(.rows)
         } else {
-            let shown = outcome.changedIds.filter { id in rows.contains { $0.id == id } }
+            var shown = outcome.changedIds.filter { id in rows.contains { $0.id == id } }
+            let before = Dictionary(shown.compactMap { id in rows.first { $0.id == id } }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             if !shown.isEmpty, let fresh = try? store.outline.rows(ids: shown, root: root) {
                 for row in fresh {
                     if let index = rows.firstIndex(where: { $0.id == row.id }) {
                         rows[index] = row
                     }
                 }
-                onChange?(.content(fresh.map(\.id)))
+                // A to-do checked off, made or unmade counts in the headings above it.
+                let recounted = fresh.contains { row in before[row.id].map { $0.completed != row.completed || $0.kind != row.kind } ?? false }
+                    ? recountSummaries(besides: shown) : []
+                shown = fresh.map(\.id) + recounted
+                onChange?(.content(shown))
             } else if outcome.focus != nil {
                 onChange?(.content([]))
             }
@@ -894,6 +899,21 @@ public final class PageModel: ObservableObject {
                 readBacklinks()
             }
         }
+    }
+
+    /// Read again the rows that count to-dos, and return those whose numbers changed.
+    private func recountSummaries(besides read: [String]) -> [String] {
+        let counting = rows.filter { $0.depth < 2 && $0.hasChildren && !read.contains($0.id) }.map(\.id)
+        guard !counting.isEmpty, let fresh = try? store.outline.rows(ids: counting, root: root) else { return [] }
+        let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var changed: [String] = []
+        for (index, row) in rows.enumerated() where row.depth < 2 {
+            if let now = byID[row.id], now != row {
+                rows[index] = now
+                changed.append(row.id)
+            }
+        }
+        return changed
     }
 
     /// Add a bullet at the end of the page. With `focus`, the caret goes to it; otherwise it
@@ -1113,7 +1133,7 @@ public final class PageModel: ObservableObject {
     public func childCount(_ row: RowView) -> Int? {
         guard row.hasChildren else { return 0 }
         if row.collapsed {
-            return (try? store.outline.pageRows(root: row.id))?.filter { $0.depth == 0 }.count
+            return Int(row.childCount)
         }
         guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return nil }
         return RowNavigation.childCount(of: index, in: rows.map { Int($0.depth) })

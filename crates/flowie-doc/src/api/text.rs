@@ -2,12 +2,13 @@
 //! format commands, both in UTF-16 offsets.
 
 use flowie_core::{markup, NodeId};
+use flowie_editor::rich_edit;
 
 use super::{FormattedText, InlineTrigger, InlineTriggerKind, MarkupRun, RunKind, TextFormat};
 use crate::utf16;
 
-/// The markup runs of a bullet's text, for showing it formatted when it isn't being edited; the row
-/// being edited shows the text as stored.
+/// The markup runs of a bullet's text, for showing it formatted; the markers are among them, for
+/// the front end to hide.
 pub fn markup(text: &str) -> Vec<MarkupRun> {
     utf16::markup_runs(text)
         .map(|(range, run)| {
@@ -39,26 +40,44 @@ pub fn markup(text: &str) -> Vec<MarkupRun> {
 }
 
 /// Format the selection `start..end` (UTF-16) of `text` as the desktop does
-/// (`markup::toggle_wrap`, `markup::insert_link`): wrapped in the markup and still selected, or
+/// (`rich_edit::rich_toggle_wrap`, `rich_edit::rich_insert_link`): wrapped in the markup and still selected, or
 /// unwrapped when it already is; at a caret, the pair with the caret between. Link makes the
 /// selection (or `link`) a link's label and selects its address.
 pub fn toggle_format(text: &str, start: u32, end: u32, format: TextFormat) -> FormattedText {
     let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
     let sel = a.min(b)..a.max(b);
     let edit = match format {
-        TextFormat::Bold => markup::toggle_wrap(text, sel, "**", "**"),
-        TextFormat::Italic => markup::toggle_wrap(text, sel, "*", "*"),
-        TextFormat::Strikethrough => markup::toggle_wrap(text, sel, "~~", "~~"),
-        TextFormat::Code => markup::toggle_wrap(text, sel, "`", "`"),
-        TextFormat::Highlight => markup::toggle_wrap(text, sel, "==", "=="),
+        TextFormat::Bold => rich_edit::rich_toggle_wrap(text, sel, "**", "**"),
+        TextFormat::Italic => rich_edit::rich_toggle_wrap(text, sel, "*", "*"),
+        TextFormat::Strikethrough => rich_edit::rich_toggle_wrap(text, sel, "~~", "~~"),
+        TextFormat::Code => rich_edit::rich_toggle_wrap(text, sel, "`", "`"),
+        TextFormat::Highlight => rich_edit::rich_toggle_wrap(text, sel, "==", "=="),
         TextFormat::Math => markup::toggle_wrap(text, sel, "$", "$"),
         TextFormat::DisplayMath => markup::toggle_wrap(text, sel, "$$", "$$"),
-        TextFormat::Link => markup::insert_link(text, sel),
+        TextFormat::Link => rich_edit::rich_insert_link(text, sel),
     };
     let text = edit.apply(text);
     let start = utf16::to_utf16(&text, edit.sel.start) as u32;
     let end = utf16::to_utf16(&text, edit.sel.end) as u32;
     FormattedText { text, start, end }
+}
+
+/// Replace `start..end` (UTF-16) of `text` with `new` while its markers are hidden, as the desktop
+/// does: a marker goes only with what it formats, and formatting cut in half is closed. The range
+/// returned is where `new` is. `code`: a code block, whose text is as stored.
+pub fn replace_text(text: &str, start: u32, end: u32, new: &str, code: bool) -> FormattedText {
+    let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
+    let edit = rich_edit::apply_rich_edit(text, a.min(b)..a.max(b), new, code);
+    let start = utf16::to_utf16(&edit.text, edit.inserted_range.start) as u32;
+    let end = utf16::to_utf16(&edit.text, edit.inserted_range.end) as u32;
+    FormattedText { text: edit.text, start, end }
+}
+
+/// What copying `start..end` (UTF-16) of `text` gives while its markers are hidden: that text with
+/// its formatting whole.
+pub fn copy_text(text: &str, start: u32, end: u32, code: bool) -> String {
+    let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
+    rich_edit::copy_rich_range(text, a.min(b)..a.max(b), code)
 }
 
 /// Set or clear (`None`) the text color of `start..end` (UTF-16; a caret recolors the whole
@@ -67,7 +86,7 @@ pub fn recolor_text(text: &str, start: u32, end: u32, color: Option<u8>) -> Form
     let color = color.filter(|&c| (c as usize) < markup::COLORS.len());
     let (a, b) = (utf16::from_utf16(text, start as usize), utf16::from_utf16(text, end as usize));
     let sel = a.min(b)..a.max(b);
-    let range = if sel.is_empty() { 0..text.len() } else { sel.clone() };
+    let range = if sel.is_empty() { 0..text.len() } else { rich_edit::normalize_color_range(text, sel.clone()) };
     let colors = markup::colors_in(text, range.clone());
     if colors.is_empty() {
         if sel.is_empty() {

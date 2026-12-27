@@ -13,6 +13,8 @@ Homebrew cask follows the newest version, including candidates.
 ### Added
 
 - **Outline**
+  - **Progress at a glance**: An open bullet in the first two levels of a page shows how many of the to-dos below it are done, with a thin progress bar when there is room.
+  - **What a fold hides**: A collapsed bullet shows how many children it holds. Click the number to open it.
   - **Open a bullet by link**: In a desktop app that supports `flowie://node/` links, open a bullet by its full 32-digit hex ID. Add `?expand=all` to show the whole branch or `?expand=none` to see only direct children. Omit the option or use `?expand=keep` to use saved folds. Opening a link never changes those folds.
   - **Mirror source paths**: Click the path on the right of a mirror to return to the original bullet, or choose Go to mirror source in the command palette. Hover to see the full path.
   - **Fold controls**: Hover over a row with children to reveal a circled arrow for expanding or collapsing it. Indent guides stay continuous when the arrow is hidden.
@@ -34,6 +36,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Resize outline text**: use the keyboard to increase, decrease or reset text size without scaling the rest of the interface. In the Windows app, you can also hold Ctrl and turn the mouse wheel over the active outline.
 - **UI**
   - **Quick light/dark mode toggle**: switch between light and dark mode anytime from the command palette or with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux), searchable by theme and light/dark phrases in both the command palette and Settings → Shortcuts, keeping your chosen light and dark themes.
+- **iOS**
+  - **Progress and counts**: Headings show how many of their to-dos are done, and a folded bullet shows how many children it hides. Tap the number to unfold it.
 
 ### Changed
 
@@ -51,7 +55,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Cleaner, scrollable context and format menus**: Right-click bullet menus now open straight to the block-type icon bar and a single scrollable list of actions without repeating the bullet text or timestamps, dock directly above or below the row without covering it, scroll smoothly with the mouse wheel, arrow keys, or by resting the pointer near the top or bottom edge with subtle fade hints, and highlight the active item across the full row.
   - **Update dot on collapsed sidebar toggle**: When a desktop update is available while the sidebar is collapsed or in narrow-window mode, a subtle accent dot now appears on the sidebar toggle button in the top bar.
   - **Paper palette and seamless sidebar**: Updated Flowie Light and Flowie Dark to warm paper surfaces with pine-green accents, separated the sidebar and editor purely by background tone without a divider line, and softened the editing row highlight across light and dark themes.
-  - **Heading fonts**: Page titles and H1–H3 headings default to a serif face on desktop. The web app uses the bundled IBM Plex Sans in bold instead of requesting an unavailable font. Your custom heading font still takes precedence.
+  - **Default fonts**: Text, headings and code use your system's own fonts. On Linux, headings are now bold and code is monospaced.
+  - **Heading font**: Pick a font for page titles and headings in Settings → Appearance. By default they follow the outline font.
   - **Paper-styled inline capsules**: Dates now appear in warm amber-red with a calendar icon, switch to a clock icon in alert red when overdue and revert once completed; mentions share pine green with internal links; tags use soft gray, and highlights use rounded yellow capsules.
   - **Sunrise and moonrise**: When you switch between light and dark modes, the sun and moon take turns rising over the sidebar hills as birds and ripples drift gently.
   - **Sidebar search box, landscape, and tool dock**: The sidebar now leads with a "Search & Jump" box as the unified search entry, removes the border between sidebar and page, extends the mountain landscape seamlessly behind a left-aligned icon-only tool dock (Settings, Trash, Today, Command Palette) with shortcut tooltips, and falls back to a plain hairline-divided dock on short windows.
@@ -80,6 +85,11 @@ Homebrew cask follows the newest version, including candidates.
   - **Less work for backlink lists**: Edits that do not affect the links or their order no longer make Flowie sort the list again. Titles and paths still update as you edit.
   - **Inline query sources**: A fine line below a source name connects consecutive results from the same parent. Hover over the line to see the name.
 - **iOS**
+  - **Formatting stays formatted**: Bold, links, colors and other formatting keep their look while you type, instead of turning into symbols. Deleting, copying and Return keep the formatting intact.
+  - **Liquid Glass bars**: The floating bars, the row of keys above the keyboard and the undo message now use the system's glass, and follow Reduce Transparency and Increase Contrast.
+  - **Heading font**: Choose the system font, a serif or a rounded face for titles and headings in Settings → Appearance.
+  - **Reduce Motion everywhere**: With Reduce Motion on, the sidebar, page slides, bars, calendar and undo message change at once instead of animating.
+  - **Easier to tap**: Calendar arrows, sidebar buttons and the keys above the keyboard have larger touch areas.
   - **Paper colors**: The default light and dark themes use the desktop Paper palette. Selected dates and Quick Capture buttons use contrasting text and icons.
   - **Theme picker**: Settings scrolls the current theme into view. Cards preview a miniature outline, make room for larger text and show the Eye-Care label only once.
 - **macOS**
@@ -104,6 +114,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Select All after pasting**: After pasting with a custom shortcut, you can use the system’s Select All and type to replace the entire field.
   - **Upright math**: Formulas in the web version no longer draw numbers, brackets and operators in italics.
 - **Editor**
+  - **Text stays put when you start editing**: Clicking into a bullet with tags, dates, links or formulas no longer shifts its words or rewraps the line, and Chinese punctuation is spaced the same in every bullet.
   - **Inserting images**: If you switch bullets or the insertion point moves while you choose images, Flowie cancels the insertion instead of adding the images in the wrong place.
   - **Replacing images**: If the original picture is removed or replaced while the image menu or file picker is open, Flowie leaves the newer changes alone. You can still change the caption while choosing a file.
   - **Keep the link selected**: Press Esc after opening a link with F2 to discard changes and keep the whole link selected. Enter still saves and leaves the caret after the link.
@@ -141,6 +152,8 @@ Homebrew cask follows the newest version, including candidates.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.
   - **Long outlines**: Once the visible rows are laid out, Flowie stops polling for more layout work and redrawing idle pages. The CJK scroll benchmark covers long Chinese text, the same layout with a tag or a formula, and both sidebar states.
   - **Accurate large scroll round-trips**: fast large jumps across long outlines with mixed row heights return cleanly to where you started when reversing direction.
+- **iOS**
+  - **Undo after deleting**: The undo message no longer vanishes at once when you delete the bullet you are typing in.
 
 ## [1.2.3] - 2026-12-10
 

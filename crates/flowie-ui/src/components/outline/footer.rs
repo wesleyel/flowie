@@ -24,6 +24,19 @@ pub struct MarkLayout {
     pub below: bool,
     pub split: bool,
     pub spare: f32,
+    /// Room for the row's summary beside its text, and how much of it is a progress bar.
+    /// Zero where there is no summary or no room for one.
+    pub summary: f32,
+    pub track: f32,
+}
+
+/// What a row says about the bullets below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryCount {
+    /// Children a fold hides.
+    Children(u32),
+    /// To-dos done out of all.
+    Todos { done: u32, total: u32 },
 }
 
 impl MarkLayout {
@@ -87,6 +100,30 @@ impl MarkLayout {
         }
         plan.template = reserve.min(if plan.split { width } else { width - gap - plan.links }).max(0.);
         plan
+    }
+
+    /// Set room aside for a summary at the end of the first line. It never pushes anything
+    /// below: a row too narrow for the bar shows only the numbers, and then nothing.
+    pub fn with_summary(mut self, count: SummaryCount, theme: &Theme) -> Self {
+        let k = theme.ui_scale;
+        let digits = |n: u32| (n.checked_ilog10().unwrap_or(0) + 1) as f32;
+        let (text, track) = match count {
+            SummaryCount::Children(n) => (digits(n).max(2.) * 8. + 10., 0.),
+            // Checking the next one off must not move the words before it.
+            SummaryCount::Todos { total, .. } => (digits(total).max(2.) * 16. + 14., 56.),
+        };
+        let (text, track, gap) = ((text * k).ceil(), (track * k).round(), (8. * k).round());
+        let em = theme.content.body.size;
+        let left = |width: f32| self.text_width - width - 2. * Self::GAP;
+        if track > 0. && left(text + gap + track) >= 26. * em {
+            (self.summary, self.track) = (text + gap + track, track);
+        } else if left(text) >= 11. * em {
+            self.summary = text;
+        }
+        if self.summary > 0. {
+            self.text_width = left(self.summary);
+        }
+        self
     }
 }
 
@@ -200,6 +237,68 @@ pub fn outline_reference_chip(theme: &Theme, props: ReferenceChipProps) -> State
             el.child(icon("link", SM, fg).group_hover("ref-count", |s| s.text_color(theme.colors.link)))
         })
         .child(props.count.to_string())
+}
+
+/// Projection for the summary at the end of a row's first line.
+pub struct RowSummaryProps {
+    pub id: ElementId,
+    pub count: SummaryCount,
+    pub layout: MarkLayout,
+    /// The height of the row's first line, which the summary is centred on.
+    pub line_h: f32,
+    pub label: SharedString,
+}
+
+/// Renders a row's summary: a pill with the hidden children, which the host makes open the
+/// row, or a thin bar and the to-dos done.
+pub fn outline_row_summary(theme: &Theme, props: RowSummaryProps) -> Stateful<gpui::Div> {
+    let k = theme.ui_scale;
+    let MarkLayout { summary, track, .. } = props.layout;
+    let line = div()
+        .id(props.id)
+        .aria_label(props.label)
+        .flex_none()
+        .ml(px(2. * MarkLayout::GAP))
+        .w(px(summary))
+        .h(px(props.line_h))
+        .flex()
+        .items_center()
+        .justify_end()
+        .font_family(theme.fonts.ui)
+        .font_weight(FontWeight::NORMAL)
+        .text_size(theme.font_size.caption)
+        .line_height(px((18. * k).round()))
+        .text_color(theme.colors.muted)
+        .whitespace_nowrap();
+    match props.count {
+        SummaryCount::Children(n) => line.role(gpui::Role::Button).group("row-summary").cursor_pointer().child(
+            div()
+                .min_w(px((24. * k).round()))
+                .px(px((6. * k).round()))
+                .flex()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.colors.code_bg)
+                .group_hover("row-summary", |s| s.bg(theme.colors.hover).text_color(theme.colors.text))
+                .child(n.to_string()),
+        ),
+        SummaryCount::Todos { done, total } => line
+            .gap(px((8. * k).round()))
+            .when(track > 0., |el| {
+                let h = (3. * k).round();
+                let filled = (track * done as f32 / total.max(1) as f32).round();
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(px(track))
+                        .h(px(h))
+                        .rounded_full()
+                        .bg(theme.colors.border)
+                        .child(div().w(px(filled)).h_full().rounded_full().bg(theme.colors.accent)),
+                )
+            })
+            .child(div().flex_1().flex().justify_end().child(format!("{done} / {total}"))),
+    }
 }
 
 /// Container that lays out optional row template badge and reference-count chip
@@ -441,5 +540,30 @@ mod tests {
         assert_eq!(footer_min_height(800., false, false), 240.);
         assert!((footer_min_height(800., false, true) - 440.).abs() < 0.1);
         assert_eq!(footer_min_height(800., true, false), 640.);
+    }
+
+    #[test]
+    fn a_narrowing_row_gives_up_the_bar_then_the_numbers() {
+        let theme = Theme::light();
+        let todos = SummaryCount::Todos { done: 3, total: 12 };
+        let plan = |width: f32| MarkLayout { text_width: width, ..Default::default() }.with_summary(todos, &theme);
+        let mut stages = Vec::new();
+        for width in (100..=900).rev() {
+            let p = plan(width as f32);
+            assert!(!p.below && p.spare == 0., "a summary never adds a line");
+            if p.summary > 0. {
+                assert_eq!(p.text_width + 2. * MarkLayout::GAP + p.summary, width as f32);
+            } else {
+                assert_eq!(p.text_width, width as f32);
+            }
+            let stage = (p.track > 0., p.summary > 0.);
+            if stages.last() != Some(&stage) {
+                stages.push(stage);
+            }
+        }
+        assert_eq!(stages, [(true, true), (false, true), (false, false)]);
+        let wide = plan(900.);
+        let next = MarkLayout { text_width: 900., ..Default::default() }.with_summary(SummaryCount::Todos { done: 12, total: 12 }, &theme);
+        assert_eq!(wide, next, "checking one off moves nothing");
     }
 }

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use flowie_core::images::ImageDir;
 use flowie_core::search::Query;
-use flowie_core::{flatten_mapped, journal, markup, Caret, NodeId, Row, Tree, ViewOptions, ROOT};
+use flowie_core::{flatten_mapped, journal, markup, BlockKind, Caret, NodeId, Row, Tree, ViewOptions, ROOT};
+use flowie_editor::rich_edit::{prepare_rich_split, RichSplit};
 
 use crate::numbering::Numbering;
 use crate::{find, utf16, Outcome, Workspace};
@@ -24,7 +25,7 @@ mod text;
 mod types;
 
 pub use rows::pack_rows;
-pub use text::{active_text_color, detect_inline_trigger, markup, recolor_text, toggle_format};
+pub use text::{active_text_color, copy_text, detect_inline_trigger, markup, recolor_text, replace_text, toggle_format};
 pub use types::*;
 
 /// An open outline.
@@ -154,11 +155,12 @@ impl Outline {
     /// every structural edit paid. Little-endian: the row count (`u32`), then per row:
     /// - `depth` (`u16`)
     /// - `flags` (`u8`: `1` completed, `2` collapsed, `4` has_children, `8` image,
-    ///   `16` image file path, `32` is_mirror, `64` numbered / `number > 0`)
+    ///   `16` image file path, `32` is_mirror, `64` numbered / `number > 0`, `128` a summary)
     /// - `id`, `text`, `note`, and `kind` as strings (`u32` byte length, UTF-8)
     /// - when flag `8` is set: `width` (`u32`), `height` (`u32`), and when flag `16` is set,
     ///   `path` as a string
     /// - when flag `64` is set: `number` (`u32`, 1-based ordinal)
+    /// - when flag `128` is set: `child_count`, `todos_done` and `todos_total` (`u32` each)
     pub fn page_packed(&mut self, root: Option<&str>) -> Result<Vec<u8>, Error> {
         Ok(pack_rows(&self.page(root)?))
     }
@@ -326,13 +328,30 @@ impl Outline {
 
     /// Return in a row's text with `start..end` selected (UTF-16 offsets; a caret when equal),
     /// on the page at `root` (none: Home), as on the desktop (`crate::keys::enter`): the text
-    /// after the caret moves to a new bullet below, where the focus goes. An undo step.
+    /// after the caret moves to a new bullet below, where the focus goes, and formatting around
+    /// the caret stays whole on both sides. An undo step.
     pub fn enter(&mut self, id: &str, start: u32, end: u32, root: Option<&str>) -> Result<EditOutcome, Error> {
         let root = root_of(root)?;
         self.edit_row(id, |ws, id| {
             let text = &ws.tree.node(ws.tree.source(id)).text;
             let sel = utf16::from_utf16(text, start as usize)..utf16::from_utf16(text, end.max(start) as usize);
-            Some(ws.enter(id, sel, root))
+            let node = ws.tree.node(id);
+            if id == root || node.mirror != ROOT || matches!(node.kind, BlockKind::Paragraph | BlockKind::Code) {
+                return Some(ws.enter(id, sel, root));
+            }
+            let (clean, at, caret) = match prepare_rich_split(text, sel) {
+                RichSplit::AtStart { text } => (text, 0, None),
+                RichSplit::AtEnd { text } => {
+                    let end = text.len();
+                    (text, end, None)
+                }
+                RichSplit::Middle { head, tail, tail_caret } => (head.clone() + &tail, head.len(), Some(tail_caret)),
+            };
+            if clean != *text {
+                ws.tree.set_text(id, &clean);
+            }
+            let after = ws.enter(id, at..at, root);
+            Some(caret.map_or(after, |offset| Caret::text(after.node, offset)))
         })
     }
 

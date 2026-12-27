@@ -12,10 +12,11 @@ use crate::settings::SettingsPage;
 use flowie_ui::components::settings::{AgentHttpProps, AgentTabIntent, AgentTabProps};
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
+use flowie_ui::ui::theme::ActiveTheme;
 
 impl SettingsPage {
     pub(crate) fn render_agent(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mono_font = platform::host(cx).capabilities().mono_font;
+        let mono_font = cx.theme().fonts.mono;
         let cfg = self.config.read(cx).config().clone();
         let db_path = self.session.read(cx).db_path.clone();
 

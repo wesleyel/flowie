@@ -19,7 +19,7 @@ pub mod metrics;
 pub mod registry;
 pub mod typography;
 
-use gpui::{px, App, BoxShadow, Font, FontFallbacks, Global, Pixels};
+use gpui::{px, App, BoxShadow, Global, Pixels};
 
 pub use color::{Colors, COLOR_TOKENS};
 pub use metrics::{
@@ -112,26 +112,6 @@ impl Theme {
     /// Menus, popovers, sheets and toasts.
     pub fn popover_shadow(&self) -> Vec<BoxShadow> {
         self.shadow(Elevation::Overlay)
-    }
-
-    /// CJK Song / serif fallback chain when `fonts.heading` uses the built-in heading font.
-    pub fn heading_fallbacks(&self) -> Option<FontFallbacks> {
-        if (self.fonts.heading == crate::platform::HEADING_FONT || self.fonts.heading == "Georgia")
-            && !crate::platform::HEADING_FALLBACKS.is_empty()
-        {
-            Some(FontFallbacks::from_fonts(crate::platform::HEADING_FALLBACKS.iter().map(|s| (*s).to_string()).collect()))
-        } else {
-            None
-        }
-    }
-
-    /// Derive a GPUI `Font` for page titles and outline headings from `base`.
-    pub fn heading_font(&self, mut base: Font) -> Font {
-        base.family = self.fonts.heading.into();
-        if let Some(fallbacks) = self.heading_fallbacks() {
-            base.fallbacks = Some(fallbacks);
-        }
-        base
     }
 }
 

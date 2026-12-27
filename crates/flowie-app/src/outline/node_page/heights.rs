@@ -17,7 +17,7 @@ use flowie_ui::platform::Instant;
 use flowie_ui::ui::anim::Channel;
 use flowie_ui::ui::theme::{ActiveTheme, ContentMetrics, Fonts};
 
-use super::rows::query_chip_height;
+use super::rows::{query_chip_height, MarkLayout};
 use super::{NodePage, HEAD};
 
 const MIN_TEXT_WIDTH: f32 = 16.;
@@ -28,6 +28,9 @@ const LOCAL_ABOVE: usize = 96;
 const LOCAL_BELOW: usize = 64;
 const REFINE_BUDGET: Duration = Duration::from_millis(2);
 const MAX_ROWS_PER_FRAME: usize = 2048;
+/// How far above an edited row to look for the headings that count it. Farther ones are
+/// measured again when they are next drawn.
+const MAX_SUMMARY_WALK: usize = 4096;
 
 fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize {
     if text.is_empty() {
@@ -40,6 +43,26 @@ fn fast_line_count(text: &str, width: f32, font_size: f32, mono: bool) -> usize 
     } else {
         text.split('\n').map(|line| ((line.len() as f32 * per_byte) / width).ceil().max(1.) as usize).sum::<usize>().max(1)
     }
+}
+
+/// The rows above `ix` whose own summary counts it.
+fn summarizing_rows(display: &[DisplayRow], ix: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut depth = display.get(ix).map_or(0, |d| d.row.depth);
+    let mut above = ix;
+    let end = ix.saturating_sub(MAX_SUMMARY_WALK);
+    std::iter::from_fn(move || {
+        while depth > 0 && above > end {
+            above -= 1;
+            let level = display[above].row.depth;
+            if level < depth {
+                depth = level;
+                if level < flowie_doc::summary::PROGRESS_LEVELS {
+                    return Some(above);
+                }
+            }
+        }
+        None
+    })
 }
 
 pub(super) fn row_text_width(column: f32, depth: u16, kind: BlockKind, content: &ContentMetrics) -> f32 {
@@ -100,8 +123,8 @@ pub struct Heights {
     pub(super) bounds_stale: bool,
     zoom: Option<(NodeId, bool)>,
     pub(super) edges: (Option<f64>, Option<f64>),
-    /// Advance widths per font (size, bold, family, heading), resolved once per font.
-    glyphs: HashMap<(u32, bool, &'static str, bool), GlyphTable>,
+    /// Advance widths per font (size, bold, family), resolved once per font.
+    glyphs: HashMap<(u32, bool, &'static str), GlyphTable>,
     pub(crate) column: f32,
     line_spacing: LineSpacing,
     typography: Option<(ContentMetrics, Fonts, f32)>,
@@ -178,6 +201,16 @@ impl Heights {
             if !*done {
                 *done = true;
                 self.refined_count += 1;
+            }
+        }
+    }
+
+    /// Predict `ix` again in the next pass, which keeps its height if nothing about it changed.
+    fn unrefine(&mut self, ix: usize) {
+        if let Some(done) = self.refined.get_mut(ix) {
+            if std::mem::take(done) {
+                self.refined_count -= 1;
+                self.refine_cursor = self.refine_cursor.min(ix);
             }
         }
     }
@@ -411,11 +444,11 @@ impl Heights {
             theme.fonts.content
         };
         if code {
-            return self.count_lines(raw, width, size, bold, family, false, theme, window) as f32 * line_h;
+            return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
         }
         if !raw.contains("$$") {
             let plain = markup::plain_text_cow(raw);
-            return self.count_lines(&plain, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
         }
         let mfs = size * flowie_ui::text::rich::MATH_SCALE;
         let mut buf = String::new();
@@ -432,7 +465,7 @@ impl Heights {
                             let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
                             if !s.is_empty() {
                                 let seg = s.strip_suffix('\n').unwrap_or(s);
-                                total += self.count_lines(seg, width, size, bold, family, heading, theme, window) as f32 * line_h;
+                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
                             }
                             buf.clear();
                             total += (laid.total_height() * mfs + 8.0).max(line_h);
@@ -447,39 +480,25 @@ impl Heights {
             }
         }
         if !any_block {
-            return self.count_lines(&buf, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
         }
         let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
         if !tail.is_empty() {
-            total += self.count_lines(tail, width, size, bold, family, heading, theme, window) as f32 * line_h;
+            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
         }
         total
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn count_lines(
-        &mut self,
-        text: &str,
-        width: f32,
-        size: f32,
-        bold: bool,
-        family: &'static str,
-        heading: bool,
-        theme: &flowie_ui::ui::theme::Theme,
-        window: &Window,
-    ) -> usize {
+    fn count_lines(&mut self, text: &str, width: f32, size: f32, bold: bool, family: &'static str, window: &Window) -> usize {
         let system = window.text_system();
         let size_key = (size * 4.).round() as u32;
-        let table = self.glyphs.entry((size_key, bold, family, heading)).or_insert_with(|| {
+        let table = self.glyphs.entry((size_key, bold, family)).or_insert_with(|| {
             let mut font = window.text_style().font();
             if bold {
                 font.weight = gpui::FontWeight::BOLD;
             }
-            if heading {
-                font = theme.heading_font(font);
-            } else {
-                font.family = family.into();
-            }
+            font.family = family.into();
             GlyphTable { font: system.resolve_font(&font), ascii: [f32::NAN; 128], other: HashMap::default() }
         });
         wrap_lines(text, width, |ch| table.advance(system, size, ch))
@@ -992,7 +1011,7 @@ impl NodePage {
         let editing_text = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Text(id));
         let editing_note = self.edit.as_ref().is_some_and(|e| e.target == super::Target::Note(id));
         let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
-        let marks = self.row_marks(id, cx).layout(width, theme, line_h, image_box.is_some() || query.is_some());
+        let (_, _, marks) = self.row_layout(id, depth, width, theme, line_h, image_box.is_some() || query.is_some(), cx);
         let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
         let body_h = if let Some((_, img_h)) = image_box {
             let caption_h = if row_text.is_empty() && !editing_text {
@@ -1087,6 +1106,13 @@ impl NodePage {
             self.heights.reset_refinement(display.len());
         } else {
             self.heights.splice_refinement(removed, inserted.len());
+        }
+        // The row above gained, lost or folded what follows it, and headings count it.
+        if let Some(above) = inserted.start.checked_sub(1) {
+            self.heights.unrefine(above);
+            for ix in summarizing_rows(display, above) {
+                self.heights.unrefine(ix);
+            }
         }
         self.heights.inserted = if inserted.len() <= EAGER_ROWS { inserted } else { 0..0 };
         self.heights.bounds_stale = true;
@@ -1512,6 +1538,9 @@ impl NodePage {
                 }
             }
         }
+        for n in 0..hits.len() {
+            hits.extend(summarizing_rows(&self.model.display, hits[n]));
+        }
         hits.sort_unstable();
         hits.dedup();
         for ix in hits {
@@ -1584,13 +1613,18 @@ impl NodePage {
         };
         let inline_q = maybe_query.then(|| self.inline_query_metrics(id, cx)).flatten();
         let marks = self.row_marks(id, cx);
-        if inline_q.is_some() || empty_img_editing || empty_note_editing || marks.present() {
+        // Only the room it takes moves text, not the numbers in it.
+        let summary = self
+            .row_summary(id, depth, cx)
+            .map(|count| MarkLayout { text_width: f32::MAX, ..Default::default() }.with_summary(count, &cx.theme()).summary.to_bits());
+        if inline_q.is_some() || empty_img_editing || empty_note_editing || marks.present() || summary.is_some() {
             use std::hash::{Hash as _, Hasher as _};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             if let Some(m) = inline_q {
                 (1u8, m.expanded, m.result_count, m.has_more).hash(&mut h);
             }
-            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some()).hash(&mut h);
+            (empty_img_editing, empty_note_editing, marks.template.is_some(), marks.references, marks.mirror_source.is_some(), summary)
+                .hash(&mut h);
             key = key.with_extra(h.finish());
         }
         Some((key, image_box))
@@ -1632,7 +1666,7 @@ impl NodePage {
             let code = kind == BlockKind::Code;
             let width = row_text_width(self.heights.column, depth, kind, &theme.content);
             let query = tree.is_inline_query(id).then(|| self.inline_query_metrics(id, cx)).flatten();
-            let marks = self.row_marks(id, cx).layout(width, &theme, line_h, image_box.is_some() || query.is_some());
+            let (_, _, marks) = self.row_layout(id, depth, width, &theme, line_h, image_box.is_some() || query.is_some(), cx);
             let (row_text, row_note) = row_texts(self.edit.as_ref(), id, src);
             let body_h = if let Some((_, img_h)) = image_box {
                 let caption_h = if row_text.is_empty() && !editing_text {

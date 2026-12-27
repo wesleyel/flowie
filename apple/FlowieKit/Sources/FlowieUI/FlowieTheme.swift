@@ -205,6 +205,14 @@ public enum FlowieTheme {
         return state.revision
     }
 
+    /// Have every view draw again with what changed outside the palette (the heading font).
+    static func refresh() {
+        state.lock.lock()
+        state.revision += 1
+        state.lock.unlock()
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    }
+
     /// Backing `UserDefaults` store (App Group suite by default; swappable in isolated tests).
     public static var defaults: UserDefaults {
         get {

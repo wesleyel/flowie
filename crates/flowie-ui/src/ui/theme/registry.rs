@@ -143,6 +143,8 @@ pub struct ThemeOptions<'a> {
     pub accent: &'a str,
     pub ui_font: &'a str,
     pub content_font: &'a str,
+    /// Empty follows the theme's heading font, then the content font.
+    pub heading_font: &'a str,
     pub mono_font: &'a str,
     /// Interface and content sizes in px; 0 means the default.
     pub ui_size: u8,
@@ -189,6 +191,7 @@ impl ThemeRegistry {
     }
 
     pub fn install(self, cx: &mut App) {
+        Fonts::find_installed(cx);
         cx.set_global(GlobalRegistry(self));
     }
 
@@ -327,11 +330,11 @@ impl ThemeRegistry {
 
         let ui_size = size_or(opts.ui_size, UI_SIZES, DEFAULT_UI_SIZE);
         let content_size = size_or(opts.content_size, CONTENT_SIZES, DEFAULT_CONTENT_SIZE);
-        let fonts = Fonts::system().with(&entry.fonts.ui, &entry.fonts.content, &entry.fonts.mono).with_heading(&entry.fonts.heading).with(
-            opts.ui_font,
-            opts.content_font,
-            opts.mono_font,
-        );
+        let fonts = Fonts::system()
+            .with(&entry.fonts.ui, &entry.fonts.content, &entry.fonts.mono)
+            .with(opts.ui_font, opts.content_font, opts.mono_font)
+            .with_heading(&entry.fonts.heading)
+            .with_heading(opts.heading_font);
         let ui_scale = ui_size / DEFAULT_UI_SIZE;
         Theme {
             id: entry.id,
@@ -590,6 +593,20 @@ mod tests {
         // Clamped to the offered range.
         assert_eq!(t.content.body.size, *CONTENT_SIZES.end() as f32);
         assert_eq!(t.fonts.content, "Georgia");
-        assert_eq!(t.fonts.ui, super::super::typography::SYSTEM_UI_FONT);
+        assert_eq!(t.fonts.heading, "Georgia");
+        assert_eq!(t.fonts.ui, Fonts::system().ui);
+    }
+
+    #[test]
+    fn heading_font_prefers_the_user_then_the_theme_then_the_content_font() {
+        let reg = ThemeRegistry::with_custom(&[serde_json::json!({
+            "id": "serif", "extends": DEFAULT_LIGHT, "fonts": { "heading": "Georgia" }
+        })]);
+        let heading = |theme, heading_font| {
+            reg.resolve(&ThemeOptions { theme, content_font: "Body", heading_font, ..Default::default() }).fonts.heading
+        };
+        assert_eq!(heading("", ""), "Body");
+        assert_eq!(heading("serif", ""), "Georgia");
+        assert_eq!(heading("serif", "Picked"), "Picked");
     }
 }

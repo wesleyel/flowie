@@ -43,29 +43,34 @@ impl ThemeMode {
 pub struct FontConfig {
     pub ui: String,
     pub content: String,
+    /// Empty follows the theme's heading font, then `content`.
+    pub heading: String,
     pub mono: String,
     pub ui_size: u8,
     pub content_size: u8,
 }
 
-/// Which of the three font slots a setting refers to.
+/// Which of the font slots a setting refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontRole {
     /// Menus, sidebars, settings and other chrome.
     Ui,
     /// Outline text and notes.
     Content,
+    /// Page titles and outline headings.
+    Heading,
     /// Code blocks and inline code.
     Mono,
 }
 
 impl FontRole {
-    pub const ALL: [FontRole; 3] = [FontRole::Ui, FontRole::Content, FontRole::Mono];
+    pub const ALL: [FontRole; 4] = [FontRole::Ui, FontRole::Content, FontRole::Heading, FontRole::Mono];
 
     pub fn key(self) -> &'static str {
         match self {
             FontRole::Ui => "ui",
             FontRole::Content => "content",
+            FontRole::Heading => "heading",
             FontRole::Mono => "mono",
         }
     }
@@ -76,6 +81,7 @@ impl FontConfig {
         match role {
             FontRole::Ui => &self.ui,
             FontRole::Content => &self.content,
+            FontRole::Heading => &self.heading,
             FontRole::Mono => &self.mono,
         }
     }
@@ -84,6 +90,7 @@ impl FontConfig {
         match role {
             FontRole::Ui => self.ui = family,
             FontRole::Content => self.content = family,
+            FontRole::Heading => self.heading = family,
             FontRole::Mono => self.mono = family,
         }
     }

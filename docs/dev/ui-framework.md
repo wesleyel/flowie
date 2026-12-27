@@ -39,10 +39,19 @@ There are four font roles:
 |---|---|---|
 | `ui` | Menus, sidebar, settings, dialogs | The platform UI font |
 | `content` | Outline body bullets and notes | The platform UI font |
-| `heading` | Page titles and outline headings (H1–H3) | Georgia (macOS/Windows), serif (Linux), IBM Plex Sans (Web) |
+| `heading` | Page titles and outline headings (H1–H3), in bold | The `content` font |
 | `mono` | Code blocks and inline code | The platform monospace font |
 
-For `ui`, `content` and `mono`, a user setting overrides the theme, which overrides the [platform default](../../crates/flowie-ui/src/platform/mod.rs). The heading family is a theme option (`fonts.heading`), not a fourth font picker. Desktop headings request platform-specific CJK fallbacks such as Songti SC, SimSun or Noto Serif CJK SC. Family names are interned to keep `Theme` copyable.
+A user setting overrides the theme, which overrides the default. Defaults use only fonts the machine already has, and Chinese comes from the system's own fallback (PingFang SC, Microsoft YaHei):
+
+| Platform | Text | Code |
+|---|---|---|
+| macOS, iOS | San Francisco | San Francisco Mono |
+| Windows | The system's icon-title font (Segoe UI, or Microsoft YaHei UI in Chinese) | Consolas |
+| Linux | The first installed family in [`linux_fonts`](../../crates/flowie-ui/src/ui/theme/typography.rs) | Likewise |
+| Web | IBM Plex Sans (bundled) | Liberation Mono (bundled) |
+
+Linux needs that list because GPUI matches family names exactly there: aliases such as `monospace` find nothing and fall back to one regular face. Family names are interned to keep `Theme` copyable. iOS has no font pickers except the heading face (`HeadingFace`: system, serif or rounded).
 
 On Web, use the [bundled fonts](../../web/src/fonts.ts). Plex bold is available at startup; italics and Liberation Mono arrive later. The [font picker](../../crates/flowie-app/src/settings/appearance.rs) refreshes its list and preserves the highlighted family by name rather than index. The list reflects registered fonts, not every font installed on the device.
 
@@ -121,7 +130,7 @@ Problems (an unknown token, a bad color, a missing `extends` target) skip that e
 | `theme` | `system`, `light` or `dark` |
 | `light_theme`, `dark_theme` | Theme ids; empty means the built-in default |
 | `accent` | An accent name; empty keeps the theme's accent |
-| `fonts.ui`, `fonts.content`, `fonts.mono` | Family names; empty means the theme's or platform's |
+| `fonts.ui`, `fonts.content`, `fonts.heading`, `fonts.mono` | Family names; empty means the theme's or platform's (for `heading`, then the content font) |
 | `fonts.ui_size`, `fonts.content_size` | Base sizes in px; 0 means the default |
 | `themes` | User theme files, as above |
 

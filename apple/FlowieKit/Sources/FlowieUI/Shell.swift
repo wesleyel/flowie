@@ -145,14 +145,6 @@ public final class Navigation: ObservableObject {
     @Published private(set) var pageModelsRevision = 0
     private var pageModels: [UUID: PageModel] = [:]
 
-    public static var slideAnimation: Animation? {
-        #if canImport(UIKit)
-        UIAccessibility.isReduceMotionEnabled ? nil : .easeOut(duration: 0.3)
-        #else
-        .easeOut(duration: 0.3)
-        #endif
-    }
-
     private var expandedFromLeft: UUID?
     private var settle: DispatchWorkItem?
     public weak var store: OutlineStore? {
@@ -309,7 +301,7 @@ public final class Navigation: ObservableObject {
     }
 
     private func navigate(_ key: HistoryKey, animated: Bool = true, _ update: (inout PageHistory) -> Void) {
-        withAnimation(animated ? Self.slideAnimation : nil) {
+        withAnimation(animated ? Motion.slideAnimation : nil) {
             change(.window, update)
             focused = nil
         }
@@ -498,7 +490,7 @@ public final class Navigation: ObservableObject {
         let current = history(.window)
         let rememberedRight = left ? current.current.id : nil
         move(.window)
-        withAnimation(Self.slideAnimation) {
+        withAnimation(Motion.slideAnimation) {
             if left {
                 var next = current
                 next.goBack()
@@ -520,7 +512,7 @@ public final class Navigation: ObservableObject {
             restoreRight = current.index == 0 && current.canGoForward
         }
         move(.window)
-        withAnimation(Self.slideAnimation) {
+        withAnimation(Motion.slideAnimation) {
             if restoreRight {
                 var next = current
                 next.goForward()
@@ -1150,7 +1142,7 @@ struct PagesView: View {
                 let feedback = UISelectionFeedbackGenerator()
                 if let back = settle(dx, speed: speed, width: step) {
                     feedback.selectionChanged()
-                    withAnimation(Navigation.slideAnimation) {
+                    withAnimation(Motion.slideAnimation) {
                         drag.value = 0
                         if back {
                             if nav.history(.window).canGoBack { nav.back() } else if nav.wide { nav.sidebar = true }
@@ -1159,7 +1151,7 @@ struct PagesView: View {
                         }
                     }
                 } else {
-                    withAnimation(Navigation.slideAnimation) { drag.value = 0 }
+                    withAnimation(Motion.slideAnimation) { drag.value = 0 }
                     nav.move(.window)
                 }
             }))
@@ -1445,7 +1437,7 @@ struct Sidebar: View {
             if nav.sidebar {
                 Color.black.opacity(0.22)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onTapGesture { withAnimation(.snappy) { nav.sidebar = false } }
+                    .onTapGesture { withAnimation(Motion.slideAnimation) { nav.sidebar = false } }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"))
                     .transition(.opacity)
@@ -1482,12 +1474,12 @@ struct Sidebar: View {
                     .foregroundStyle(Color(uiColor: FlowieTheme.text))
                 Spacer()
                 Button {
-                    withAnimation(.snappy) { nav.sidebar = false }
+                    withAnimation(Motion.slideAnimation) { nav.sidebar = false }
                 } label: {
                     Image(systemName: "sidebar.leading")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(Color(uiColor: FlowieTheme.muted))
-                        .frame(width: 36, height: 36)
+                        .tapTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away"))
@@ -1602,7 +1594,7 @@ struct Sidebar: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Color(uiColor: FlowieTheme.text))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 38)
+                        .frame(minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .fill(Color(uiColor: FlowieTheme.surface))
@@ -1622,7 +1614,7 @@ struct Sidebar: View {
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Color(uiColor: FlowieTheme.text))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 38)
+                        .frame(minHeight: 44)
                         .background(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .fill(Color(uiColor: FlowieTheme.surface))
@@ -1681,7 +1673,7 @@ struct Sidebar: View {
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 38)
+            .frame(minHeight: 44)
             .background {
                 if active {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -1764,7 +1756,7 @@ public struct FlowieCommands: Commands {
             Button(nav?.sidebar == true
                    ? NSLocalizedString("Hide Sidebar", comment: "Puts the sidebar drawer away")
                    : NSLocalizedString("Show Sidebar", comment: "Opens the sidebar drawer")) {
-                if let nav { withAnimation(.snappy) { nav.sidebar.toggle() } }
+                if let nav { withAnimation(Motion.slideAnimation) { nav.sidebar.toggle() } }
             }
             .keyboardShortcut("\\", modifiers: .command)
             .disabled(!(nav?.wide ?? false))
@@ -1945,6 +1937,7 @@ struct SettingsView: View {
     @AppStorage("appearance") private var appearance = "system"
     @State private var lightThemeID = FlowieTheme.lightThemeID
     @State private var darkThemeID = FlowieTheme.darkThemeID
+    @State private var headingFace = HeadingFace.current
     @State private var themeRevision = FlowieTheme.revision
 
     private var version: String {
@@ -2080,6 +2073,14 @@ struct SettingsView: View {
                         }
                     )
                     .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 12, trailing: 0))
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    Picker(NSLocalizedString("Heading Font", comment: "Settings row: the face of titles and headings"), selection: $headingFace) {
+                        ForEach(HeadingFace.allCases, id: \.self) { face in
+                            Text(face.name).tag(face)
+                        }
+                    }
+                    .onChange(of: headingFace) { _, face in HeadingFace.current = face }
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section {

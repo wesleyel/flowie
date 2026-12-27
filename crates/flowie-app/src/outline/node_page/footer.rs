@@ -5,18 +5,19 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use flowie_core::{NodeId, Tree, ROOT};
-use gpui::{prelude::*, AnyElement, Context, Window};
+use flowie_doc::summary::RowSummary;
+use gpui::{prelude::*, AnyElement, Context, MouseButton, Window};
 
 use super::rows::{MarkLayout, RowMarks};
 use crate::page::{title_inset, OverlayRequest, PageEvent, PAD_X};
 pub(super) use flowie_ui::components::outline::footer::footer_min_height;
 use flowie_ui::components::outline::footer::{
-    outline_reference_chip, outline_row_marks_with_source, outline_row_template_badge, outline_title_template_badge, FooterSectionKind,
-    FooterSectionView, OutlineFooter, OutlineFooterIntent, ReferenceChipProps, RowTemplateBadgeProps, TemplateBadgeIntent,
-    TitleTemplateBadgeProps,
+    outline_reference_chip, outline_row_marks_with_source, outline_row_summary, outline_row_template_badge, outline_title_template_badge,
+    FooterSectionKind, FooterSectionView, OutlineFooter, OutlineFooterIntent, ReferenceChipProps, RowSummaryProps, RowTemplateBadgeProps,
+    SummaryCount, TemplateBadgeIntent, TitleTemplateBadgeProps,
 };
 use flowie_ui::i18n::t;
-use flowie_ui::ui::theme::ActiveTheme;
+use flowie_ui::ui::theme::{ActiveTheme, Theme};
 
 use super::backlinks::BacklinkListOpts;
 use super::popover::PopoverKind;
@@ -169,6 +170,77 @@ impl NodePage {
         let references = self.heights.link_counts.get_or_count(FooterKey::new(tree, src), || tree.link_count(src));
         let mirror_source = (node.mirror != ROOT).then(|| self.mirror_source(id, cx)).flatten();
         RowMarks { template, references, mirror_source }
+    }
+
+    /// What the row of `id` says about the bullets below it. Quick capture and search results
+    /// show only part of a branch, so its numbers would be wrong there.
+    pub(super) fn row_summary(&self, id: NodeId, depth: u16, cx: &gpui::App) -> Option<SummaryCount> {
+        if self.compact_capture || !self.model.query.is_empty() {
+            return None;
+        }
+        let session = self.session.read(cx);
+        let tree = &session.ws.tree;
+        let node = tree.get(id)?;
+        let collapsed = self.link_fold_override().unwrap_or(node.collapsed);
+        match RowSummary::of(tree, id, depth, collapsed, session.hide_completed) {
+            RowSummary::None => None,
+            RowSummary::Children(n) => Some(SummaryCount::Children(n)),
+            RowSummary::Todos(count) => Some(SummaryCount::Todos { done: count.done, total: count.total }),
+        }
+    }
+
+    /// The marks of a row and the room they leave its text. `caption`: the row's line
+    /// belongs to a picture or a query, which keep their full width.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn row_layout(
+        &self,
+        id: NodeId,
+        depth: u16,
+        width: f32,
+        theme: &Theme,
+        line_h: f32,
+        caption: bool,
+        cx: &gpui::App,
+    ) -> (RowMarks, Option<SummaryCount>, MarkLayout) {
+        let marks = self.row_marks(id, cx);
+        let mut layout = marks.layout(width, theme, line_h, caption);
+        let summary = (!caption).then(|| self.row_summary(id, depth, cx)).flatten();
+        if let Some(count) = summary {
+            layout = layout.with_summary(count, theme);
+        }
+        (marks, summary.filter(|_| layout.summary > 0.), layout)
+    }
+
+    pub(super) fn render_row_summary(
+        &self,
+        id: NodeId,
+        count: SummaryCount,
+        layout: MarkLayout,
+        line_h: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let label = match count {
+            SummaryCount::Children(n) => t!("outline.show_children", count = n),
+            SummaryCount::Todos { done, total } => t!("outline.todo_progress", done = done, total = total),
+        };
+        let el = outline_row_summary(
+            &theme,
+            RowSummaryProps { id: ("row-summary", id.as_usize()).into(), count, layout, line_h, label: label.into() },
+        )
+        .debug_selector(move || format!("row-summary-{}", id.as_usize()));
+        match count {
+            SummaryCount::Children(_) => el
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.click_fold_arrow(id, window, cx);
+                    }),
+                )
+                .into_any_element(),
+            SummaryCount::Todos { .. } => el.into_any_element(),
+        }
     }
 
     pub(super) fn render_row_marks(&self, id: NodeId, marks: RowMarks, layout: MarkLayout, cx: &mut Context<Self>) -> Option<AnyElement> {

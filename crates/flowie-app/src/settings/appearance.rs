@@ -73,6 +73,14 @@ impl SettingsPage {
             theme.fonts.content,
             cx,
         );
+        let heading_font = self.project_font_picker(
+            FontRole::Heading,
+            t!("settings.appearance.font.heading.label").into(),
+            Some(t!("settings.appearance.font.heading.hint").into()),
+            &cfg.fonts.heading,
+            theme.fonts.heading,
+            cx,
+        );
         let mono_font = self.project_font_picker(
             FontRole::Mono,
             t!("settings.appearance.font.mono.label").into(),
@@ -118,6 +126,7 @@ impl SettingsPage {
                 changed: cfg.fonts.content_size != 0,
                 range: CONTENT_SIZES,
             },
+            heading_font,
             mono_font,
             open_select: self.open_select,
             font_search_field: self.font_search_field.clone(),

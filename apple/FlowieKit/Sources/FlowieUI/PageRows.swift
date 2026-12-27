@@ -16,7 +16,7 @@ extension Outline {
 /// `16` image file path, `32` is_mirror, `64` numbered / `number > 0`), `id`, `text`, `note` and
 /// `kind` as strings (`u32` byte length, UTF-8), for an image its width and height (`u32`) and
 /// file path (a string, with flag `16`), and for a numbered row (`flag 64`) its 1-based `number`
-/// (`u32`).
+/// (`u32`), and with flag `128` its `childCount`, `todosDone` and `todosTotal` (`u32` each).
 enum PackedRows {
     struct Truncated: Error {}
 
@@ -43,11 +43,12 @@ enum PackedRows {
                     image = ImageView(path: flags & 16 != 0 ? try string() : nil, width: width, height: height)
                 }
                 let number: UInt32 = flags & 64 != 0 ? try u32() : 0
+                let summary = flags & 128 != 0 ? (try u32(), try u32(), try u32()) : (0, 0, 0)
                 rows.append(RowView(
                     id: id, depth: depth, text: text, note: note, kind: kind,
                     completed: flags & 1 != 0, collapsed: flags & 2 != 0, hasChildren: flags & 4 != 0,
                     isMirror: flags & 32 != 0, number: number,
-                    image: image
+                    image: image, childCount: summary.0, todosDone: summary.1, todosTotal: summary.2
                 ))
             }
             guard at == bytes.count else { throw Truncated() }

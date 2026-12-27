@@ -186,10 +186,10 @@ pub struct QuerySourceProps {
 /// Renders the trailing parent source label (or vertical continuation tick) with
 /// hover [`QuerySourceTip`].
 pub fn outline_query_source_margin(theme: Theme, props: QuerySourceProps) -> AnyElement {
-    query_source_margin(theme, props, None)
+    query_source_margin(theme, props, false)
 }
 
-fn query_source_margin(theme: Theme, props: QuerySourceProps, guide_bottom: Option<f32>) -> AnyElement {
+fn query_source_margin(theme: Theme, props: QuerySourceProps, joined: bool) -> AnyElement {
     let source = props.label;
     let res_line_h = props.line_h;
     div()
@@ -204,12 +204,13 @@ fn query_source_margin(theme: Theme, props: QuerySourceProps, guide_bottom: Opti
         .max_w(relative(1. / 3.))
         .when(props.continued, |d| {
             // The rule spans the gap, but its hover target stays inside this row.
-            let guide = if let Some(bottom) = guide_bottom {
+            // It sits flush with the right edge of the source label above it.
+            let guide = if joined {
                 div()
                     .absolute()
-                    .right(px(3.))
+                    .right_0()
                     .top(px(-(QueryResults::GAP + 2. * QueryResults::ROW_PAD)))
-                    .bottom(px(bottom))
+                    .bottom_0()
                     .w(px(1.))
                     .bg(theme.colors.muted.opacity(0.30))
                     .group_hover("query-source", |s| s.bg(theme.colors.muted.opacity(0.55)))
@@ -218,11 +219,12 @@ fn query_source_margin(theme: Theme, props: QuerySourceProps, guide_bottom: Opti
             };
             #[cfg(all(test, debug_assertions))]
             let guide = guide.id(("query-guide", props.owner_id)).debug_selector(move || format!("query-guide-{}", props.owner_id));
-            d.relative().group("query-source").w(px(16.)).h(px(res_line_h)).pr(px(3.)).child(guide)
+            d.relative().group("query-source").w(px(16.)).h(px(res_line_h)).child(guide)
         })
         .when(!props.continued, |d| {
             d.child(
                 div()
+                    .debug_selector(move || format!("query-label-{}", props.owner_id))
                     .min_w_0()
                     .max_w(px(140.))
                     .overflow_hidden()
@@ -390,8 +392,7 @@ impl QueryResults {
         let mut rows = Vec::with_capacity(hits.len().max(1));
         let on_intent = Rc::new(on_intent);
         let card = self.id_salt;
-        let mut hits = hits.enumerate().peekable();
-        while let Some((slot, hit)) = hits.next() {
+        for (slot, hit) in hits.enumerate() {
             let target = hit.target;
             let key = card ^ hit.id_salt;
             let marker_id = ("query-hit-cb", key).into();
@@ -409,9 +410,8 @@ impl QueryResults {
                 marker
             };
             // The host identifies adjacent parents, even when their titles are identical.
-            // End a source run at the last hit's center, never at the pagination strip.
-            let bottom = if hits.peek().is_some_and(|(_, next)| next.source.continued) { 0. } else { self.line_h * 0.5 };
-            let source = query_source_margin(*theme, hit.source, Some(bottom));
+            // Each rule fills its own text line, so a run never reaches the pagination strip.
+            let source = query_source_margin(*theme, hit.source, true);
             let locate = Rc::clone(&on_intent);
             rows.push(
                 super::outline_query_hit_row(
@@ -450,7 +450,7 @@ mod tests {
 
     #[cfg(all(debug_assertions, not(target_family = "wasm")))]
     #[gpui::test]
-    fn query_source_guide_joins_only_adjacent_hits_and_stops_at_the_last_center(cx: &mut gpui::TestAppContext) {
+    fn query_source_guide_joins_only_adjacent_hits_and_lines_up_with_their_label(cx: &mut gpui::TestAppContext) {
         struct Probe(f32);
         impl Render for Probe {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -485,10 +485,11 @@ mod tests {
             assert_eq!(middle.left(), end.left());
             assert_eq!(middle.top(), first.bottom() - px(QueryResults::ROW_PAD));
             assert_eq!(middle.bottom(), end.top());
-            assert_eq!(end.bottom(), cx.debug_bounds("query-row-1-2").unwrap().center().y);
+            assert_eq!(end.right(), cx.debug_bounds("query-label-0").unwrap().right());
+            assert_eq!(end.bottom(), cx.debug_bounds("query-row-1-2").unwrap().bottom() - px(QueryResults::ROW_PAD));
             assert!(cx.debug_bounds("query-guide-3").is_none());
             assert_eq!(last.top(), next.bottom() - px(QueryResults::ROW_PAD));
-            assert_eq!(last.bottom(), cx.debug_bounds("query-row-1-4").unwrap().center().y);
+            assert_eq!(last.bottom(), cx.debug_bounds("query-row-1-4").unwrap().bottom() - px(QueryResults::ROW_PAD));
         }
     }
 

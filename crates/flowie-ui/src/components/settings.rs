@@ -52,16 +52,26 @@ fn step(theme: &Theme, n: f32) -> Pixels {
     px((n * theme.ui_scale).round())
 }
 
-/// A muted category label over a run of [`NavItem`]s.
+/// A muted category label over a run of [`NavItem`]s. The whole row folds the
+/// section when [`Self::foldable`] is set.
 #[derive(IntoElement)]
 pub struct NavSection {
+    id: ElementId,
     label: SharedString,
+    collapsed: Option<bool>,
+    on_toggle: Option<OnClick>,
     style: StyleRefinement,
 }
 
 impl NavSection {
-    pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), style: StyleRefinement::default() }
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), label: label.into(), collapsed: None, on_toggle: None, style: StyleRefinement::default() }
+    }
+
+    pub fn foldable(mut self, collapsed: bool, on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.collapsed = Some(collapsed);
+        self.on_toggle = Some(Box::new(on_toggle));
+        self
     }
 }
 
@@ -74,14 +84,23 @@ impl Styled for NavSection {
 impl RenderOnce for NavSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let mut base = div()
+        let mut base = h_flex()
+            .id(self.id)
+            .flex_none()
+            .w_full()
+            .justify_between()
             .px(step(&theme, 8.))
             .pt(step(&theme, 14.))
             .pb(step(&theme, 4.))
             .text_size(theme.font_size.caption)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.colors.muted)
-            .child(self.label);
+            .child(self.label)
+            .when_some(self.collapsed, |d, collapsed| {
+                let glyph = if collapsed { "chevron-right" } else { "chevron-down" };
+                d.child(icon(glyph, f32::from(theme.control.icon_small), theme.colors.muted))
+            })
+            .when_some(self.on_toggle, |d, h| d.cursor_pointer().hover(|s| s.text_color(theme.colors.text)).on_click(h));
         base.style().refine(&self.style);
         base
     }
@@ -864,19 +883,32 @@ impl<Id: Copy + PartialEq + 'static> SettingsSidebar<'_, Id> {
         self,
         theme: Theme,
         on_select_tab: impl Fn(Id, &mut Window, &mut App) + 'static,
+        on_toggle_section: impl Fn(&'static str, &mut Window, &mut App) + 'static,
         on_dock: impl Fn(DockIntent, &mut Window, &mut App) + 'static,
     ) -> (gpui::Stateful<gpui::Div>, bool) {
         let rail = SidebarRail::for_theme(self.width, theme);
         let k = theme.ui_scale;
         let on_select = Rc::new(on_select_tab);
+        let on_toggle = Rc::new(on_toggle_section);
         let mut revealed = false;
         let mut rows: Vec<AnyElement> = Vec::new();
 
-        for (sec_ix, section) in self.sections.into_iter().enumerate() {
+        for section in self.sections {
             if section.items.is_empty() {
                 continue;
             }
-            rows.push(rail.section_heading(SharedString::from(format!("settings-nav-sec-{sec_ix}")), section.title, theme));
+            let toggle = Rc::clone(&on_toggle);
+            let section_id = section.id;
+            rows.push(rail.section_heading(
+                SharedString::from(format!("settings-nav-sec-{section_id}")),
+                section.title,
+                section.collapsed,
+                theme,
+                move |window, cx| toggle(section_id, window, cx),
+            ));
+            if section.collapsed == Some(true) {
+                continue;
+            }
             for item in section.items {
                 let tab_id = item.tab;
                 if tab_id == self.active_tab && self.reveal_active {
@@ -1002,7 +1034,10 @@ pub struct SettingsNavItem<Id> {
 /// One projected category section in the Settings navigation rail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsNavSection<Id> {
+    pub id: &'static str,
     pub title: SharedString,
+    /// Whether the section shows only its heading; `None` makes the heading static.
+    pub collapsed: Option<bool>,
     pub items: Vec<SettingsNavItem<Id>>,
 }
 
@@ -1010,6 +1045,7 @@ pub struct SettingsNavSection<Id> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsShellIntent<Id> {
     SelectTab(Id),
+    ToggleSection(&'static str),
     ToggleCompactNav,
 }
 
@@ -1067,7 +1103,18 @@ impl<Id: Copy + PartialEq + 'static> SettingsShell<'_, Id> {
             if section.items.is_empty() {
                 continue;
             }
-            nav.push(NavSection::new(section.title).into_any_element());
+            let section_id = section.id;
+            let toggle = on_intent.clone();
+            nav.push(
+                NavSection::new(SharedString::from(format!("settings-nav-sec-{section_id}")), section.title)
+                    .when_some(section.collapsed, |d, collapsed| {
+                        d.foldable(collapsed, move |_, window, cx| toggle(SettingsShellIntent::ToggleSection(section_id), window, cx))
+                    })
+                    .into_any_element(),
+            );
+            if section.collapsed == Some(true) {
+                continue;
+            }
             for item in section.items {
                 let tab_id = item.tab;
                 if tab_id == self.active_tab && self.reveal_active && (!compact || navigation_open) {

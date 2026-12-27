@@ -445,6 +445,10 @@ impl SettingsPage {
         if self.tab != tab {
             self.tab = tab;
             self.reveal_destination = true;
+            // Search ignores folds, so a match shown while typing leaves them alone.
+            if self.search_field.read(cx).text().trim().is_empty() {
+                self.unfold_section_of(tab, cx);
+            }
             if self.navigation_origin.is_some() {
                 cx.notify();
                 return;
@@ -756,8 +760,15 @@ impl NavTab {
     }
 }
 
+struct NavCategory {
+    /// Saved in the config when the section is folded.
+    id: &'static str,
+    title: &'static str,
+    tabs: Vec<NavTab>,
+}
+
 /// The sidebar's categories, each with its tabs in order.
-fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec<NavTab>)> {
+fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<NavCategory> {
     let tab = |id: SettingsTabId, label: &'static str, prefix: &'static str| NavTab::new(id, icons::settings_tab_svg(id), label, prefix);
     let options = vec![
         // `SettingsTabId::FIRST` names this first entry.
@@ -771,7 +782,11 @@ fn nav_sections(caps: &platform::PlatformCapabilities) -> Vec<(&'static str, Vec
         integrations.push(tab(SettingsTabId::Agent, t!("settings.tab.agent"), "settings.agent."));
     }
     let app = vec![tab(SettingsTabId::About, t!("settings.tab.about"), "settings.about.")];
-    vec![(t!("settings.nav.options"), options), (t!("settings.nav.integrations"), integrations), (t!("settings.nav.app"), app)]
+    vec![
+        NavCategory { id: "options", title: t!("settings.nav.options"), tabs: options },
+        NavCategory { id: "integrations", title: t!("settings.nav.integrations"), tabs: integrations },
+        NavCategory { id: "app", title: t!("settings.nav.app"), tabs: app },
+    ]
 }
 
 fn stepped_tab(matches: &[SettingsTabId], current: SettingsTabId, backwards: bool) -> Option<SettingsTabId> {
@@ -828,8 +843,24 @@ impl SettingsPage {
         true
     }
 
+    fn unfold_section_of(&mut self, tab: SettingsTabId, cx: &mut Context<Self>) {
+        let sections = nav_sections(platform::host(cx).capabilities());
+        if let Some(section) = sections.iter().find(|s| s.tabs.iter().any(|t| t.id == tab)) {
+            self.config.update(cx, |c, cx| c.set_settings_section_collapsed(section.id, false, cx));
+        }
+    }
+
+    fn toggle_nav_section(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.config.update(cx, |c, cx| {
+            let collapsed = c.config().settings_sections_collapsed.iter().any(|s| s == id);
+            c.set_settings_section_collapsed(id, !collapsed, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn select_nav_tab(&mut self, tab_id: SettingsTabId, window: &mut Window, cx: &mut Context<Self>) {
         self.set_tab(tab_id, cx);
+        self.unfold_section_of(tab_id, cx);
         // Only Enter or a click accepts the sidebar result. Typing and arrow keys merely preview it.
         if tab_id == SettingsTabId::Shortcuts && self.recording.is_none() {
             self.seed_shortcut_filter(cx);
@@ -877,6 +908,7 @@ impl SettingsPage {
         let (sections, _) = self.project_nav_sections(&query, &caps, cx);
         let cursor_tab = (self.compact_navigation_open && self.navigation_keyboard).then_some(self.tab);
         let entity = cx.entity();
+        let folds = entity.clone();
         let (panel, revealed) = SettingsSidebar {
             width: width_px,
             sections,
@@ -893,6 +925,7 @@ impl SettingsPage {
             move |tab_id, window, app| {
                 entity.update(app, |this, cx| this.select_nav_tab(tab_id, window, cx));
             },
+            move |section, _, app| folds.update(app, |this, cx| this.toggle_nav_section(section, cx)),
             on_dock,
         );
         if revealed {
@@ -905,7 +938,7 @@ impl SettingsPage {
         let query = self.search_field.read(cx).text();
         nav_sections(platform::host(cx).capabilities())
             .into_iter()
-            .flat_map(|(_, tabs)| tabs)
+            .flat_map(|section| section.tabs)
             .filter(|tab| tab.matches(query, self, cx))
             .map(|tab| tab.id)
             .collect()
@@ -993,12 +1026,19 @@ impl SettingsPage {
     ) -> (Vec<SettingsNavSection<SettingsTabId>>, Option<SharedString>) {
         let raw_sections = nav_sections(caps);
         let shown = self.navigation_origin.unwrap_or(self.tab);
-        let selected_label =
-            raw_sections.iter().flat_map(|(_, tabs)| tabs).find(|entry| entry.id == shown).map(|entry| SharedString::from(entry.label));
+        let selected_label = raw_sections
+            .iter()
+            .flat_map(|section| &section.tabs)
+            .find(|entry| entry.id == shown)
+            .map(|entry| SharedString::from(entry.label));
+        let folded = &self.config.read(cx).config().settings_sections_collapsed;
         let projected = raw_sections
             .into_iter()
-            .filter_map(|(section, tabs)| {
-                let items: Vec<SettingsNavItem<SettingsTabId>> = tabs
+            .filter_map(|section| {
+                // Every match stays visible while searching.
+                let collapsed = query.trim().is_empty().then(|| folded.iter().any(|s| s == section.id));
+                let items: Vec<SettingsNavItem<SettingsTabId>> = section
+                    .tabs
                     .into_iter()
                     .filter(|t| t.matches(query, self, cx))
                     .map(|entry| SettingsNavItem {
@@ -1009,7 +1049,7 @@ impl SettingsPage {
                         badge: (entry.id == SettingsTabId::Sync).then(|| t!("settings.sync.beta").into()),
                     })
                     .collect();
-                (!items.is_empty()).then(|| SettingsNavSection { title: section.into(), items })
+                (!items.is_empty()).then(|| SettingsNavSection { id: section.id, title: section.title.into(), collapsed, items })
             })
             .collect();
         (projected, selected_label)
@@ -1020,6 +1060,7 @@ impl SettingsPage {
             SettingsShellIntent::SelectTab(tab_id) => {
                 self.select_nav_tab(tab_id, window, cx);
             }
+            SettingsShellIntent::ToggleSection(id) => self.toggle_nav_section(id, cx),
             SettingsShellIntent::ToggleCompactNav => {
                 if self.compact_navigation_open {
                     self.close_compact_navigation(false, window, cx);
@@ -1263,6 +1304,58 @@ mod tests {
             assert_eq!(p.tab, General);
             assert_eq!(p.shortcut_search_field.read(cx).text(), "italic");
             assert!(p.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn settings_sections_fold_until_searched_or_navigated_into(cx: &mut TestAppContext) {
+        use SettingsTabId::{About, General, Shortcuts, Sync};
+        cx.update(|cx| platform::install_platform(platform::create_host(), cx));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+        let (page, vcx) = cx.add_window_view(|_, cx| SettingsPage::new(General, session, config.clone(), files, false, cx));
+        vcx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        vcx.run_until_parked();
+
+        // The blank right end of the first heading folds and unfolds it.
+        let blank = page.read_with(vcx, |p, _| {
+            let row = p.navigation_scroll.bounds_for_item(0).unwrap();
+            gpui::point(row.right() - px(40.), row.bottom() - px(8.))
+        });
+        let folded = |vcx: &mut gpui::VisualTestContext| config.read_with(vcx, |c, _| c.config().settings_sections_collapsed.clone());
+        let rows = |vcx: &mut gpui::VisualTestContext| page.read_with(vcx, |p, _| p.navigation_scroll.children_count());
+        let all = rows(vcx);
+        vcx.simulate_click(blank, Default::default());
+        vcx.run_until_parked();
+        assert_eq!(folded(vcx), ["options"]);
+        assert_eq!(rows(vcx), all - 4);
+        page.read_with(vcx, |p, _| assert_eq!(p.tab, General));
+        vcx.simulate_click(blank, Default::default());
+        vcx.run_until_parked();
+        assert!(folded(vcx).is_empty());
+        assert_eq!(rows(vcx), all);
+
+        page.update_in(vcx, |p, window, cx| {
+            for id in ["options", "integrations", "app"] {
+                p.toggle_nav_section(id, cx);
+            }
+            // Search shows matches from folded sections without unfolding them.
+            p.search_field.update(cx, |f, cx| f.set_text("bold", false, cx));
+            p.switch_tab(Shortcuts, false, cx);
+            let caps = platform::host(cx).capabilities().clone();
+            let (sections, _) = p.project_nav_sections("bold", &caps, cx);
+            assert!(sections.iter().all(|s| s.collapsed.is_none()));
+            assert_eq!(p.config.read(cx).config().settings_sections_collapsed.len(), 3);
+            // Choosing a result, or going to a tab directly, opens only its own section.
+            p.select_nav_tab(Shortcuts, window, cx);
+            assert_eq!(p.config.read(cx).config().settings_sections_collapsed, ["integrations", "app"]);
+            p.search_field.update(cx, |f, cx| f.set_text("", false, cx));
+            p.set_tab(Sync, cx);
+            assert_eq!(p.config.read(cx).config().settings_sections_collapsed, ["app"]);
+            p.set_tab(About, cx);
+            assert!(p.config.read(cx).config().settings_sections_collapsed.is_empty());
         });
     }
 

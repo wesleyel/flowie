@@ -97,6 +97,19 @@ impl ConfigStore {
         });
     }
 
+    pub fn set_settings_section_collapsed(&mut self, id: &str, collapsed: bool, cx: &mut Context<Self>) {
+        if self.config.settings_sections_collapsed.iter().any(|s| s == id) == collapsed {
+            return;
+        }
+        self.update(cx, |c| {
+            if collapsed {
+                c.settings_sections_collapsed.push(id.to_owned());
+            } else {
+                c.settings_sections_collapsed.retain(|s| s != id);
+            }
+        });
+    }
+
     pub fn set_sidebar_width(&mut self, width: u16, cx: &mut Context<Self>) {
         self.update(cx, |c| c.sidebar_width = width);
     }

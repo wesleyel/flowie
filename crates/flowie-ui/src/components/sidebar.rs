@@ -505,7 +505,6 @@ struct GroupTone {
     title: Hsla,
     hover_title: Hsla,
     chevron: Hsla,
-    rule: Hsla,
     action: Hsla,
     cursor_stroke: bool,
 }
@@ -524,7 +523,6 @@ impl GroupTone {
             title: if cursor { c.text } else { idle_ink },
             hover_title: c.text,
             chevron: if cursor { c.accent } else { c.muted },
-            rule: if cursor { c.border } else { c.divider },
             action: c.muted,
             cursor_stroke: cursor,
         }
@@ -790,7 +788,6 @@ impl SidebarRail {
             })
             .child(marker(k).child(icon(glyph, f32::from(theme.control.icon_small), tone.chevron)))
             .child(div().truncate_line().child(single_line(title)))
-            .child(div().flex_1().min_w_0().h(px(1.)).bg(tone.rule))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| toggle(GroupIntent::ToggleGroup, window, cx));
         let action = |id: &'static str, glyph: &'static str, expand: bool| {
@@ -821,7 +818,7 @@ impl SidebarRail {
         (inner, tone.cursor_stroke)
     }
 
-    /// The rule belongs to the title's hit area. The two actions remain independent.
+    /// The blank space after the title belongs to its hit area. The two actions remain independent.
     pub fn group(
         self,
         data: RailGroup,
@@ -1109,9 +1106,17 @@ impl SidebarRail {
             .child(bottom_band)
     }
 
-    /// Render a static category section heading row (`Options`, `Integrations`, `App`)
-    /// matching the Paper sidebar's [`GroupTone`] ink and trailing rule.
-    pub fn section_heading(self, id: impl Into<ElementId>, title: impl Into<SharedString>, theme: Theme) -> AnyElement {
+    /// Render a category section heading row (`Options`, `Integrations`, `App`) in the
+    /// Paper sidebar's [`GroupTone`] ink. The whole row toggles the section. While
+    /// `collapsed` is `None` (search results), the row is a plain label in the same place.
+    pub fn section_heading(
+        self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        collapsed: Option<bool>,
+        theme: Theme,
+        on_toggle: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let k = self.scale;
         let item_h = Self::item_height(theme);
         let tone = GroupTone::resolve_with_secondary(false, theme, self.secondary_ink(theme));
@@ -1122,14 +1127,23 @@ impl SidebarRail {
             .min_w_0()
             .overflow_hidden()
             .h(theme.control.large)
-            .pl(px(10. * k))
+            .pl(px(6. * k))
             .pr(px(self.group_pad_right()))
-            .gap(px(6. * k))
+            .gap(px(4. * k))
             .text_size(theme.font_size.caption)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(tone.title)
+            .child(marker(k).when_some(collapsed, |d, collapsed| {
+                let glyph = if collapsed { "chevron-right" } else { "chevron-down" };
+                d.child(icon(glyph, f32::from(theme.control.icon_small), tone.chevron))
+            }))
             .child(div().truncate_line().child(single_line(&title)))
-            .child(div().flex_1().min_w_0().h(px(1.)).bg(tone.rule));
+            .when(collapsed.is_some(), |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.text_color(tone.hover_title))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| on_toggle(window, cx))
+            });
         self.line(inner.into_any_element(), None, false, item_h, theme).into_any_element()
     }
 

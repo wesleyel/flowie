@@ -182,7 +182,7 @@ impl StandaloneSettingsConsumer {
                         });
                     }
                 }
-                (!out.is_empty()).then(|| SettingsNavSection { title: title.into(), items: out })
+                (!out.is_empty()).then(|| SettingsNavSection { id: title, title: title.into(), collapsed: None, items: out })
             })
             .collect();
         (sections, active_label)
@@ -199,6 +199,7 @@ impl StandaloneSettingsConsumer {
                 }
                 cx.notify();
             }
+            SettingsShellIntent::ToggleSection(_) => {}
             SettingsShellIntent::ToggleCompactNav => {
                 self.compact_nav_open = !self.compact_nav_open;
                 cx.notify();
@@ -1089,7 +1090,9 @@ impl Render for StandaloneAllTabsSettingsConsumer {
         let theme = cx.theme();
         let sections = vec![
             SettingsNavSection {
+                id: "options",
                 title: "Options".into(),
+                collapsed: None,
                 items: vec![
                     SettingsNavItem {
                         tab: ConsumerSettingsTab::About,
@@ -1122,7 +1125,9 @@ impl Render for StandaloneAllTabsSettingsConsumer {
                 ],
             },
             SettingsNavSection {
+                id: "integrations",
                 title: "Integrations".into(),
+                collapsed: None,
                 items: vec![
                     SettingsNavItem {
                         tab: ConsumerSettingsTab::Agent,

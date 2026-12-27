@@ -391,6 +391,9 @@ pub struct AppConfig {
     /// The sidebar's Outline section shows only its header.
     #[serde(default)]
     pub sidebar_outline_collapsed: bool,
+    /// Ids of the Settings sidebar sections that show only their header.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings_sections_collapsed: Vec<String>,
     pub language: String,
     pub smooth_scroll: bool,
     pub seen_version: Option<String>,
@@ -432,6 +435,7 @@ impl Default for AppConfig {
             sidebar_width: 0,
             sidebar_starred_collapsed: false,
             sidebar_outline_collapsed: false,
+            settings_sections_collapsed: Vec::new(),
             language: String::new(),
             smooth_scroll: true,
             seen_version: None,

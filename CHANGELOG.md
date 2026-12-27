@@ -45,6 +45,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Breaking change: six MCP tools**: Refresh the tool list and update saved prompts. Search and favorites now use `read`, which returns compact JSON and can include links to open a node in Flowie. Send edits together with `write` for one-step undo. The old tool names are no longer available.
   - **App icon in MCP clients**: connected AI assistants now display Flowie's icon alongside the server name and work smoothly with both the latest and earlier MCP clients.
 - **UI**
+  - **Foldable Settings sections**: Click anywhere on a section heading in the Settings sidebar to fold or unfold it. Folded sections stay folded next time, and search still finds everything inside them. Section headings in both sidebars no longer have a line beside them.
   - **Paper Trash**: A clear title and empty state explain where deleted bullets go. Hovering over Restore or Delete highlights that bullet’s entire row.
   - **Steady Home label**: The Home label stays aligned when you switch between an outline and built-in pages such as Trash.
   - **Gentler page changes**: Only the new content fades in when you open Trash, What's New or Settings. Back and Forward restore your place immediately. With Reduce Motion on, all three pages appear instantly.

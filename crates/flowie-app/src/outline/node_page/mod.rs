@@ -81,6 +81,7 @@ pub(crate) fn is_mutating_outline_command(id: &str) -> bool {
             | "format.color_cycle"
             | "format.color"
             | "format.block_kind"
+            | "format.bar"
             | "format.link"
             | "format.link_to_bullet"
             | "outline.complete"
@@ -167,6 +168,14 @@ struct PendingStyles {
     at: usize,
     text: String,
     styles: Vec<flowie_editor::rich_edit::StyleMarkers>,
+    /// `Some(None)` takes the surrounding color off.
+    color: Option<Option<u8>>,
+}
+
+impl PendingStyles {
+    fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.color.is_none()
+    }
 }
 
 impl Edit {
@@ -1537,7 +1546,9 @@ impl Page for NodePage {
         }
         let s = self.session.read(cx);
         match id.as_str() {
-            "format.wrap" => CommandState { enabled: self.edit_allows_inline_formatting(cx), checked: false, label_override: None },
+            "format.wrap" | "format.bar" => {
+                CommandState { enabled: self.edit_allows_inline_formatting(cx), checked: false, label_override: None }
+            }
             "format.color_cycle" => CommandState { enabled: self.can_recolor(cx), checked: false, label_override: None },
             "format.color" => {
                 let target_color = args.get("color").and_then(|v| v.as_str());
@@ -1638,6 +1649,9 @@ impl Page for NodePage {
             }
         }
         match id.as_str() {
+            "edit.newline" if self.format_bar_key("enter", window, cx) => {}
+            "edit.backspace" if self.format_bar_key("backspace", window, cx) => {}
+            "format.bar" => self.toggle_format_bar(window, cx),
             "edit.newline" => self.newline(window, cx),
             "edit.line_break" => self.line_break(cx),
             "edit.note" => self.toggle_note(window, cx),

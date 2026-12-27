@@ -229,7 +229,12 @@ impl NodePage {
             }
             let text = self.edit_text(cx);
             let sel = e.sel.clone();
-            let range = if sel.is_empty() { 0..text.len() } else { flowie_editor::rich_edit::normalize_color_range(&text, sel.clone()) };
+            if sel.is_empty() {
+                let color = pick(&[self.caret_styles(&text).1]);
+                self.set_caret_color(color, cx);
+                return;
+            }
+            let range = flowie_editor::rich_edit::normalize_color_range(&text, sel);
             let colors = markup::colors_in(&text, range.clone());
             if colors.is_empty() {
                 return;
@@ -238,22 +243,10 @@ impl NodePage {
             if r.text == text {
                 return;
             }
-            let target = e.target;
-            let final_sel = if sel.is_empty() {
-                let c = r.map(sel.start);
-                c..c
-            } else {
-                r.range.clone()
-            };
-            self.replace_edit_text_sealed(0..text.len(), &r.text, Some(final_sel), false, cx);
+            let toolbar = self.toolbar_open();
+            self.replace_edit_text_sealed(0..text.len(), &r.text, Some(r.range.clone()), false, cx);
+            self.keep_toolbar(toolbar);
             self.close_inline();
-            if let Target::Text(id) = target {
-                if sel.is_empty() && id != self.model.zoom {
-                    self.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
-                    cx.notify();
-                    return;
-                }
-            }
             cx.notify();
             return;
         }
@@ -289,7 +282,18 @@ impl NodePage {
         }
     }
 
+    /// Set the color without the menus' toggle.
+    pub(super) fn apply_color(&mut self, color: Option<u8>, cx: &mut Context<Self>) {
+        if let Some(c) = color {
+            self.selection_toolbar.set_last_color(c);
+        }
+        self.recolor_targets(|_| color, cx);
+    }
+
     pub fn set_color(&mut self, ix: Option<u8>, cx: &mut Context<Self>) {
+        if let Some(c) = ix {
+            self.selection_toolbar.set_last_color(c);
+        }
         match ix {
             Some(c) => self.recolor_targets(|cs| if cs.iter().all(|v| *v == Some(c)) { None } else { Some(c) }, cx),
             None => self.recolor_targets(|_| None, cx),

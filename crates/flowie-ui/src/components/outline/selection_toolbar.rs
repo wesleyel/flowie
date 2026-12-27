@@ -79,25 +79,30 @@ impl SelectionToolbarPlacement {
         safe_bottom: Pixels,
         bar_size: Size<Pixels>,
     ) -> Option<Self> {
+        Self::resolve_lines(sel_bounds, sel_bounds, viewport, safe_top, safe_bottom, bar_size)
+    }
+
+    /// [`Self::resolve`] for a selection over several lines: the toolbar centers on the selected
+    /// part of the line it sits next to, `first` when above and `last` when below.
+    pub fn resolve_lines(
+        first: Bounds<Pixels>,
+        last: Bounds<Pixels>,
+        viewport: Size<Pixels>,
+        safe_top: Pixels,
+        safe_bottom: Pixels,
+        bar_size: Size<Pixels>,
+    ) -> Option<Self> {
         if viewport.width <= px(0.) || viewport.height <= px(0.) || bar_size.width <= px(0.) || bar_size.height <= px(0.) {
             return None;
         }
         let top_limit = safe_top.max(TOOLBAR_EDGE_MARGIN);
         let bottom_limit = safe_bottom.min(viewport.height - TOOLBAR_EDGE_MARGIN);
-        if sel_bounds.bottom() <= top_limit || sel_bounds.top() >= bottom_limit {
+        if last.bottom() <= top_limit || first.top() >= bottom_limit {
             return None;
         }
 
-        let desired_x = sel_bounds.center().x - bar_size.width * 0.5;
-        let x = if viewport.width <= bar_size.width + TOOLBAR_EDGE_MARGIN * 2.0 {
-            ((viewport.width - bar_size.width) * 0.5).max(px(0.)).round()
-        } else {
-            let max_x = viewport.width - TOOLBAR_EDGE_MARGIN - bar_size.width;
-            desired_x.clamp(TOOLBAR_EDGE_MARGIN, max_x).round()
-        };
-
-        let above_y = (sel_bounds.top() - TOOLBAR_SELECTION_GAP - bar_size.height).round();
-        let below_y = (sel_bounds.bottom() + TOOLBAR_SELECTION_GAP).round();
+        let above_y = (first.top() - TOOLBAR_SELECTION_GAP - bar_size.height).round();
+        let below_y = (last.bottom() + TOOLBAR_SELECTION_GAP).round();
 
         let (y, above) = if above_y >= top_limit {
             (above_y, true)
@@ -105,6 +110,14 @@ impl SelectionToolbarPlacement {
             (below_y, false)
         } else {
             return None;
+        };
+
+        let desired_x = if above { first } else { last }.center().x - bar_size.width * 0.5;
+        let x = if viewport.width <= bar_size.width + TOOLBAR_EDGE_MARGIN * 2.0 {
+            ((viewport.width - bar_size.width) * 0.5).max(px(0.)).round()
+        } else {
+            let max_x = viewport.width - TOOLBAR_EDGE_MARGIN - bar_size.width;
+            desired_x.clamp(TOOLBAR_EDGE_MARGIN, max_x).round()
         };
 
         let origin = point(x, y);
@@ -120,6 +133,8 @@ pub struct SelectionToolbarItem<T> {
     pub icon: VisualIcon,
     pub label: SharedString,
     pub shortcut: Option<String>,
+    /// The bare key that picks this item, shown in the cell's corner.
+    pub key: Option<&'static str>,
     pub active: bool,
     pub enabled: bool,
     pub group_break_before: bool,
@@ -173,6 +188,8 @@ fn toolbar_cell<T: Clone + 'static>(
     let token = item.token;
     let active = item.active;
     let enabled = item.enabled;
+    let key = item.key;
+    let key_color = theme.colors.muted;
 
     let mut cell = h_flex()
         .id(item.id)
@@ -192,6 +209,18 @@ fn toolbar_cell<T: Clone + 'static>(
         .when(enabled && !active, |d| d.cursor_pointer().hover(|s| s.bg(theme.colors.hover)).active(|s| s.bg(theme.colors.pressed)))
         .when(!enabled, |d| d.cursor_default())
         .child(VisualIconSlot::new(item.icon).size(SM).color(icon_color))
+        .when_some(key, |d, key| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(px(1.))
+                    .right(px(2.))
+                    .text_size(theme.font_size.caption * 0.75)
+                    .line_height(gpui::relative(1.))
+                    .text_color(key_color)
+                    .child(key),
+            )
+        })
         .when(active, |d| {
             let bar_color = if enabled { theme.colors.accent } else { theme.colors.accent.opacity(0.4) };
             d.child(
@@ -266,6 +295,7 @@ mod tests {
                 icon: VisualIcon::Svg("bold"),
                 label: "Bold".into(),
                 shortcut: Some("⌘B".into()),
+                key: None,
                 active: true,
                 enabled: true,
                 group_break_before: false,
@@ -276,6 +306,7 @@ mod tests {
                 icon: VisualIcon::Svg("italic"),
                 label: "Italic".into(),
                 shortcut: Some("⌘I".into()),
+                key: None,
                 active: false,
                 enabled: true,
                 group_break_before: false,
@@ -286,6 +317,7 @@ mod tests {
                 icon: VisualIcon::Svg("strikethrough"),
                 label: "Strikethrough".into(),
                 shortcut: None,
+                key: None,
                 active: false,
                 enabled: true,
                 group_break_before: false,
@@ -296,6 +328,7 @@ mod tests {
                 icon: VisualIcon::Svg("highlighter"),
                 label: "Highlight".into(),
                 shortcut: None,
+                key: None,
                 active: false,
                 enabled: true,
                 group_break_before: true,
@@ -306,6 +339,7 @@ mod tests {
                 icon: VisualIcon::Svg("code"),
                 label: "Inline Code".into(),
                 shortcut: None,
+                key: None,
                 active: false,
                 enabled: false,
                 group_break_before: false,
@@ -316,6 +350,7 @@ mod tests {
                 icon: VisualIcon::Svg("link"),
                 label: "Link".into(),
                 shortcut: Some("⌘K".into()),
+                key: None,
                 active: false,
                 enabled: true,
                 group_break_before: true,
@@ -366,6 +401,16 @@ mod tests {
         // No placement should escape into a protected header/footer when the list is tiny.
         let cramped = Bounds::new(point(px(90.), px(140.)), size(px(80.), px(24.)));
         assert!(SelectionToolbarPlacement::resolve(cramped, viewport, px(128.), px(180.), bar).is_none());
+
+        // A wrapped selection centers on the line beside the toolbar, not on the text column.
+        let first = Bounds::new(point(px(500.), px(200.)), size(px(100.), px(24.)));
+        let last = Bounds::new(point(px(80.), px(248.)), size(px(300.), px(24.)));
+        let lines = SelectionToolbarPlacement::resolve_lines(first, last, viewport, safe_top, safe_bottom, bar).expect("lines");
+        assert!(lines.above);
+        assert_eq!(lines.bounds.center().x, first.center().x);
+        let below = SelectionToolbarPlacement::resolve_lines(first, last, viewport, px(190.), safe_bottom, bar).expect("lines below");
+        assert_eq!(below.bounds.top(), last.bottom() + TOOLBAR_SELECTION_GAP);
+        assert_eq!(below.bounds.center().x, last.center().x);
 
         // 5. Selection scrolled completely out of the visible list band is suppressed.
         let offscreen_above = Bounds::new(point(px(120.), px(10.)), size(px(80.), px(24.)));

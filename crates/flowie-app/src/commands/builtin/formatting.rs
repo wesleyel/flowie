@@ -30,6 +30,8 @@ pub(super) fn register(reg: &mut CommandRegistry) {
     page_cmd!(reg, "format.color", edit_cap, CommandUndoPolicy::SingleAction);
     page_cmd!(reg, "format.block_kind", edit_cap, CommandUndoPolicy::SingleAction);
 
+    page_cmd!(reg, "format.bar", ui_cap, CommandUndoPolicy::None);
+
     reg.register(CommandSpec {
         id: CommandId::new("format.link"),
         capability: ui_cap,

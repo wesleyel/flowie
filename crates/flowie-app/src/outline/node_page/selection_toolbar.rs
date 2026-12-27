@@ -3,15 +3,18 @@
 
 use std::ops::Range;
 
+use flowie_editor::rich_edit::{self, CaretToggle};
 use flowie_editor::selection_format::{inspect_selection_formats, FormatSlotState, SelectionFormatState};
-use gpui::{px, AnyElement, App, Context, Window};
+use gpui::{point, px, size, AnyElement, App, Bounds, Context, Pixels, Window};
 
 use crate::actions::{keymap, ActionId};
 use crate::page::{PageEvent, ShellOverlayActive};
 use flowie_ui::components::outline::selection_toolbar::{
     selection_format_toolbar, SelectionToolbarItem, SelectionToolbarMetrics, SelectionToolbarPlacement,
 };
+use flowie_ui::t;
 use flowie_ui::ui::anim::{EnterAnim, MotionFrame};
+use flowie_ui::ui::icons::VisualIcon;
 use flowie_ui::ui::theme::ActiveTheme;
 
 use super::{Edit, NodePage, Target};
@@ -25,24 +28,42 @@ pub enum SelectionToolbarAction {
     Highlight,
     InlineCode,
     Link,
+    /// Text color, `None` for no color.
+    Color(Option<u8>),
+    Clear,
 }
+
+const COLOR_ACTIONS: [ActionId; 7] = [
+    ActionId::ColorRed,
+    ActionId::ColorOrange,
+    ActionId::ColorYellow,
+    ActionId::ColorGreen,
+    ActionId::ColorBlue,
+    ActionId::ColorPurple,
+    ActionId::ColorGray,
+];
+/// Bare keys that pick a color in the format bar; 0 takes the color off.
+const COLOR_KEYS: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
 
 impl SelectionToolbarAction {
     pub const ALL: [Self; 6] = [Self::Bold, Self::Italic, Self::Strikethrough, Self::Highlight, Self::InlineCode, Self::Link];
 
-    pub const fn action_id(self) -> ActionId {
+    pub const fn action_id(self) -> Option<ActionId> {
         match self {
-            Self::Bold => ActionId::Bold,
-            Self::Italic => ActionId::Italic,
-            Self::Strikethrough => ActionId::Strikethrough,
-            Self::Highlight => ActionId::Highlight,
-            Self::InlineCode => ActionId::InlineCode,
-            Self::Link => ActionId::Link,
+            Self::Bold => Some(ActionId::Bold),
+            Self::Italic => Some(ActionId::Italic),
+            Self::Strikethrough => Some(ActionId::Strikethrough),
+            Self::Highlight => Some(ActionId::Highlight),
+            Self::InlineCode => Some(ActionId::InlineCode),
+            Self::Link => Some(ActionId::Link),
+            Self::Color(Some(c)) => Some(COLOR_ACTIONS[c as usize]),
+            Self::Color(None) => Some(ActionId::ColorNone),
+            Self::Clear => None,
         }
     }
 
     pub const fn group_break_before(self) -> bool {
-        matches!(self, Self::Highlight | Self::Link)
+        matches!(self, Self::Highlight | Self::Link | Self::Color(Some(0)) | Self::Clear)
     }
 
     pub const fn wrap_delims(self) -> Option<(&'static str, &'static str)> {
@@ -52,7 +73,7 @@ impl SelectionToolbarAction {
             Self::Strikethrough => Some(("~~", "~~")),
             Self::Highlight => Some(("==", "==")),
             Self::InlineCode => Some(("`", "`")),
-            Self::Link => None,
+            Self::Link | Self::Color(_) | Self::Clear => None,
         }
     }
 
@@ -64,14 +85,25 @@ impl SelectionToolbarAction {
             Self::Highlight => state.highlight,
             Self::InlineCode => state.code,
             Self::Link => state.link,
+            Self::Color(_) | Self::Clear => FormatSlotState::new(false, true),
         }
     }
+}
+
+/// What the toolbar is open for. It never outlives that selection.
+#[derive(Clone, PartialEq, Eq)]
+struct Shown {
+    target: Target,
+    sel: Range<usize>,
+    /// Opened by its shortcut: it also takes a bare caret, shows colors and reads single keys.
+    keys: bool,
 }
 
 /// Ephemeral UI state and single-pass format cache for the floating selection toolbar.
 #[derive(Default)]
 pub struct SelectionToolbarState {
-    dismissed_for: Option<(Target, Range<usize>)>,
+    shown: Option<Shown>,
+    last_color: u8,
     active_target: Option<Target>,
     pub(crate) entrance: Option<EnterAnim>,
     cached_formats: Option<(u64, Target, Range<usize>, Option<SelectionFormatState>)>,
@@ -81,7 +113,7 @@ pub struct SelectionToolbarState {
 
 impl SelectionToolbarState {
     pub fn reset(&mut self) {
-        self.dismissed_for = None;
+        self.shown = None;
         self.active_target = None;
         self.entrance = None;
         self.cached_formats = None;
@@ -96,33 +128,33 @@ impl SelectionToolbarState {
         self.last_formats = None;
     }
 
+    fn matching(&self, edit: Option<&Edit>) -> Option<&Shown> {
+        let e = edit?;
+        self.shown.as_ref().filter(|s| s.target == e.target && s.sel == e.sel && (s.keys || !e.sel.is_empty()))
+    }
+
     pub fn sync_selection(&mut self, edit: Option<&Edit>) {
-        let Some(e) = edit else {
-            self.dismissed_for = None;
-            self.clear_visible();
-            return;
-        };
-        if self.dismissed_for.as_ref().is_some_and(|(t, sel)| *t != e.target || *sel != e.sel) {
-            self.dismissed_for = None;
-        }
-        if e.sel.is_empty() {
-            self.dismissed_for = None;
+        if self.matching(edit).is_none() {
+            self.shown = None;
             self.clear_visible();
         }
     }
 
-    pub fn is_dismissed(&self, target: Target, sel: &Range<usize>) -> bool {
-        self.dismissed_for.as_ref().is_some_and(|(t, s)| *t == target && s == sel)
+    pub fn show(&mut self, edit: Option<&Edit>, keys: bool) {
+        self.shown = edit.map(|e| Shown { target: e.target, sel: e.sel.clone(), keys });
     }
 
-    pub fn dismiss_for_edit(&mut self, edit: Option<&Edit>) -> bool {
-        let Some(e) = edit.filter(|e| !e.sel.is_empty()) else {
-            let had = self.last_placement.is_some();
-            self.clear_visible();
-            return had;
-        };
-        let was_visible = self.last_placement.is_some() || !self.is_dismissed(e.target, &e.sel);
-        self.dismissed_for = Some((e.target, e.sel.clone()));
+    pub fn is_shown_for(&self, edit: &Edit) -> bool {
+        self.matching(Some(edit)).is_some()
+    }
+
+    pub fn set_last_color(&mut self, color: u8) {
+        self.last_color = color;
+    }
+
+    fn dismiss(&mut self) -> bool {
+        let was_visible = self.last_placement.is_some() || self.shown.is_some();
+        self.shown = None;
         self.clear_visible();
         was_visible
     }
@@ -153,21 +185,80 @@ impl NodePage {
     /// Dismiss the floating selection formatting toolbar if it is currently visible.
     /// Preserves active editor focus and text selection so a subsequent `Escape` exits to block selection.
     pub fn dismiss_selection_toolbar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.selection_toolbar.last_placement.is_none() {
+        self.selection_toolbar.sync_selection(self.edit.as_ref());
+        if !self.selection_toolbar.dismiss() {
             return false;
         }
-        self.selection_toolbar.dismiss_for_edit(self.edit.as_ref());
         cx.notify();
         true
+    }
+
+    /// Whether the toolbar is open for the current selection, and if so whether by its shortcut.
+    pub(super) fn toolbar_open(&self) -> Option<bool> {
+        self.selection_toolbar.matching(self.edit.as_ref()).map(|s| s.keys)
+    }
+
+    /// Formatting rewrites the selection's offsets: carry an open toolbar over to the new ones.
+    pub(super) fn keep_toolbar(&mut self, open: Option<bool>) {
+        if let Some(keys) = open {
+            self.selection_toolbar.show(self.edit.as_ref(), keys);
+        }
+    }
+
+    pub(super) fn toggle_format_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.toolbar_open() == Some(true) {
+            self.dismiss_selection_toolbar(window, cx);
+            return;
+        }
+        if !self.edit_allows_inline_formatting(cx) || self.math_bar.is_some() || self.capsule_panel.is_some() {
+            return;
+        }
+        self.close_inline();
+        self.popover.close();
+        self.selection_toolbar.show(self.edit.as_ref(), true);
+        self.follow_edit();
+        cx.notify();
+    }
+
+    /// A key typed while the format bar is open. Returns false for keys it has no use for.
+    pub(super) fn format_bar_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.toolbar_open() != Some(true) {
+            return false;
+        }
+        let action = match key {
+            "enter" => SelectionToolbarAction::Color(Some(self.selection_toolbar.last_color)),
+            "backspace" => SelectionToolbarAction::Clear,
+            // No color has these numbers; typing them would replace the selected text.
+            "8" | "9" => return true,
+            _ => match COLOR_KEYS.iter().position(|k| *k == key) {
+                Some(ix) => SelectionToolbarAction::Color((ix as u8).checked_sub(1)),
+                None => {
+                    // Typing goes on in the text.
+                    self.selection_toolbar.dismiss();
+                    return false;
+                }
+            },
+        };
+        self.run_color_or_clear(action, window, cx);
+        true
+    }
+
+    fn run_color_or_clear(&mut self, action: SelectionToolbarAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            // Unlike the menus, the bar names a color: picking it twice keeps it.
+            SelectionToolbarAction::Color(color) => self.apply_color(color, cx),
+            _ => self.clear_formatting(cx),
+        }
+        self.selection_toolbar.dismiss();
+        window.focus(&self.focus, cx);
+        cx.emit(PageEvent::StateInvalidated);
+        cx.notify();
     }
 
     /// Hide the floating selection formatting toolbar when the outline scrolls so anchored
     /// overlays never lag behind virtualized row frames or linger offscreen.
     pub(super) fn dismiss_selection_toolbar_on_scroll(&mut self) -> bool {
-        if self.selection_toolbar.last_placement.is_none() {
-            return false;
-        }
-        self.selection_toolbar.dismiss_for_edit(self.edit.as_ref())
+        self.selection_toolbar.last_placement.is_some() && self.selection_toolbar.dismiss()
     }
 
     // Only committed text participates: never apply a stale mouse click to a new IME
@@ -188,11 +279,7 @@ impl NodePage {
             && !cx.try_global::<ShellOverlayActive>().is_some_and(|g| g.0)
             && self.focus.is_focused(window)
             && self.edit.as_ref().is_some_and(|e| {
-                !e.sel.is_empty()
-                    && !e.selecting_with_mouse
-                    && e.marked.is_none()
-                    && e.preedit.is_none()
-                    && !self.selection_toolbar.is_dismissed(e.target, &e.sel)
+                self.selection_toolbar.is_shown_for(e) && !e.selecting_with_mouse && e.marked.is_none() && e.preedit.is_none()
             })
     }
 
@@ -205,7 +292,38 @@ impl NodePage {
             Target::Note(_) => &node.note,
         };
         let rev = tree.revision();
+        if sel.is_empty() {
+            return Some((rev, self.caret_formats(raw, sel.start)));
+        }
         self.selection_toolbar.formats_for(rev, target, sel, raw).map(|f| (rev, f))
+    }
+
+    fn caret_formats(&self, raw: &str, at: usize) -> SelectionFormatState {
+        let styles = self.caret_styles(raw).0;
+        let slot = |open: &'static str| {
+            let active = styles.iter().any(|s| s.0 == open);
+            FormatSlotState::new(active, active || rich_edit::toggle_at_caret(raw, at, (open, open)) != CaretToggle::Refused)
+        };
+        SelectionFormatState {
+            bold: slot("**"),
+            italic: slot("*"),
+            strikethrough: slot("~~"),
+            highlight: slot("=="),
+            code: slot("`"),
+            link: FormatSlotState::new(false, true),
+        }
+    }
+
+    /// The color of the whole selection, or of the text typed next. `None` when it is mixed.
+    fn current_color(&self, cx: &App) -> Option<Option<u8>> {
+        let sel = self.edit.as_ref()?.sel.clone();
+        let raw = self.edit_text(cx);
+        if sel.is_empty() {
+            return Some(self.caret_styles(&raw).1);
+        }
+        let colors = flowie_core::markup::colors_in(&raw, sel);
+        let first = *colors.first()?;
+        colors.iter().all(|c| *c == first).then_some(first)
     }
 
     pub fn apply_selection_toolbar_action(&mut self, action: SelectionToolbarAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,6 +337,10 @@ impl NodePage {
             return;
         }
 
+        if matches!(action, SelectionToolbarAction::Color(_) | SelectionToolbarAction::Clear) {
+            self.run_color_or_clear(action, window, cx);
+            return;
+        }
         if let Some((open, close)) = action.wrap_delims() {
             self.wrap(open, close, cx);
             window.focus(&self.focus, cx);
@@ -227,6 +349,27 @@ impl NodePage {
         }
         self.selection_toolbar.sync_selection(self.edit.as_ref());
         cx.emit(PageEvent::StateInvalidated);
+    }
+
+    /// Bounds of the selected text on its first and last visual lines, or of a bare caret.
+    fn selection_lines(&self, sel: &Range<usize>, cx: &App) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let map = self.edit_map(cx);
+        let layout = self.edit.as_ref()?.layout.as_ref()?;
+        if sel.is_empty() {
+            let (at, line_height) = layout.position_for_raw(sel.start, &map)?;
+            let caret = Bounds::new(at, size(px(1.), line_height));
+            return Some((caret, caret));
+        }
+        let all = layout.selection_bounds(sel, &map)?;
+        let raw = self.edit_text(cx);
+        let line = |range: Range<usize>| if range.is_empty() { None } else { layout.selection_bounds(&range, &map) };
+        let first = line(sel.start..layout.visual_line_edge(&raw, sel.start, &map, true).min(sel.end)).unwrap_or(all);
+        let last = line(layout.visual_line_edge(&raw, sel.end, &map, false).max(sel.start)..sel.end).unwrap_or(all);
+        // Keep the full height even where an edge lands on the neighbouring line.
+        Some((
+            Bounds::new(point(first.left(), all.top()), size(first.size.width, first.size.height)),
+            Bounds::new(point(last.left(), all.bottom() - last.size.height), size(last.size.width, last.size.height)),
+        ))
     }
 
     pub(super) fn render_selection_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -260,11 +403,16 @@ impl NodePage {
             return None;
         };
 
+        let keys = self.toolbar_open() == Some(true);
+        let color = if keys { self.current_color(cx) } else { None };
         let theme = cx.theme();
         let items: Vec<SelectionToolbarItem<SelectionToolbarAction>> = {
             let cfg = self.config.read(cx).config();
+            let colors = (0..COLOR_ACTIONS.len() as u8).map(Some).chain([None]).map(SelectionToolbarAction::Color);
+            let extra = colors.chain([SelectionToolbarAction::Clear]).filter(|_| keys);
             SelectionToolbarAction::ALL
                 .into_iter()
+                .chain(extra)
                 .enumerate()
                 .map(|(ix, act)| {
                     let action_id = act.action_id();
@@ -272,10 +420,21 @@ impl NodePage {
                     SelectionToolbarItem {
                         id: ("selection-toolbar-btn", ix).into(),
                         token: act,
-                        icon: action_id.icon(),
-                        label: action_id.label().into(),
-                        shortcut: keymap::primary_key_for_action(action_id, cfg),
-                        active: slot.active,
+                        icon: match (act, action_id) {
+                            (SelectionToolbarAction::Color(None), _) => VisualIcon::Svg("circle"),
+                            (_, Some(id)) => id.icon(),
+                            _ => VisualIcon::Svg("eraser"),
+                        },
+                        label: action_id.map_or_else(|| t!("menu.format.clear").to_string(), |id| id.label().to_string()).into(),
+                        shortcut: match act {
+                            SelectionToolbarAction::Clear => Some("⌫".into()),
+                            _ => action_id.and_then(|id| keymap::primary_key_for_action(id, cfg)),
+                        },
+                        key: match act {
+                            SelectionToolbarAction::Color(c) => Some(COLOR_KEYS[c.map_or(0, |c| c as usize + 1)]),
+                            _ => None,
+                        },
+                        active: slot.active || matches!(act, SelectionToolbarAction::Color(c) if c.is_some() && color == Some(c)),
                         enabled: slot.enabled,
                         group_break_before: act.group_break_before(),
                     }
@@ -285,11 +444,7 @@ impl NodePage {
         let metrics = SelectionToolbarMetrics::compute(theme.ui_scale, &items);
 
         let placement = if layout_rev == Some(revision) {
-            let sel_bounds = {
-                let map = self.edit_map(cx);
-                self.edit.as_ref().and_then(|e| e.layout.as_ref()).and_then(|layout| layout.selection_bounds(&sel, &map))
-            };
-            let Some(sel_bounds) = sel_bounds else {
+            let Some((first, last)) = self.selection_lines(&sel, cx) else {
                 self.selection_toolbar.clear_visible();
                 return None;
             };
@@ -297,7 +452,7 @@ impl NodePage {
             let list_vp = self.list.viewport_bounds();
             let (safe_top, safe_bottom) =
                 if list_vp.size.height > px(0.) { (list_vp.top(), list_vp.bottom()) } else { (px(0.), viewport.height) };
-            SelectionToolbarPlacement::resolve(sel_bounds, viewport, safe_top, safe_bottom, metrics.size)
+            SelectionToolbarPlacement::resolve_lines(first, last, viewport, safe_top, safe_bottom, metrics.size)
         } else if self.selection_toolbar.active_target == Some(target) {
             // Keep the bar steady for the single frame between an in-place format toggle and `on_painted`.
             self.selection_toolbar.last_placement
@@ -365,11 +520,17 @@ mod tests {
         cx.simulate_resize(size(px(960.), px(700.)));
         cx.run_until_parked();
 
-        // Start a reversed selection. Its first painted frame should be followed by an
-        // anchored toolbar, without another mouse event to force a refresh.
+        // Extending a selection from the keyboard never brings the toolbar up. Releasing the
+        // mouse on one does, on the next frame.
         page.update_in(cx, |p, window, cx| {
             p.start_edit(Target::Text(row), "中文".len(), window, cx);
             p.move_caret(0, true, cx);
+        });
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.selection_toolbar.last_placement.is_none());
+            p.edit.as_mut().unwrap().selecting_with_mouse = true;
+            p.finish_edit_pointer_selection(false, window, cx);
         });
         cx.run_until_parked();
         let bold = page.read_with(cx, |p, app| {

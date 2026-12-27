@@ -386,6 +386,10 @@ impl TextField {
         self.caret()
     }
 
+    pub fn set_caret(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.move_caret(offset, false, cx);
+    }
+
     pub fn selection(&self) -> Range<usize> {
         self.sel.clone()
     }

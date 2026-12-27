@@ -449,6 +449,51 @@ pub enum CaretToggle {
 
 /// Toggle a style at a bare caret without writing empty markers into the text.
 pub fn toggle_at_caret(raw: &str, pos: usize, style: StyleMarkers) -> CaretToggle {
+    restyle_at_caret(raw, pos, |wanted| match wanted.iter().position(|open| open == style.0) {
+        Some(ix) => {
+            wanted.remove(ix);
+        }
+        None => wanted.push(style.0.to_string()),
+    })
+}
+
+fn color_marker(color: u8) -> Option<String> {
+    markup::COLORS.get(color as usize).map(|name| format!("{{{name}}}"))
+}
+
+/// Give the caret `color` (`None` for no color) without writing empty markers.
+pub fn color_at_caret(raw: &str, pos: usize, color: Option<u8>) -> CaretToggle {
+    restyle_at_caret(raw, pos, |wanted| {
+        wanted.retain(|open| !open.starts_with('{'));
+        wanted.extend(color.and_then(color_marker));
+    })
+}
+
+/// Take every style and color off the caret.
+pub fn plain_at_caret(raw: &str, pos: usize) -> CaretToggle {
+    restyle_at_caret(raw, pos, |wanted| {
+        wanted.retain(|open| !open.starts_with('{') && !CARET_STYLES.iter().any(|style| style.0 == open.as_str()));
+    })
+}
+
+/// The styles and color text typed at `pos` would take.
+pub fn styles_at_caret(raw: &str, pos: usize) -> (Vec<StyleMarkers>, Option<u8>) {
+    if !has_potential_markup(raw) {
+        return (Vec::new(), None);
+    }
+    let parsed = markup::parse_markup(raw);
+    let around: Vec<&str> = parsed
+        .spans
+        .iter()
+        .filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape)
+        .filter(|sp| inner_range(sp).start <= pos && pos <= inner_range(sp).end)
+        .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] })
+        .collect();
+    let color = (0..markup::COLORS.len() as u8).find(|&c| color_marker(c).is_some_and(|m| around.contains(&m.as_str())));
+    (CARET_STYLES.into_iter().filter(|style| around.contains(&style.0)).collect(), color)
+}
+
+fn restyle_at_caret(raw: &str, pos: usize, change: impl FnOnce(&mut Vec<String>)) -> CaretToggle {
     if !has_potential_markup(raw) {
         return CaretToggle::Pending;
     }
@@ -456,25 +501,18 @@ pub fn toggle_at_caret(raw: &str, pos: usize, style: StyleMarkers) -> CaretToggl
     let parsed = markup::parse_markup(raw);
     let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape).collect();
     // The opening markers around an offset, `_` counted as `*`.
-    let around = |at: usize| -> Vec<&str> {
-        let mut open: Vec<&str> = spans
+    let around = |at: usize| -> Vec<String> {
+        let mut open: Vec<String> = spans
             .iter()
             .filter(|sp| inner_range(sp).start <= at && at <= inner_range(sp).end)
-            .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] })
+            .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] }.to_string())
             .collect();
         open.sort_unstable();
         open
     };
     let mut wanted = around(pos);
-    match wanted.iter().position(|open| *open == style.0) {
-        Some(ix) => {
-            wanted.remove(ix);
-        }
-        None => {
-            wanted.push(style.0);
-            wanted.sort_unstable();
-        }
-    }
+    change(&mut wanted);
+    wanted.sort_unstable();
     let step = spans
         .iter()
         .flat_map(|sp| sp.markers())
@@ -516,6 +554,50 @@ pub fn insert_styled(raw: &str, pos: usize, new: &str, styles: &[StyleMarkers]) 
     }
     edit.inserted_range = range;
     edit
+}
+
+/// Color text just inserted at `range`. Code can't hold color markers, so they go around it.
+/// Returns the new text and where the caret after `range` now is.
+pub fn color_inserted(raw: &str, range: Range<usize>, color: Option<u8>) -> (String, usize) {
+    let recolored = markup::recolor(raw, normalize_color_range(raw, range.clone()), color);
+    let caret = recolored.map(range.end);
+    (recolored.text, caret)
+}
+
+/// Take bold, italic, strikethrough, highlight, code and color off `sel`. Links and formulas stay.
+/// Returns the new text and selection.
+pub fn clear_styles(raw: &str, sel: Range<usize>) -> (String, Range<usize>) {
+    let mut text = raw.to_string();
+    let mut sel = sel;
+    let plain = markup::plain_text(raw);
+    for (open, close) in CARET_STYLES {
+        // A partly styled selection becomes fully styled first, then plain.
+        for _ in 0..2 {
+            let styled = markup::parse_markup(&text)
+                .spans
+                .iter()
+                .any(|sp| span_matches(&text, sp, open) && inner_range(sp).start < sel.end && sel.start < inner_range(sp).end);
+            if !styled {
+                break;
+            }
+            let edit = rich_toggle_wrap(&text, sel.clone(), open, close);
+            let next = edit.apply(&text);
+            if markup::plain_text(&next) != plain {
+                break;
+            }
+            text = next;
+            sel = edit.sel;
+        }
+    }
+    if markup::colors_in(&text, sel.clone()).iter().any(Option::is_some) {
+        let recolored = markup::recolor(&text, normalize_color_range(&text, sel), None);
+        return (recolored.text, recolored.range);
+    }
+    (text, sel)
+}
+
+fn span_matches(raw: &str, span: &Span, open: &str) -> bool {
+    span.close.is_some() && (&raw[span.open.clone()] == open || (open == "*" && &raw[span.open.clone()] == "_"))
 }
 
 /// Where a space typed at the end of italic text goes: past the closing marker, because `*a *`
@@ -1008,6 +1090,48 @@ mod tests {
         assert_eq!(italic_space_exit("**ab**", 4), None);
         assert_eq!(style_exit("a **b** c", &(4..5)), Some(7));
         assert_eq!(style_exit("**a**b**c**", &(5..6)), None);
+    }
+
+    #[test]
+    fn caret_colors_step_or_wait_and_wrap_what_is_typed() {
+        use CaretToggle::{Pending, Refused, Step};
+        for (raw, pos, color, expected) in [
+            ("plain", 2, Some(0), Pending),
+            ("{red}ab{/}", 7, None, Step(10)),
+            ("{red}ab{/}", 0, Some(0), Step(5)),
+            ("{red}ab{/}", 7, Some(4), Pending),
+            ("{red}ab{/}", 6, None, Pending),
+            ("`ab`", 2, Some(0), Refused),
+        ] {
+            assert_eq!(color_at_caret(raw, pos, color), expected, "{raw:?} at {pos} with {color:?}");
+        }
+        for (raw, range, color, text, caret) in [
+            ("a b", 2..3, Some(0), "a {red}b{/}", 8),
+            ("**ab**", 2..4, Some(4), "{blue}**ab**{/}", 10),
+            ("`ab`", 1..3, Some(0), "{red}`ab`{/}", 8),
+            ("{red}abc{/}", 6..7, None, "{red}a{/}b{red}c{/}", 10),
+        ] {
+            assert_eq!(color_inserted(raw, range, color), (text.to_string(), caret), "{raw:?}");
+        }
+        assert_eq!(plain_at_caret("**{red}ab{/}**", 9), Step(14));
+        assert_eq!(styles_at_caret("**{red}ab{/}**", 9), (vec![BOLD], Some(0)));
+        assert_eq!(styles_at_caret("**ab** c", 7), (vec![], None));
+    }
+
+    #[test]
+    fn clearing_styles_keeps_the_letters_links_and_formulas() {
+        for (raw, sel, text, kept) in [
+            ("**ab** cd", 2..4, "ab cd", "ab"),
+            ("a **b** c", 0..9, "a b c", "a b c"),
+            ("**abcd**", 4..6, "**ab**cd", "cd"),
+            ("**{red}==ab=={/}**", 9..11, "ab", "ab"),
+            ("{red}ab{/} cd", 0..13, "ab cd", "ab cd"),
+            ("**[a](https://x.org)** $x^2$", 0..28, "[a](https://x.org) $x^2$", "[a](https://x.org) $x^2$"),
+            ("plain", 0..5, "plain", "plain"),
+        ] {
+            let (out, sel) = clear_styles(raw, sel);
+            assert_eq!((out.as_str(), &out[sel]), (text, kept), "{raw:?}");
+        }
     }
 
     #[test]

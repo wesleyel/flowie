@@ -1,10 +1,10 @@
-//! Compact bottom-docked LaTeX bar for in-place formula editing (`flowie-ui`).
+//! Compact LaTeX bar beside the formula for in-place formula editing (`flowie-ui`).
 
 use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::*, px, AnyElement, App, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, TextRun, Window,
+    anchored, div, point, prelude::*, px, AnyElement, App, Bounds, Entity, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollHandle, SharedString, TextRun, Window,
 };
 
 use crate::command_schema::DispatchTarget;
@@ -21,13 +21,46 @@ pub type MathBarActionGuard = Rc<dyn Fn(&FocusHandle, &DispatchTarget, &mut Wind
 /// Optional right-click context menu trigger anchored on mouse position.
 pub type MathBarContextMenuCallback = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
-/// Pure UI view model for the compact bottom LaTeX editor bar.
+/// Where the edited formula is on screen, in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MathBarAnchor {
+    pub left: Pixels,
+    pub top: Pixels,
+    pub bottom: Pixels,
+    pub pane: Bounds<Pixels>,
+}
+
+impl MathBarAnchor {
+    /// Top-left corner of a bar of `width` x `height` below the formula, or above it where there
+    /// is no room, and whether it is above. `None` when neither fits or the formula is scrolled
+    /// out of the pane: the bar then docks at the bottom.
+    pub fn place(&self, width: Pixels, height: Pixels, gap: Pixels) -> Option<(Point<Pixels>, bool)> {
+        let edge = px(8.);
+        if self.bottom <= self.pane.top() || self.top >= self.pane.bottom() {
+            return None;
+        }
+        let x = self.left.min(self.pane.right() - edge - width).max(self.pane.left() + edge).round();
+        let below = (self.bottom + gap).round();
+        let above = (self.top - gap - height).round();
+        if below >= self.pane.top() && below + height <= self.pane.bottom() - edge {
+            Some((point(x, below), false))
+        } else if above >= self.pane.top() + edge {
+            Some((point(x, above), true))
+        } else {
+            None
+        }
+    }
+}
+
+/// Pure UI view model for the compact LaTeX editor bar.
 pub struct MathBarProps {
     pub field: Entity<TextField>,
     pub display: bool,
     pub available_width: Pixels,
     pub viewport_height: Pixels,
     pub status: Option<(bool, SharedString)>,
+    /// `None` docks the bar at the bottom of the pane.
+    pub anchor: Option<MathBarAnchor>,
     pub on_action_guard: Option<MathBarActionGuard>,
     pub on_context_menu: Option<MathBarContextMenuCallback>,
 }
@@ -95,7 +128,7 @@ fn sync_scroll_to_caret(caret_y: Option<(Pixels, Pixels)>, max_height: Pixels, s
     }
 }
 
-/// Render the centered bottom compact LaTeX bar inside the content viewport.
+/// Render the compact LaTeX bar beside its formula, or centered at the bottom of the pane.
 pub fn math_bar(props: MathBarProps, scroll: &ScrollHandle, motion: MotionFrame, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (raw_text, placeholder, focus_handle, caret_y) = {
@@ -149,9 +182,18 @@ pub fn math_bar(props: MathBarProps, scroll: &ScrollHandle, motion: MotionFrame,
     let pad_x = px((10. * theme.ui_scale).round());
     let pad_y = px((6. * theme.ui_scale).round());
     let ctx_cb = props.on_context_menu;
+    let gap = px((4. * theme.ui_scale).round());
+    // The field's height comes from the last frame; before the first one it is a single line.
+    let field_h = match scroll.bounds().size.height {
+        h if h > px(0.) => h,
+        _ => (theme.font_size.body * 1.6).round(),
+    };
+    let status_h = if props.status.is_some() { gap + (theme.font_size.caption * 1.6).round() } else { px(0.) };
+    let place = props.anchor.and_then(|a| a.place(metrics.width, field_h + pad_y * 2. + px(2.) + status_h, gap));
+    let axis = if place.is_some_and(|(_, above)| above) { MotionAxis::YDown } else { MotionAxis::YUp };
 
     let card = Popover::new("math-bar")
-        .motion(motion, MotionAxis::YUp)
+        .motion(motion, axis)
         .w(metrics.width)
         .px(pad_x)
         .py(pad_y)
@@ -183,6 +225,10 @@ pub fn math_bar(props: MathBarProps, scroll: &ScrollHandle, motion: MotionFrame,
                 }),
         );
 
+    if let Some((at, _)) = place {
+        return anchored().position(at).child(card).into_any_element();
+    }
+
     // Non-blocking overlay wrapper at the bottom-center of the outline pane (never crossing the sidebar).
     div()
         .absolute()
@@ -198,6 +244,20 @@ pub fn math_bar(props: MathBarProps, scroll: &ScrollHandle, motion: MotionFrame,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn math_bar_sits_by_its_formula_and_docks_when_it_cannot() {
+        let pane = Bounds::new(point(px(200.), px(50.)), gpui::size(px(600.), px(500.)));
+        let at = |left: f32, top: f32| MathBarAnchor { left: px(left), top: px(top), bottom: px(top + 24.), pane };
+        let place = |a: MathBarAnchor| a.place(px(240.), px(40.), px(4.));
+        assert_eq!(place(at(300., 100.)), Some((point(px(300.), px(128.)), false)));
+        assert_eq!(place(at(780., 100.)), Some((point(px(552.), px(128.)), false)), "stays in the pane");
+        assert_eq!(place(at(300., 510.)), Some((point(px(300.), px(466.)), true)), "no room below");
+        assert_eq!(place(at(300., 10.)), None, "scrolled out above");
+        assert_eq!(place(at(300., 560.)), None, "scrolled out below");
+        let tall = MathBarAnchor { left: px(300.), top: px(60.), bottom: px(540.), pane };
+        assert_eq!(place(tall), None, "the formula fills the pane");
+    }
 
     #[test]
     fn math_bar_width_grows_before_wrapping_and_respects_narrow_windows() {

@@ -15,7 +15,7 @@ use crate::actions::icons;
 use crate::page::PageEvent;
 use flowie_ui::command_schema::DispatchTarget;
 use flowie_ui::components::menu::reading::{MenuCursor, ReadingItem, ReadingMenu, ReadingMenuDock, ReadingMenuIntent};
-use flowie_ui::components::outline::math_bar::{math_bar, MathBarMetrics, MathBarProps};
+use flowie_ui::components::outline::math_bar::{math_bar, MathBarAnchor, MathBarMetrics, MathBarProps};
 use flowie_ui::components::outline::popover::recovery_code_label;
 use flowie_ui::components::{TextField, TextFieldEvent, VisualIcon};
 use flowie_ui::i18n::t;
@@ -26,7 +26,7 @@ use flowie_ui::ui::theme::ActiveTheme;
 use super::capsule::error_text;
 use super::{NodePage, Target};
 
-/// Active compact bottom LaTeX editor state for an existing or brand-new math capsule.
+/// Active compact LaTeX editor state for an existing or brand-new math capsule.
 pub struct MathBar {
     pub capsule: CapsuleSpan,
     // Undo, sync or a mirror retarget can invalidate byte offsets without changing the row id.
@@ -43,7 +43,7 @@ pub struct MathBar {
     pub live_warning: Option<SharedString>,
     pub commit_error: Option<(CapsuleError, SharedString)>,
     pub(crate) entrance: EnterAnim,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 /// Right-click context menu action for a rendered math capsule or active math bar.
@@ -142,7 +142,7 @@ impl NodePage {
         Some((bar.capsule.raw_range.clone(), border, bg))
     }
 
-    /// True when typing a literal single `$` in the bullet editor should enter the bottom math bar.
+    /// True when typing a literal single `$` in the bullet editor should enter the math bar.
     pub(super) fn should_trigger_math_bar_on_dollar(&self, range_utf16: Option<&Range<usize>>, raw_range: &Range<usize>, cx: &App) -> bool {
         if self.reading_mode || !self.edit_allows_inline_formatting(cx) {
             return false;
@@ -188,7 +188,7 @@ impl NodePage {
         self.refresh_math_bar_preview(cx);
     }
 
-    /// Open an existing math capsule in the bottom LaTeX bar (displaying live preview in place).
+    /// Open an existing math capsule in the LaTeX bar (displaying live preview in place).
     pub fn open_math_bar(&mut self, cap: CapsuleSpan, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading_mode {
             return;
@@ -197,7 +197,7 @@ impl NodePage {
         self.open_math_bar_inner(cap.target, cap.raw_range, source, display, false, false, window, cx);
     }
 
-    /// Open the bottom LaTeX bar to create a new formula at `replace_range` without mutating the bullet until confirm.
+    /// Open the LaTeX bar to create a new formula at `replace_range` without mutating the bullet until confirm.
     pub fn open_new_math_bar(
         &mut self,
         display: bool,
@@ -266,7 +266,7 @@ impl NodePage {
         let initial_value = source.clone();
         let field = cx.new(|cx| {
             let field_id = cx.entity_id();
-            let mut tf = TextField::new(cx)
+            let tf = TextField::new(cx)
                 .with_id("math-bar-field")
                 .with_text(initial_value)
                 .with_embedded(true)
@@ -306,9 +306,6 @@ impl NodePage {
                         });
                     });
                 });
-            if !is_new {
-                tf.select_all_text(cx);
-            }
             tf.focus(window, cx);
             tf
         });
@@ -317,6 +314,27 @@ impl NodePage {
             if matches!(ev, TextFieldEvent::Changed(_)) {
                 this.refresh_math_bar_preview(cx);
             }
+        });
+
+        // GPUI resolves Outline's Tab binding before the field sees the key.
+        let page = cx.weak_entity();
+        let tab = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            if key.key != "tab" || mods.platform || mods.control || mods.alt || mods.function || window.has_pending_keystrokes() {
+                return;
+            }
+            let Some(page) = page.upgrade() else { return };
+            let Some(field) = page.read(cx).math_bar.as_ref().map(|bar| bar.field.clone()) else { return };
+            if !field.read(cx).is_focused(window) || field.read(cx).is_composing() {
+                return;
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            field.update(cx, |f, cx| {
+                let to = flowie_editor::math_context::bracket_stop(f.text(), f.caret_offset(), mods.shift);
+                f.set_caret(to, cx);
+            });
         });
 
         self.math_bar = Some(MathBar {
@@ -334,7 +352,7 @@ impl NodePage {
             live_warning: None,
             commit_error: None,
             entrance: EnterAnim::start(cx),
-            _sub: sub,
+            _subs: [sub, tab],
         });
         self.refresh_math_bar_preview(cx);
         self.follow_edit();
@@ -415,7 +433,7 @@ impl NodePage {
         cx.notify();
     }
 
-    /// Commit the bottom math bar's draft in ONE undo step, returning focus and caret directly after the capsule.
+    /// Commit the math bar's draft in ONE undo step, returning focus and caret directly after the capsule.
     pub fn commit_math_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut bar) = self.math_bar.take() else { return };
         self.math_menu = None;
@@ -459,7 +477,7 @@ impl NodePage {
         cx.notify();
     }
 
-    /// Cancel the bottom math bar without mutating the bullet, restoring pre-edit selection/caret and focus.
+    /// Cancel the math bar without mutating the bullet, restoring pre-edit selection/caret and focus.
     pub fn cancel_math_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(bar) = self.math_bar.take() else {
             return false;
@@ -606,6 +624,23 @@ impl NodePage {
         cx.notify();
     }
 
+    /// Where the edited formula was last painted. `None` while its row is not laid out.
+    pub(super) fn math_bar_anchor(&self, cx: &App) -> Option<MathBarAnchor> {
+        let bar = self.math_bar.as_ref()?;
+        let row = self.list.bounds_for_item(self.list_item(bar.capsule.target.node())?)?;
+        let edit = self.edit.as_ref()?;
+        // A row that left the screen keeps its old layout.
+        edit.bounds.filter(|b| b.bottom() >= row.top() - px(4.) && b.top() <= row.bottom() + px(4.))?;
+        let layout = edit.layout.as_ref()?;
+        let start = bar.capsule.raw_range.start;
+        let (left, top, bottom) = layout.math_anchor_bounds(start).or_else(|| {
+            let (pos, line_height) = layout.position_for_raw(start, &self.edit_map(cx))?;
+            Some((pos.x, pos.y, pos.y + line_height))
+        })?;
+        // Line up with the outline drawn around the formula.
+        Some(MathBarAnchor { left: left - px(3.), top, bottom, pane: self.list.viewport_bounds() })
+    }
+
     pub(super) fn render_math_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let col_w = px(self.content_width(window, cx));
         let pane_w = self.list.viewport_bounds().size.width;
@@ -614,6 +649,7 @@ impl NodePage {
         let ui_scale = cx.theme().ui_scale;
         let page = cx.entity();
         let stale = !self.math_anchor_matches(self.math_bar.as_ref()?, cx);
+        let anchor = if stale { None } else { self.math_bar_anchor(cx) };
         let bar = self.math_bar.as_mut()?;
         let status = if stale {
             Some((true, t!("capsule.error.formula_stale").into()))
@@ -645,6 +681,7 @@ impl NodePage {
                 available_width: avail_w,
                 viewport_height: avail_h,
                 status,
+                anchor,
                 on_action_guard: Some(guard),
                 on_context_menu: Some(on_context_menu),
             },

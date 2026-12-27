@@ -82,6 +82,7 @@ impl NodePage {
         let was_drag = if let Some(e) = self.edit.as_mut() {
             let drag = e.selecting_with_mouse && e.mouse_dragged;
             if e.selecting_with_mouse && !e.sel.is_empty() {
+                self.selection_toolbar.show(Some(e), false);
                 cx.notify();
             }
             e.selecting_with_mouse = false;
@@ -147,17 +148,29 @@ impl NodePage {
     }
 
     /// Styles waiting for text at the caret, while it and `text` are as they were.
-    fn pending_styles(&self, text: &str) -> &[StyleMarkers] {
-        self.edit
-            .as_ref()
-            .filter(|e| e.sel.is_empty() && e.preedit.is_none())
-            .and_then(|e| e.pending.as_ref().filter(|p| p.at == e.sel.start && p.text == text))
-            .map_or(&[], |p| &p.styles)
+    pub(super) fn pending_styles(&self, text: &str) -> Option<&PendingStyles> {
+        let e = self.edit.as_ref().filter(|e| e.sel.is_empty() && e.preedit.is_none())?;
+        e.pending.as_ref().filter(|p| p.at == e.sel.start && p.text == text)
+    }
+
+    /// The pending styles to change, or none yet for `text`.
+    fn take_pending(&self, text: String) -> PendingStyles {
+        let at = self.edit.as_ref().map_or(0, |e| e.sel.start);
+        self.pending_styles(&text).cloned().unwrap_or(PendingStyles { at, text, styles: Vec::new(), color: None })
+    }
+
+    fn set_pending(&mut self, pending: PendingStyles, cx: &mut Context<Self>) {
+        if let Some(e) = self.edit.as_mut() {
+            e.pending = (!pending.is_empty()).then_some(pending);
+        }
+        self.close_inline();
+        self.reveal_input_caret = true;
+        cx.notify();
     }
 
     pub(super) fn caret_foot(&self, map: &EditMap, cx: &App) -> CaretFoot {
         let Some(e) = self.edit.as_ref().filter(|e| e.sel.is_empty() && !self.is_composing()) else { return CaretFoot::None };
-        if e.pending.is_some() && !self.pending_styles(self.input_text(cx)).is_empty() {
+        if e.pending.is_some() && self.pending_styles(self.input_text(cx)).is_some() {
             return CaretFoot::Both;
         }
         map.caret_foot(e.sel.start)
@@ -461,11 +474,12 @@ impl NodePage {
             return;
         }
         let types = !is_code && !composing && !line_break && final_sel.is_none() && range.is_empty() && !new.contains('\n');
-        let mut styles = if types { self.pending_styles(&old).to_vec() } else { Vec::new() };
+        let pending = if types { self.pending_styles(&old).cloned() } else { None };
+        let (mut styles, color) = pending.map_or((Vec::new(), None), |p| (p.styles, p.color));
         // Spaces have no visible style: they pass by the markers, and the next letter takes it.
         let spaces = types && !new.is_empty() && new.trim().is_empty();
         let mut range = range;
-        if spaces && styles.is_empty() {
+        if spaces && styles.is_empty() && color.is_none() {
             if let Some(exit) = rich_edit::italic_space_exit(&old, range.start) {
                 range = exit..exit;
                 styles = vec![("*", "*")];
@@ -476,8 +490,14 @@ impl NodePage {
         } else {
             rich_edit::insert_styled(&old, range.start, &new, &styles)
         };
-        let text = rich_edit.text;
-        let inserted_range = rich_edit.inserted_range;
+        let mut text = rich_edit.text;
+        let mut inserted_range = rich_edit.inserted_range;
+        if let Some(color) = color.filter(|_| !spaces && !new.is_empty()) {
+            let len = inserted_range.len();
+            let (colored, caret) = rich_edit::color_inserted(&text, inserted_range, color);
+            text = colored;
+            inserted_range = caret.saturating_sub(len)..caret;
+        }
         let caret = inserted_range.end;
         let sel = match final_sel {
             Some(sel) => {
@@ -491,7 +511,8 @@ impl NodePage {
             e.formatted = None;
             // Styles outlive a composition in case it is cancelled.
             if !mark {
-                e.pending = (spaces && !styles.is_empty()).then(|| PendingStyles { at: caret, text: text.clone(), styles });
+                let waits = spaces && (!styles.is_empty() || color.is_some());
+                e.pending = waits.then(|| PendingStyles { at: caret, text: text.clone(), styles, color });
             }
         }
 
@@ -1165,6 +1186,12 @@ impl NodePage {
     }
 
     pub fn wrap(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
+        let toolbar = self.toolbar_open();
+        self.toggle_wrap(open, close, cx);
+        self.keep_toolbar(toolbar);
+    }
+
+    fn toggle_wrap(&mut self, open: &str, close: &str, cx: &mut Context<Self>) {
         if !self.edit_allows_inline_formatting(cx) {
             return;
         }
@@ -1207,23 +1234,91 @@ impl NodePage {
     fn toggle_caret_style(&mut self, style: StyleMarkers, cx: &mut Context<Self>) {
         self.commit_composition(cx);
         self.seal_history(cx);
-        let text = self.edit_text(cx);
-        let mut styles = self.pending_styles(&text).to_vec();
-        let Some(e) = self.edit.as_mut() else { return };
-        let at = e.sel.start;
-        if let Some(ix) = styles.iter().position(|s| *s == style) {
-            styles.remove(ix);
+        let mut pending = self.take_pending(self.edit_text(cx));
+        if let Some(ix) = pending.styles.iter().position(|s| *s == style) {
+            pending.styles.remove(ix);
         } else {
-            match rich_edit::toggle_at_caret(&text, at, style) {
-                CaretToggle::Step(to) if styles.is_empty() => e.sel = to..to,
+            match rich_edit::toggle_at_caret(&pending.text, pending.at, style) {
+                CaretToggle::Step(to) if pending.is_empty() => self.place_caret(to),
                 CaretToggle::Refused => return,
-                _ => styles.push(style),
+                _ => pending.styles.push(style),
             }
         }
-        e.pending = (!styles.is_empty()).then_some(PendingStyles { at, text, styles });
-        self.close_inline();
-        self.reveal_input_caret = true;
-        cx.notify();
+        self.set_pending(pending, cx);
+    }
+
+    fn place_caret(&mut self, to: usize) {
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = to..to;
+            e.reversed = false;
+        }
+    }
+
+    /// The styles and color the next typed letter takes.
+    pub(super) fn caret_styles(&self, text: &str) -> (Vec<StyleMarkers>, Option<u8>) {
+        let at = self.edit.as_ref().map_or(0, |e| e.sel.start);
+        let (mut styles, mut color) = rich_edit::styles_at_caret(text, at);
+        if let Some(p) = self.pending_styles(text) {
+            for style in &p.styles {
+                match styles.iter().position(|s| s == style) {
+                    Some(ix) => {
+                        styles.remove(ix);
+                    }
+                    None => styles.push(*style),
+                }
+            }
+            color = p.color.unwrap_or(color);
+        }
+        (styles, color)
+    }
+
+    /// Color at a bare caret: it applies to the text typed next, never to the whole bullet.
+    pub(super) fn set_caret_color(&mut self, color: Option<u8>, cx: &mut Context<Self>) {
+        self.commit_composition(cx);
+        self.seal_history(cx);
+        if let Some(c) = color {
+            self.selection_toolbar.set_last_color(c);
+        }
+        let mut pending = self.take_pending(self.edit_text(cx));
+        pending.color = None;
+        if rich_edit::styles_at_caret(&pending.text, pending.at).1 != color {
+            match rich_edit::color_at_caret(&pending.text, pending.at, color) {
+                CaretToggle::Step(to) if pending.is_empty() => self.place_caret(to),
+                CaretToggle::Refused => return,
+                _ => pending.color = Some(color),
+            }
+        }
+        self.set_pending(pending, cx);
+    }
+
+    /// Take every style off the selected text, or off the text typed next.
+    pub(super) fn clear_formatting(&mut self, cx: &mut Context<Self>) {
+        if !self.edit_allows_inline_formatting(cx) {
+            return;
+        }
+        self.commit_composition(cx);
+        let text = self.edit_text(cx);
+        let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()) else { return };
+        if !sel.is_empty() {
+            let (next, sel) = rich_edit::clear_styles(&text, sel);
+            if next != text {
+                self.replace_edit_text_sealed(0..text.len(), &next, Some(sel), false, cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.seal_history(cx);
+        let (styles, color) = rich_edit::styles_at_caret(&text, sel.start);
+        let mut pending = PendingStyles { at: sel.start, text, styles: Vec::new(), color: None };
+        match rich_edit::plain_at_caret(&pending.text, sel.start) {
+            CaretToggle::Step(to) => self.place_caret(to),
+            CaretToggle::Refused => {}
+            CaretToggle::Pending => {
+                pending.styles = styles;
+                pending.color = color.map(|_| None);
+            }
+        }
+        self.set_pending(pending, cx);
     }
 
     pub fn insert_markdown_link(&mut self, cx: &mut Context<Self>) {

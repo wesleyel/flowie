@@ -41,7 +41,8 @@
     - ## Lab 4: Rich formatting, math, blocks & images  [collapsed]
       - Styled text stays rendered while you click, select, and edit: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~ ({{key:strikethrough}}), `code` ({{key:code}}), ==highlight== ({{key:highlight}}), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
       - Press a format key before typing to style what comes next, and press it again to stop. A small foot on the caret means the next letter takes the style beside it
-      - Native LaTeX math: formulas render live in place inside the bullet as atomic capsules — type `$` (or a second `$` for display math), click $e^{i\pi}+1=0$ or the display formula below, or drag-select a formula to edit LaTeX in the compact bottom bar while seeing it update live with a subtle outline. Press Enter to confirm and continue typing right after the capsule, or right-click to copy or convert to plain text (escaped `\$` and prices like `$5` stay literal):
+      - Press {{key:format-bar}} for the format bar, then 1–7 for a text color, 0 for none, ⌫ to clear the formatting or Enter for the last color
+      - Native LaTeX math: formulas render live in place inside the bullet as atomic capsules — type `$` (or a second `$` for display math), click $e^{i\pi}+1=0$ or the display formula below, or drag-select a formula to edit LaTeX in the compact bar right below it (Tab jumps between brackets) while seeing it update live with a subtle outline. Press Enter to confirm and continue typing right after the capsule, or right-click to copy or convert to plain text (escaped `\$` and prices like `$5` stay literal):
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - Block types (try / at a bullet's start):
         - Plain paragraph without a bullet dot  [kind:paragraph]

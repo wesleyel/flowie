@@ -68,9 +68,51 @@ pub(super) fn inside_unclosed_math(raw: &str, start: usize, parsed: &Markup) -> 
     open_display || open_inline
 }
 
+/// The next (or previous) place Tab leaves the caret in a LaTeX source: inside an opening `{`,
+/// or past a closing bracket. Escaped braces are plain characters.
+pub fn bracket_stop(source: &str, caret: usize, back: bool) -> usize {
+    let bytes = source.as_bytes();
+    let mut stops = vec![0];
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'{' => stops.push(i + 1),
+            // `}{` is one stop: inside the second group.
+            b'}' | b']' | b')' if bytes.get(i + 1) != Some(&b'{') => stops.push(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    stops.push(source.len());
+    if back {
+        stops.into_iter().rev().find(|&at| at < caret).unwrap_or(0)
+    } else {
+        stops.into_iter().find(|&at| at > caret).unwrap_or(source.len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::bracket_stop;
     use crate::{clipboard::inside_math_span, selection_format::inspect_selection_formats};
+
+    #[test]
+    fn tab_walks_the_brackets_of_a_formula() {
+        let src = "\\frac{a}{b}+x_{i}";
+        let walk = |back: bool| {
+            let mut at = if back { src.len() } else { 0 };
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                at = bracket_stop(src, at, back);
+                seen.push(at);
+            }
+            seen
+        };
+        assert_eq!(walk(false), [6, 9, 11, 15, 17]);
+        assert_eq!(walk(true), [15, 11, 9, 6, 0]);
+        assert_eq!(bracket_stop("\\{中\\}", 0, false), 7);
+    }
 
     #[test]
     fn edit_and_selection_agree_on_prose_and_formula_sources() {

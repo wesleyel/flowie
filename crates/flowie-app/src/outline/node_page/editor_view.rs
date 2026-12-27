@@ -691,10 +691,7 @@ impl NodePage {
                         e.layout_raw_len = raw_len;
                         e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
-                        refresh_toolbar = changed
-                            && !e.sel.is_empty()
-                            && !e.selecting_with_mouse
-                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
+                        refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
                     (reveal, refresh_toolbar)
                 });
@@ -783,10 +780,7 @@ impl NodePage {
                         e.layout_raw_len = raw_len;
                         e.layout_rev = Some(revision);
                         e.bounds = Some(bounds);
-                        refresh_toolbar = changed
-                            && !e.sel.is_empty()
-                            && !e.selecting_with_mouse
-                            && !this.selection_toolbar.is_dismissed(e.target, &e.sel);
+                        refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
                     (reveal, refresh_toolbar)
                 });
@@ -939,6 +933,9 @@ impl EntityInputHandler for NodePage {
             Some(ImeReset::OldMark(old)) if range_utf16.as_ref() == Some(old) => e.sel.clone(),
             _ => range_utf16.as_ref().map(|r| self.range_from_utf16(r, cx)).or_else(|| e.marked.clone()).unwrap_or_else(|| e.sel.clone()),
         };
+        if range_utf16.is_none() && self.format_bar_key(text, window, cx) {
+            return;
+        }
         if text == "$" && self.should_trigger_math_bar_on_dollar(range_utf16.as_ref(), &range, cx) {
             self.open_new_math_bar(false, range.start..range.start, String::new(), true, window, cx);
             return;

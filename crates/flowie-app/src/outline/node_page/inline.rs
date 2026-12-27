@@ -931,9 +931,8 @@ impl NodePage {
                     cx.notify();
                     return false;
                 }
-                let open = format!("{{{name}}}");
-                let pos = replace_range.start + open.len();
-                self.replace_edit_text_sealed(replace_range, &format!("{open}{{/}}"), Some(pos..pos), false, cx);
+                self.replace_edit_text_sealed(replace_range, "", None, false, cx);
+                self.set_caret_color(flowie_core::markup::COLORS.iter().position(|c| *c == name).map(|i| i as u8), cx);
             }
             InlineExec::Dispatch(target) => {
                 if let BindingTarget::Command { ref id, ref args } = target {

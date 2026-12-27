@@ -957,6 +957,7 @@ fn page_depth_step_keeps_the_edit_on_a_visible_parent_and_never_cancels_a_draft(
                 p.cancel_composition(Some(window), cx);
                 p.start_edit(target, 3, window, cx);
                 p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
+                p.math_bar.as_ref().unwrap().field.clone().update(cx, |f, cx| f.select_all_text(cx));
                 p.replace_text_in_range(None, "y", window, cx);
                 assert!(!p.command_state(&less, &json!({}), cx).enabled);
                 p.handle_command(&less, &json!({}), window, cx).unwrap();
@@ -4188,6 +4189,113 @@ fn styles_switched_on_at_the_caret_wait_for_text(cx: &mut TestAppContext) {
         p.replace_edit_text(3..3, "x", false, cx);
         p.replace_edit_text(caret(p), "y", false, cx);
         assert_eq!(p.edit_text(cx), "**a**xy**b**");
+    });
+}
+
+/// ⌘/ opens the format bar: one more key colors or clears, and anything else types as usual.
+#[gpui::test]
+fn the_format_bar_takes_one_key(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let h = Harness::new(cx);
+    let start = |raw: &str, sel: std::ops::Range<usize>, cx: &mut TestAppContext| {
+        h.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(h.b, raw);
+            s.commit_structure(None, None, None, false, false, cx);
+        });
+        h.edit(cx, Target::Text(h.b), sel);
+        h.command(cx, "format.bar");
+    };
+    let key = |text: &str, cx: &mut TestAppContext| {
+        h.window.update(cx, |_, window, cx| h.page.update(cx, |p, cx| p.replace_text_in_range(None, text, window, cx))).unwrap();
+        h.page.read_with(cx, |p, cx| (p.edit_text(cx).to_string(), p.toolbar_open()))
+    };
+    let text = |cx: &mut TestAppContext| h.page.read_with(cx, |p, cx| (p.edit_text(cx).to_string(), p.toolbar_open()));
+
+    // A digit colors the selection and closes the bar; Enter repeats the last color.
+    start("one two", 0..3, cx);
+    assert_eq!(text(cx).1, Some(true));
+    assert_eq!(key("5", cx), ("{blue}one{/} two".into(), None));
+    start("one two", 4..7, cx);
+    h.command(cx, "edit.newline");
+    assert_eq!(text(cx), ("one {blue}two{/}".into(), None));
+    // Picking the color it already has keeps it, and 0 takes it off.
+    start("{blue}one{/}", 6..9, cx);
+    assert_eq!(key("5", cx).0, "{blue}one{/}");
+    start("{blue}one{/}", 6..9, cx);
+    assert_eq!(key("0", cx).0, "one");
+    // Backspace clears the styles, not the letters.
+    start("**{red}one{/}** two", 7..10, cx);
+    h.command(cx, "edit.backspace");
+    assert_eq!(text(cx), ("one two".into(), None));
+    // 9 is not a color and must not replace the selected text; a letter still does.
+    start("one", 0..3, cx);
+    assert_eq!(key("9", cx), ("one".into(), Some(true)));
+    assert_eq!(key("x", cx), ("x".into(), None));
+    // The style shortcuts keep the bar open, and pressing ⌘/ again closes it.
+    start("one", 0..3, cx);
+    h.page.update(cx, |p, cx| p.wrap("**", "**", cx));
+    assert_eq!(text(cx), ("**one**".into(), Some(true)));
+    h.command(cx, "format.bar");
+    assert_eq!(text(cx).1, None);
+
+    // At a bare caret the color is for the text typed next, never the whole bullet.
+    start("one ", 4..4, cx);
+    assert_eq!(key("1", cx), ("one ".into(), None));
+    assert_eq!(key("a", cx).0, "one {red}a{/}");
+    assert_eq!(key("b", cx).0, "one {red}ab{/}");
+    h.command(cx, "format.bar");
+    assert_eq!(key("0", cx).0, "one {red}ab{/}");
+    assert_eq!(key("c", cx).0, "one {red}ab{/}c");
+    // Color joins the other pending styles.
+    start("", 0..0, cx);
+    key("4", cx);
+    h.page.update(cx, |p, cx| p.wrap("**", "**", cx));
+    assert_eq!(key("a", cx).0, "{green}**a**{/}");
+    assert_eq!(key("b", cx).0, "{green}**ab**{/}");
+    // Composed text takes the color too.
+    start("", 0..0, cx);
+    key("1", cx);
+    h.window
+        .update(cx, |_, window, cx| {
+            h.page.update(cx, |p, cx| {
+                p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
+                p.replace_text_in_range(None, "中", window, cx);
+            })
+        })
+        .unwrap();
+    assert_eq!(text(cx).0, "{red}中{/}");
+}
+
+/// The formula field keeps what is there: the caret starts at the end and Tab walks the brackets.
+#[gpui::test]
+fn the_formula_field_opens_at_its_end_beside_the_formula(cx: &mut TestAppContext) {
+    let raw = "see $\\frac{a}{b}$ here";
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let row = session.update(cx, |s, cx| {
+        let row = s.ws.tree.create_at(ROOT, 0, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+        row
+    });
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) =
+        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(700.)));
+    cx.run_until_parked();
+    page.update_in(cx, |p, window, cx| {
+        p.start_edit(Target::Text(row), 0, window, cx);
+        p.open_math_bar(p.capsule_for_raw(Target::Text(row), 5, cx).unwrap(), window, cx);
+    });
+    cx.run_until_parked();
+    let field = page.read_with(cx, |p, _| p.math_bar.as_ref().unwrap().field.clone());
+    for (keys, caret) in [("", 11), ("shift-tab", 9), ("shift-tab shift-tab tab", 6), ("tab tab tab", 11)] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(field.read_with(cx, |f, _| f.selection()), caret..caret, "{keys:?}");
+    }
+    page.read_with(cx, |p, cx| {
+        assert_eq!(p.edit_text(cx), raw, "Tab stays in the field");
+        let anchor = p.math_bar_anchor(cx).expect("the formula is on screen");
+        let row = p.edit.as_ref().unwrap().bounds.unwrap();
+        assert!(anchor.left > row.left() && anchor.bottom <= row.bottom() + gpui::px(1.));
     });
 }
 
@@ -11308,7 +11416,7 @@ fn math_menu_keeps_bar_drafts_when_the_mirror_source_changes(cx: &mut TestAppCon
                     for id in [h.a, h.b] {
                         assert_eq!(h.session.read(cx).ws.tree.node(id).note, raw);
                     }
-                    assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "9");
+                    assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), if other == h.b { "x9" } else { "9" });
                     p.cancel_math_bar(window, cx);
                 }
             });
@@ -11348,7 +11456,7 @@ fn stale_math_bar_refuses_changed_text_but_preserves_the_draft(cx: &mut TestAppC
         p.commit_math_bar(window, cx);
         assert_eq!(p.edit_text(cx), "新数据", "a stale formula must not overwrite unrelated text");
         let bar = p.math_bar.as_ref().expect("keep the draft available to copy");
-        assert_eq!(bar.field.read(cx).text(), "y");
+        assert_eq!(bar.field.read(cx).text(), "xy");
         p.open_math_context_menu(bar.capsule.clone(), gpui::point(px(20.), px(20.)), true, cx);
         p.run_math_menu_action(super::math_bar::MathMenuAction::Unwrap, window, cx);
         assert_eq!(p.edit_text(cx), "新数据");

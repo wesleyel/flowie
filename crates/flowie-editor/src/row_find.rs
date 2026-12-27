@@ -258,10 +258,11 @@ pub(crate) fn collect_visible_children_capped(
     Some(out)
 }
 
-/// Binary-search insertion point for `chain` inside `rows` while conceptually ignoring `excluded`.
-pub fn find_insert_pos_excluding(rows: &[Row], excluded: &Range<usize>, tree: &Tree, chain: &[NodeId]) -> Option<usize> {
-    let virt_len = rows.len() - excluded.len();
-    let phys = |v: usize| if v < excluded.start { v } else { v + excluded.len() };
+/// Binary-search insertion point for `chain` among the `rows` left without the `excluded` spans
+/// (sorted and apart). The position counts only the rows that are left.
+pub fn find_insert_pos_excluding(rows: &[Row], excluded: &[Range<usize>], tree: &Tree, chain: &[NodeId]) -> Option<usize> {
+    let virt_len = rows.len() - excluded.iter().map(|r| r.len()).sum::<usize>();
+    let phys = |v: usize| excluded.iter().fold(v, |at, r| if at < r.start { at } else { at + r.len() });
     let mut lo = 0usize;
     let mut hi = virt_len;
     let last = chain.len().checked_sub(1)?;

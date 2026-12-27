@@ -147,6 +147,9 @@ Homebrew cask follows the newest version, including candidates.
   - **Long command names**: When a match falls near the end of a long name, the command palette now shows the matching words and nearby text instead of just the beginning.
   - **Recording and typing with custom shortcuts**: Pressing an active global shortcut such as `⌘⇧L` while recording in Settings → Shortcuts now captures the key instead of running the command, and binding a plain or shifted character key no longer swallows typing in bullets or text fields.
 - **Outline**
+  - **Smooth multi-row changes**: Indenting, outdenting or folding several rows at once no longer makes the whole group flash.
+  - **Selection survives Tab**: After you indent several selected rows, they stay selected, so you can press Tab or Shift+Tab again.
+  - **Caret after folding**: When showing levels 1–3 hides the row you are editing, the caret moves to the parent you can still see. Selected rows follow the same rule.
   - **Trackpad and wheel scrolling**: Trackpad motion follows your fingers. Mouse wheel scrolling keeps small steps on 60 Hz and 120 Hz displays, changes direction without trailing and stops at the top or bottom. Flowie respects Reduce Motion.
   - **Page find**: Enter goes to the first matching bullet, not its parent. In Reading Mode, Next and Previous cycle through matches and keep the current row highlighted. Jumping to a distant match now brings it into view even when nearby bullets wrap across several lines.
   - **Smoother scrolling through rich text**: Long Chinese paragraphs with tags or formulas scroll more smoothly without changing where the lines wrap.

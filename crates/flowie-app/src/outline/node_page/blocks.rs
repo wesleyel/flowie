@@ -1,6 +1,6 @@
 //! Block kinds, completion checkboxes, fold animations, and text colors.
 
-use flowie_core::{markup, BlockKind, NodeId, NodeIdSet};
+use flowie_core::{markup, BlockKind, Caret, NodeId, NodeIdSet};
 use flowie_editor::page_model::PageDepthStep;
 use gpui::{App, Context, Window};
 
@@ -57,13 +57,8 @@ impl NodePage {
             self.session.update(cx, |s, _| s.ws.history.seal_all());
         }
         if step == PageDepthStep::Less {
-            let tree = &self.session.read(cx).ws.tree;
-            if let Some(parent) = self.editing_node().and_then(|id| self.model.folded_parent(id, tree)) {
-                let end = tree.content(parent).text.len();
-                self.set_edit_only(Some(Edit::new(Target::Text(parent), end)), cx);
-            } else if let Some(block) = self.model.block {
-                let visible = |id| self.model.folded_parent(id, tree).unwrap_or(id);
-                self.model.block = Some(BlockSel { anchor: visible(block.anchor), head: visible(block.head) });
+            if let Some(edit) = self.fold_block_and_caret(cx) {
+                self.set_edit_only(Some(edit), cx);
             }
         }
         self.commit_structure(before, false, cx);
@@ -77,10 +72,7 @@ impl NodePage {
         let before = self.caret();
         let zoom = self.model.zoom;
         if self.session.update(cx, |s, _| s.ws.tree.expand_to_level(zoom, levels)) {
-            self.commit_structure(before, false, cx);
-            if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
-                self.set_edit_only(None, cx);
-            }
+            self.commit_levels(before, cx);
         }
     }
 
@@ -88,13 +80,40 @@ impl NodePage {
         self.resume_saved_folds(cx);
         let before = self.caret();
         if self.session.update(cx, |s, _| s.ws.tree.expand_subtrees_to_level(roots, levels)) {
-            // A bulk fold changes the view around the reader. Keep the reading anchor even
-            // when the old caret is now hidden or was already far outside the viewport.
-            self.commit_structure(before, false, cx);
-            if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
-                self.set_edit_only(None, cx);
-            }
+            self.commit_levels(before, cx);
         }
+    }
+
+    /// Finish a bulk fold. A caret or selection it hides moves to the parent that still shows.
+    fn commit_levels(&mut self, before: Option<Caret>, cx: &mut Context<Self>) {
+        let mut parent = self.model.query.is_empty().then(|| self.fold_block_and_caret(cx)).flatten();
+        // Follow the caret only when the reader was looking at it. From far away the page
+        // keeps its reading anchor instead.
+        let seen = before.is_some_and(|caret| self.row_on_screen(caret.node));
+        if seen && parent.is_some() {
+            self.set_edit_only(parent.take(), cx);
+        }
+        self.commit_structure(before, false, cx);
+        if parent.is_some() {
+            self.set_edit_only(parent, cx);
+        }
+        if self.editing_node().is_some_and(|id| id != self.model.zoom && self.model.row_index(id).is_none()) {
+            self.set_edit_only(None, cx);
+        }
+    }
+
+    /// Before the rows follow a fold: move the block selection onto rows that stay, and return
+    /// the caret at the end of the parent that hides the edited row, if one does.
+    fn fold_block_and_caret(&mut self, cx: &App) -> Option<Edit> {
+        let tree = &self.session.read(cx).ws.tree;
+        if let Some(parent) = self.editing_node().and_then(|id| self.model.folded_parent(id, tree)) {
+            return Some(Edit::new(Target::Text(parent), tree.content(parent).text.len()));
+        }
+        if let Some(block) = self.model.block {
+            let visible = |id| self.model.folded_parent(id, tree).unwrap_or(id);
+            self.model.block = Some(BlockSel { anchor: visible(block.anchor), head: visible(block.head) });
+        }
+        None
     }
 
     pub fn set_fold(&mut self, collapsed: bool, cx: &mut Context<Self>) {

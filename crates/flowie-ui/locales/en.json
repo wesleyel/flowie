@@ -732,6 +732,7 @@
     "math": "Math",
     "link": "Link",
     "highlight": "Highlight",
+    "strikethrough": "Strikethrough",
     "color-cycle": "Next Text Color",
     "color-red": "Red Text",
     "color-orange": "Orange Text",

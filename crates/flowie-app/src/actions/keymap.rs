@@ -701,7 +701,6 @@ mod tests {
     }
 
     const UNBOUND_BY_DEFAULT: &[&str] = &[
-        "highlight",
         "color-cycle",
         "color-red",
         "color-orange",

@@ -21,6 +21,7 @@ Homebrew cask follows the newest version, including candidates.
   - **One level at a time**: In Outline or the command palette, choose “Show one more level” to open folded branches one level at a time or “Show one fewer level” to hide the deepest layer. Undo each step separately. In a mirror, the cursor stays in the same copy. Assign your own shortcuts in Settings.
   - **Markers keep pace with text**: bullets, checkboxes and the marker column scale with the outline font without changing indentation. Fold arrows stay clear of checkboxes at every size.
 - **Editor**
+  - **Shortcuts for highlight and strikethrough**: Press ⌘⇧B to highlight and ⌘⇧X to strike through (Ctrl+Shift on Windows and Linux). Both can be changed in Settings.
   - **Floating format bar**: Select text with the mouse or keyboard to apply bold, italic, strikethrough, highlighting, inline code or a link. Press Esc once to hide the bar without losing your selection.
   - **Nested tags**: organize tags into hierarchies with `/` (such as `#work/design` or `#项目/设计`). Searching or clicking a parent tag also finds its subtags, tag completion displays the tree with indented children, and renaming a parent tag updates all of its subtags together.
 - **Agent**

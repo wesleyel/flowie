@@ -696,6 +696,7 @@
     "math": "公式",
     "link": "链接",
     "highlight": "高亮",
+    "strikethrough": "删除线",
     "color-cycle": "下一种文字颜色",
     "color-red": "红色文字",
     "color-orange": "橙色文字",

@@ -9492,14 +9492,14 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
     cx.run_until_parked();
     let (post_disp_len, post_commit_x) = page.update_in(cx, |p, window, cx| {
         assert!(p.marked_text_range(window, cx).is_none());
-        // UTF-16 offset of `，` in `"**加粗边界**，测试"` is `"**加粗边界**".encode_utf16().count()` = 8
-        let comma_utf16 = "**加粗边界**".encode_utf16().count();
+        // The caret at the end is inside the bold, and so is what is composed there.
+        let comma_utf16 = "**加粗边界".encode_utf16().count();
         let comma_bounds = p.bounds_for_range(comma_utf16..comma_utf16, Bounds::default(), window, cx).unwrap();
         (p.edit_map(cx).display_len(), comma_bounds.origin.x)
     });
     assert_eq!(post_disp_len, "加粗边界，测试".len(), "** must remain hidden after IME commit");
     assert!((post_commit_x - pre_caret_x).abs() < px(0.5), "committed text shifted horizontally: {pre_caret_x:?} -> {post_commit_x:?}");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界**，测试");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界，测试**");
 
     // Case 2: Leading bold boundary `|**加粗边界**` and trailing link capsule boundary `[外部链接](https://flowie.org)|`
     page.update_in(cx, |p, window, cx| {

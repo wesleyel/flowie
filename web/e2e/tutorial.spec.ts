@@ -357,6 +357,9 @@ test.describe("CJK composition", () => {
       expect(pos.left).toBeGreaterThan(edges.at(-1)!);
       edges.push(pos.left);
     }
+    // The end of the row is inside the bold, where the caret has a foot. Step out of the bold, so
+    // that the composed text is plain and the foot stays out of the ink comparison.
+    await page.keyboard.press(home.macLike ? "Meta+b" : "Control+b");
     const boundary = edges[4];
     const clip = { x: first.left, y: first.top, width: 2 * (boundary - first.left), height: first.height };
     const capture = async (stage: string) => {

@@ -485,7 +485,11 @@ impl NodePage {
                 styles = vec![("*", "*")];
             }
         }
-        let rich_edit = if styles.is_empty() || spaces {
+        let marked = self.edit.as_ref().and_then(|e| e.marked.clone());
+        let rich_edit = if composing && !new.is_empty() && marked.as_ref() == Some(&range) {
+            // The composed text is already in place: changing it must not move it across a marker.
+            rich_edit::apply_rich_edit(&old, range, &new, true)
+        } else if styles.is_empty() || spaces {
             rich_edit::apply_rich_edit(&old, range, &new, is_code)
         } else {
             rich_edit::insert_styled(&old, range.start, &new, &styles)

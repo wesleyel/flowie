@@ -2283,7 +2283,7 @@ mod tests {
                     let np = state.shell.read(cx).page_host.read(cx).node_page.clone();
                     np.update(cx, |np, cx| {
                         let raw = np.edit_text(cx);
-                        assert_eq!(raw, "**加粗🎉边界**，世界✨");
+                        assert_eq!(raw, "**加粗🎉边界，世界✨**");
                         let comma_u16 = to_utf16(&raw, "**加粗🎉边界**".len());
                         let b = np.bounds_for_range(comma_u16..comma_u16, Bounds::default(), window, cx).unwrap();
                         (np.edit_map(cx).display_len(), b)

@@ -108,6 +108,13 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
         return (RichTextEdit { text, inserted_range: ins_start..ins_end }, 0);
     }
 
+    // Text replacing the end of a style keeps it, as if typed after deleting the selection. Code
+    // and links end before their closing marker.
+    let keeps_end = |sp: &Span, s: usize, e: usize| {
+        let inner = inner_range(sp);
+        !new.is_empty() && !is_atomic_non_nesting_span(sp) && sp.close.is_some() && inner.start < s && s < e && e == inner.end
+    };
+
     // Expand `s..e` to avoid slicing mid-marker, mid-internal-link, or mid-math, and clean up emptied spans.
     loop {
         let prev = (s, e);
@@ -145,7 +152,7 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
             }
             let inner = inner_range(sp);
             let left_survives = inner.start < s && s < sp.range.end;
-            let right_survives = e < inner.end && sp.range.start < e;
+            let right_survives = (e < inner.end && sp.range.start < e) || keeps_end(sp, s, e);
             match (left_survives, right_survives) {
                 (false, false) => {
                     if new.is_empty() || s < inner.start || e > inner.end {
@@ -175,7 +182,7 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
         }
         let inner = inner_range(sp);
         let left_survives = inner.start < s && s < sp.range.end;
-        let right_survives = e < inner.end && sp.range.start < e;
+        let right_survives = (e < inner.end && sp.range.start < e) || keeps_end(sp, s, e);
         if sp.kind != SpanKind::Escape && left_survives && !right_survives {
             if let Some(close) = &sp.close {
                 closes.push(close.clone());
@@ -1090,6 +1097,19 @@ mod tests {
         assert_eq!(italic_space_exit("**ab**", 4), None);
         assert_eq!(style_exit("a **b** c", &(4..5)), Some(7));
         assert_eq!(style_exit("**a**b**c**", &(5..6)), None);
+    }
+
+    #[test]
+    fn text_replacing_the_end_of_a_style_keeps_it() {
+        for (raw, range, new, text) in [
+            ("**abc**", 4..5, "x", "**abx**"),
+            ("{red}==abc=={/} d", 9..10, "x", "{red}==abx=={/} d"),
+            ("**ab** c", 3..8, "x", "**a**x"),
+            ("**abc**", 4..5, "", "**ab**"),
+            ("`abc`", 3..4, "x", "`ab`x"),
+        ] {
+            assert_eq!(apply_rich_edit(raw, range, new, false).text, text, "{raw:?}");
+        }
     }
 
     #[test]

@@ -123,24 +123,6 @@ impl NodePage {
         if self.math_newline(cx) {
             return;
         }
-        if let Some(cap) = self.selected_capsule(cx).filter(|c| !c.kind.is_styled_text()) {
-            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-            self.open_capsule_panel(cap, fallback, window, cx);
-            return;
-        }
-        if let Some((target, caret, fallback)) =
-            self.edit.as_ref().filter(|e| e.sel.is_empty()).map(|e| (e.target, e.sel.start, e.bounds.map(|b| b.origin).unwrap_or_default()))
-        {
-            if let Some(cap) = self.capsule_for_raw(target, caret, cx).filter(|c| {
-                !c.kind.is_styled_text()
-                    && !matches!(c.kind, super::capsule::CapsuleKind::Math { .. })
-                    && c.raw_range.start < caret
-                    && caret < c.raw_range.end
-            }) {
-                self.open_capsule_panel(cap, fallback, window, cx);
-                return;
-            }
-        }
         if self.search_field.read(cx).is_focused(window) {
             if let Some(first) = self.model.rows.first().map(|r| r.id) {
                 let len = self.session.read(cx).ws.tree.content(first).text.len();

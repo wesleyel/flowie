@@ -78,8 +78,10 @@ impl NodePage {
         (s.ws.tree.revision(), 0, code, std::borrow::Cow::Borrowed(raw))
     }
 
-    pub(super) fn finish_edit_pointer_selection(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_edit_pointer_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut pressed = None;
         if let Some(e) = self.edit.as_mut() {
+            pressed = e.pressed_capsule.take().filter(|_| e.selecting_with_mouse && e.sel.is_empty());
             if e.selecting_with_mouse {
                 if !e.sel.is_empty() {
                     self.selection_toolbar.show(Some(e), false);
@@ -93,6 +95,9 @@ impl NodePage {
             e.selected_atom_on_press = None;
         }
         self.mouse_block = false;
+        if let Some(cap) = pressed {
+            self.show_capsule_card(cap, window, cx);
+        }
     }
 
     pub fn edit_map(&self, cx: &App) -> std::borrow::Cow<'_, EditMap> {
@@ -642,7 +647,8 @@ impl NodePage {
         self.model.block = None;
         self.close_inline();
         self.capsule_panel = None;
-        self.math_menu = None;
+        self.capsule_card = None;
+        self.capsule_menu = None;
         self.popover.close();
         let len = {
             let s = self.session.read(cx);
@@ -1331,8 +1337,7 @@ impl NodePage {
     pub fn link_or_edit_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let existing = self.selected_capsule(cx).or_else(|| self.capsule_at_caret(cx).filter(|c| c.is_link()));
         if let Some(cap) = existing {
-            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-            self.open_capsule_panel(cap, fallback, window, cx);
+            self.edit_capsule(cap, window, cx);
             return;
         }
         let prev_rev = self.session.read(cx).ws.tree.revision();
@@ -1342,17 +1347,7 @@ impl NodePage {
         }
         let inserted = self.edit.as_ref().and_then(|e| self.capsule_for_raw(e.target, e.sel.start.saturating_sub(1), cx));
         if let Some(cap) = inserted {
-            let fallback = self.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-            self.open_capsule_panel(cap, fallback, window, cx);
-            if let Some(panel) = self.capsule_panel.as_ref() {
-                if let Some((_, url_field)) = panel.fields.iter().find(|(f, _)| *f == super::capsule::CapsuleField::Url) {
-                    let url_field = url_field.clone();
-                    url_field.update(cx, |f, cx| {
-                        f.select_all_text(cx);
-                        f.focus(window, cx);
-                    });
-                }
-            }
+            self.edit_capsule(cap, window, cx);
         }
     }
 

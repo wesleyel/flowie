@@ -622,7 +622,7 @@ impl NodePage {
         self.prepared_zoom = None;
         self.zoom_tween = None;
         self.menu_target = None;
-        self.math_menu = None;
+        self.capsule_menu = None;
         self.popover.close();
         self.drop = None;
         self.drag_state = None;
@@ -712,6 +712,7 @@ impl NodePage {
         self.model.block = None;
         self.close_inline();
         self.capsule_panel = None;
+        self.capsule_card = None;
         self.anims.clear();
         if link.is_none() {
             self.session.update(cx, |s, _| {

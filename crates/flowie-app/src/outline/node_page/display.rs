@@ -485,13 +485,8 @@ impl NodePage {
         self.follow_edit = 0;
         self.follow_row = None;
         self.popover.settle_motion();
-        if let Some(panel) = self.capsule_panel.as_mut() {
-            panel.entrance.finish();
-        }
+        self.settle_capsule_motion();
         self.settle_math_preview();
-        if let Some(menu) = self.math_menu.as_mut() {
-            menu.entrance.finish();
-        }
         self.selection_toolbar.settle_motion();
         self.inline_cache.borrow_mut().entrance.finish();
         if !self.model.leaving_indices.is_empty() {

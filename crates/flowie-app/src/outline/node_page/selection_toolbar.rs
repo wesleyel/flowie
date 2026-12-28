@@ -273,7 +273,7 @@ impl NodePage {
             && self.edit_allows_inline_formatting(cx)
             && self.inline.is_none()
             && self.capsule_panel.is_none()
-            && self.math_menu.is_none()
+            && self.capsule_menu.is_none()
             && self.model.block.is_none()
             && !self.popover.any_open()
             && self.menu_target.is_none()
@@ -543,10 +543,10 @@ mod tests {
             p.move_caret(0, true, cx);
         });
         cx.run_until_parked();
-        page.update_in(cx, |p, _, cx| {
+        page.update_in(cx, |p, window, cx| {
             assert!(p.selection_toolbar.last_placement.is_none());
             p.edit.as_mut().unwrap().selecting_with_mouse = true;
-            p.finish_edit_pointer_selection(cx);
+            p.finish_edit_pointer_selection(window, cx);
         });
         cx.run_until_parked();
         let bold = page.read_with(cx, |p, app| {

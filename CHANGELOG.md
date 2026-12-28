@@ -15,6 +15,10 @@ Homebrew cask follows the newest version, including candidates.
 - **Editor**
   - **Symbols show where you are typing**: Move the cursor into bold, italic, strikethrough, highlighted, code or colored text and its symbols appear, so you can see and delete exactly what is there. They tuck away when you leave. Web addresses stay hidden. Backspace on a color symbol takes the color off.
   - **Write formulas in the text**: Click a formula or move into it to edit its LaTeX right in the bullet, with the result floating just below. A display formula shows its result under the source. Mistakes are underlined in red, and the reason appears once you pause. Enter starts a new line inside a formula, Tab jumps between brackets, and Esc hides the result.
+  - **Links are plain text**: Click a link while editing and the cursor lands in its words, ready to type. One slim row below shows the address, with buttons to open, copy or remove the link, and disappears as you type. Click the address or press F2 to change it, and ⌘-click (Ctrl-click on Windows and Linux) to open the link.
+  - **Edit tags and @names in place**: Click into one and type to change only that one. Press F2, or choose Rename everywhere from the right-click menu, to change them all; the row says how many. @names can now be renamed everywhere too.
+  - **Dates open a calendar**: Pick a day and it is done, with nothing to confirm. After F2, choose a day with the arrow keys and press Return.
+  - **Right-click menus**: Right-click a link, tag, date, highlight, code, formula or picture to see what you can do with it.
 
 ### Fixed
 

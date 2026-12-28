@@ -927,24 +927,17 @@
   },
   "capsule": {
     "copied": "已拷贝",
-    "reset_title": "恢复条目标题",
     "search_page": "搜索页面…",
     "field": {
-      "label": "显示文字",
-      "target": "目标页面",
+      "label": "要显示的文字",
       "url": "网址",
       "tag": "名称",
-      "mention": "提及",
-      "date": "日期",
-      "highlight": "高亮",
-      "code": "代码",
-      "caption": "说明"
+      "mention": "名称"
     },
     "action": {
-      "apply": "应用",
       "open_page": "打开页面",
       "open_url": "打开链接",
-      "open_journal": "查看当日日记",
+      "open_journal": "打开当天日记",
       "find_related": "查找相关条目",
       "copy_url": "拷贝网址",
       "copy_link": "拷贝链接",
@@ -952,38 +945,43 @@
       "copy_latex": "拷贝 LaTeX",
       "copy_formula": "拷贝含 $ 公式",
       "copy_text": "拷贝",
-      "unlink": "取消链接",
+      "unlink": "去掉链接",
       "remove_highlight": "取消高亮",
       "unwrap": "转为纯文字",
       "today": "今天",
       "replace_image": "替换…",
       "copy_image": "拷贝图片",
       "save_image": "存储为…",
-      "more": "更多…"
+      "more": "更多…",
+      "find_day": "查找这一天",
+      "edit_url": "修改网址…",
+      "edit_target": "改为链接到其他条目…",
+      "add_label": "添加显示文字",
+      "edit_label": "修改显示文字…",
+      "rename": "全部改名…",
+      "pick_date": "选择日期…",
+      "edit_caption": "修改说明",
+      "save": "保存"
     },
     "error": {
       "url": "请输入网址，例如 example.com",
-      "tag": "只能用字母、数字、- _ /，不能有空格",
-      "mention": "只能用字母、数字、- _，不能有空格",
-      "date": "请输入有效日期，格式 YYYY-MM-DD",
+      "tag": "不能有空格，符号只能用 - _ /",
+      "mention": "不能有空格，符号只能用 - _",
       "target_not_found": "未找到匹配页面",
-      "backtick": "行内代码不能包含反引号",
-      "stale": "内容已变更。请复制草稿，按 Esc 退出后重新打开。",
-      "formula_empty": "请输入 LaTeX 公式",
-      "formula_inline_delim": "行内公式不能包含未转义的 $ 或以 \\ 结尾",
-      "formula_display_delim": "块级公式不能包含 $$ 或以 $ 结尾"
-    },
-    "tag_uses": {
-      "one": "只在这里用到",
-      "other": "将一并改名大纲中全部 {count} 处"
+      "stale": "这里的内容已变，请按 Esc 后重试"
     },
     "tag_renamed": {
       "one": "已在 {count} 个条目中改名",
       "other": "已在 {count} 个条目中改名"
     },
-    "code_empty": "留空则只保留文字",
     "target_deleted": "链接的条目已被删除",
-    "image_file": "图片"
+    "image_file": "图片",
+    "rename_uses": {
+      "one": "改 {count} 处",
+      "other": "改 {count} 处"
+    },
+    "prev_month": "上个月",
+    "next_month": "下个月"
   },
   "templates": {
     "title": "模板",

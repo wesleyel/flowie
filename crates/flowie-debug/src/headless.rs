@@ -444,12 +444,9 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
                 let z = s.page_host.read(cx).current_zoom(cx);
                 s.page_host.update(cx, |ph, cx| ph.navigate(PageRoute::Node(z), Some(window), cx));
             }
-            other if other.starts_with("capsule:") || other.starts_with("capsule-target:") => {
-                let (focus_target, needle) = if let Some(n) = other.strip_prefix("capsule-target:") {
-                    (true, n)
-                } else {
-                    (false, other.strip_prefix("capsule:").unwrap_or_default())
-                };
+            // `capsule:` shows what a click does, `capsule-edit:` what F2 does, `capsule-menu:` a right-click.
+            other if ["capsule:", "capsule-edit:", "capsule-menu:"].iter().any(|p| other.starts_with(p)) => {
+                let (how, needle) = other.split_once(':').unwrap_or_default();
                 let found = {
                     let sess = s.session.read(cx);
                     let np = s.page_host.read(cx).node_page.read(cx);
@@ -464,13 +461,10 @@ fn apply_shot_request(shell: &Entity<AppShell>, req: &ShotRequest, window: &mut 
                     s.page_host.update(cx, |ph, cx| {
                         ph.node_page.update(cx, |np, cx| {
                             np.start_edit(flowie_app::outline::node_page::Target::Text(id), cap.raw_range.start, window, cx);
-                            np.open_capsule_panel(cap, point(px(240.), px(240.)), window, cx);
-                            if focus_target {
-                                if let Some(panel) = np.capsule_panel.as_ref() {
-                                    if let Some((_, field)) = panel.fields.get(1) {
-                                        field.update(cx, |f, cx| f.focus(window, cx));
-                                    }
-                                }
+                            match how {
+                                "capsule-edit" => np.edit_capsule(cap, window, cx),
+                                "capsule-menu" => np.open_capsule_menu(cap, point(px(180.), px(110.)), cx),
+                                _ => np.show_capsule_card(cap, window, cx),
                             }
                         });
                     });
@@ -1849,13 +1843,8 @@ mod tests {
         assert!(capsule(json!({ "close": true })).is_err());
         capsule(json!({ "open": true })).unwrap();
 
-        // An invalid field must never fall back to the link label.
-        for field in [json!(-1), json!("1"), json!(0.5), json!(2)] {
-            let err = capsule(json!({ "field": field, "text": "wrong" })).unwrap_err();
-            assert!(err.contains("field"), "{err}");
-        }
         assert!(capsule(json!({ "close": true, "confirm": true })).is_err());
-        capsule(json!({ "field": 1, "text": "https://example.org", "confirm": true })).unwrap();
+        capsule(json!({ "text": "https://example.org", "confirm": true })).unwrap();
         hcx.update(|cx| {
             let tree = &state.shell.read(cx).session.read(cx).ws.tree;
             assert_eq!(tree.node(id).text, "See [Site](https://example.org)");
@@ -1873,8 +1862,8 @@ mod tests {
         let page = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.clone());
         let mut capsule = |params| run_shot(&mut hcx, &state, "capsule", params);
         capsule(json!({ "open": true })).unwrap();
-        assert!(capsule(json!({ "field": 1, "text": "No such page", "confirm": true })).unwrap_err().contains("TargetNotFound"));
-        assert_eq!(capsule(json!({ "field": 1, "text": "New page", "confirm": true })).unwrap(), "confirmed");
+        assert!(capsule(json!({ "text": "No such page", "confirm": true })).unwrap_err().contains("TargetNotFound"));
+        assert_eq!(capsule(json!({ "text": "New page", "confirm": true })).unwrap(), "confirmed");
         hcx.update(|cx| {
             assert!(page.read(cx).capsule_panel.is_none());
             let tree = &state.shell.read(cx).session.read(cx).ws.tree;
@@ -1892,19 +1881,15 @@ mod tests {
         let page = hcx.update(|cx| state.shell.read(cx).page_host.read(cx).node_page.clone());
 
         assert!(run_shot(&mut hcx, &state, "capsule", json!({ "text": "2026-02-30", "confirm": true })).is_err());
-        hcx.update(|cx| assert!(page.read(cx).capsule_panel.as_ref().unwrap().error.is_some()));
         run_shot(&mut hcx, &state, "capsule", json!({ "text": "2026-03-15" })).unwrap();
         hcx.update(|cx| {
-            let panel = page.read(cx).capsule_panel.as_ref().unwrap();
-            assert!(panel.error.is_none());
-            assert_eq!(panel.month, Some((2026, 3)));
-            let input = panel.fields[0].1.read(cx);
-            assert_eq!(input.selection(), input.text().len()..input.text().len());
+            let calendar = page.read(cx).capsule_card.as_ref().unwrap().calendar.as_ref().unwrap();
+            assert_eq!((calendar.year, calendar.month, calendar.day.as_str()), (2026, 3, "2026-03-15"));
         });
 
         assert_eq!(run_shot(&mut hcx, &state, "capsule", json!({ "close": true })).unwrap(), "closed");
         hcx.update_window(state.any_win, |_, window, cx| {
-            assert!(page.read(cx).capsule_panel.is_none());
+            assert!(page.read(cx).capsule_card.is_none());
             assert!(page.read(cx).focus.is_focused(window));
         })
         .unwrap();

@@ -1,25 +1,25 @@
-//! Inline capsules (`[label](flowie:ID)`, external links, `#tags`, `@mentions`, `YYYY-MM-DD`
-//! dates, `==highlights==`, inline `` `code` ``) and image bullets: hit-testing, and the
-//! popover that edits them directly below the capsule.
+//! Links, tags, mentions, dates and images in the text: finding the one at a point, the one-line
+//! card and the calendar that show and edit what the text hides, and the right-click menu.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Months, NaiveDate};
 use flowie_core::{markup, search::today, BlockKind, NodeId};
 use flowie_doc::find::QuickFind;
 use gpui::{
-    point, prelude::*, px, AnyElement, App, ClipboardItem, Context, Entity, Pixels, Point, ScrollHandle, SharedString, Subscription, Window,
+    prelude::*, px, AnyElement, App, ClipboardItem, Context, Entity, Pixels, Point, ScrollHandle, SharedString, Subscription, TextRun,
+    Window,
 };
 
 use crate::page::PageEvent;
 use crate::services::session::DocumentSession;
 use flowie_ui::command_schema::DispatchTarget;
+use flowie_ui::components::menu::reading::{MenuCursor, ReadingItem, ReadingMenu, ReadingMenuDock, ReadingMenuIntent};
 use flowie_ui::components::outline::capsule::{
-    capsule_panel_with_motion, shift_month, CapsuleActionButton, CapsuleDateGridProps, CapsuleFieldHint, CapsuleFieldRow,
-    CapsulePanelIntent, CapsulePanelProps, CapsuleSuggestion, PanelFit,
+    capsule_calendar, capsule_calendar_size, capsule_row, capsule_row_height, capsule_row_width, shift_month, CapsuleButton,
+    CapsuleCalendarProps, CapsuleIntent, CapsuleLead, CapsulePlace, CapsuleRowProps, CapsuleTrail,
 };
-use flowie_ui::components::{TextField, TextFieldEvent};
+use flowie_ui::components::outline::inline::InlineCompletionItem;
+use flowie_ui::components::outline::math_preview::{LineAnchor, LINE_GAP};
+use flowie_ui::components::{TextField, TextFieldEvent, VisualIcon};
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{self, PickedFile};
 use flowie_ui::ui::anim::EnterAnim;
@@ -30,94 +30,82 @@ pub use flowie_editor::capsule::{capsule_at_raw, CapsuleAction, CapsuleError, Ca
 use super::editor_view::is_standalone_iso_date;
 use super::{Edit, NodePage, Target};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CapsuleSuggestionItem {
-    Page { id: NodeId, title: String },
-    Mention { name: String, count: usize },
+/// Pages offered for a link.
+const MATCHES: usize = 6;
+
+/// The bullet a card or a menu was opened on. The same place in the text can belong to something
+/// else after sync, undo or a mirror retarget.
+struct Origin {
+    source: NodeId,
+    /// An image's tree and file: its caption need not identify it.
+    image: Option<(u64, String)>,
 }
 
-enum CapsuleAnchor {
-    Inline(String),
-    // The caption already lives in CapsuleKind::Image and need not identify a unique picture.
-    Image { tree_id: u64, key: String },
+/// Where a card sits. It keeps its side, and its place while its row is out of reach.
+#[derive(Default)]
+struct Seat {
+    anchor: Option<LineAnchor>,
+    above: Option<bool>,
 }
 
-/// The capsule panel: one row per field, optional picker/calendar, and secondary actions.
+impl Seat {
+    fn place(&mut self, now: Option<LineAnchor>, height: Pixels, scale: f32) -> Option<CapsulePlace> {
+        self.anchor = now.or(self.anchor);
+        let anchor = self.anchor?;
+        let above = *self.above.get_or_insert_with(|| anchor.prefers_above(height, px(LINE_GAP * scale)));
+        Some(CapsulePlace { anchor, above })
+    }
+}
+
+/// The month beside a date.
+pub struct CardCalendar {
+    pub year: i32,
+    pub month: u32,
+    /// The marked day, `YYYY-MM-DD`.
+    pub day: String,
+}
+
+/// What a click on a link or a date shows. The caret stays in the text, and the card goes as soon
+/// as the text changes or the caret leaves.
+pub struct CapsuleCard {
+    pub capsule: CapsuleSpan,
+    pub calendar: Option<CardCalendar>,
+    seat: Seat,
+    entrance: EnterAnim,
+    /// Opened from the keyboard, the calendar takes the arrow keys.
+    _keys: Option<Subscription>,
+}
+
+/// The one-line card while its text is being edited. It has the keyboard.
 pub struct CapsulePanel {
     pub capsule: CapsuleSpan,
-    // The same byte range can belong to a different link after sync, undo or a mirror retarget.
-    original_source: NodeId,
-    original: CapsuleAnchor,
-    stale_field: Option<CapsuleField>,
-    /// F2 selects the whole link. Cancel keeps the live selection; accepting
-    /// or invoking a secondary action still puts the caret after the capsule.
-    keep_selection_on_cancel: bool,
-    pub at: Point<Pixels>,
-    above_y: Pixels,
-    scroll: ScrollHandle,
-    revealed_error: Cell<Option<CapsuleField>>,
-    pub fields: Vec<(CapsuleField, Entity<TextField>)>,
-    /// A rejected commit: the field at fault and why.
-    pub error: Option<(CapsuleField, CapsuleError)>,
-    /// An internal link's currently selected target node.
-    pub selected_target: Option<NodeId>,
-    /// Whether the user edited the internal-link target search field.
-    target_edited: bool,
-    /// An internal link's target title; `None` once the target is deleted.
-    pub target_title: Option<String>,
-    /// How many times a tag is used, and in how many bullets, since renaming it renames all.
-    pub tag_usage: Option<(usize, usize)>,
-    /// Selectable matches (page search for internal links, or existing `@mentions`).
-    pub suggestions: Vec<CapsuleSuggestionItem>,
-    pub suggestion_ix: usize,
-    suggestion_navigated: bool,
-    /// Reading mode: values shown, only copying/opening offered.
-    pub read_only: bool,
-    /// The month a date field's calendar shows.
-    pub month: Option<(i32, u32)>,
-    pub(crate) entrance: EnterAnim,
-    _subs: Vec<Subscription>,
+    pub field: CapsuleField,
+    pub input: Entity<TextField>,
+    /// Why the last Enter was refused.
+    pub error: Option<CapsuleError>,
+    /// The text changed under a draft, which can only be copied now.
+    pub stale: bool,
+    /// How many times a tag or a mention is used, since renaming it renames all.
+    pub uses: usize,
+    /// Pages a link can go to, and the one Enter takes.
+    pub matches: Vec<(NodeId, String)>,
+    pub selected: Option<usize>,
+    origin: Origin,
+    /// The selection to go back to.
+    before: Option<(std::ops::Range<usize>, bool)>,
+    seat: Seat,
+    entrance: EnterAnim,
+    _changes: Subscription,
 }
 
-impl CapsulePanel {
-    fn anchor_matches(&self, session: &DocumentSession, edit: Option<Target>) -> bool {
-        let target = self.capsule.target;
-        let tree = &session.ws.tree;
-        if tree.source(target.node()) != self.original_source {
-            return false;
-        }
-        let Some(node) = tree.get(self.original_source) else { return false };
-        match &self.original {
-            CapsuleAnchor::Image { tree_id, key } => {
-                tree.instance_id() == *tree_id
-                    && node.kind == BlockKind::Image
-                    && node.image == *key
-                    && node.text == self.capsule.plain_text()
-            }
-            CapsuleAnchor::Inline(text) => {
-                edit == Some(target)
-                    && match target {
-                        Target::Text(_) => node.kind != BlockKind::Code && node.text == *text,
-                        Target::Note(_) => node.note == *text,
-                    }
-            }
-        }
-    }
-
-    // Compare actual values only on conflict. Date picks and programmatic field edits
-    // need not emit Changed, and switching to a same-title page is still a draft.
-    fn draft_field(&self, cx: &App) -> Option<CapsuleField> {
-        if let CapsuleKind::InternalLink { target, .. } = &self.capsule.kind {
-            if self.selected_target != Some(*target) || self.target_edited {
-                return Some(CapsuleField::Target);
-            }
-        }
-        self.fields.iter().zip(self.capsule.kind.fields()).find_map(|((field, input), (_, initial))| {
-            let original = if *field == CapsuleField::Target { self.target_title.as_deref().unwrap_or("") } else { initial.as_str() };
-            let input = input.read(cx);
-            (input.is_composing() || input.text() != original).then_some(*field)
-        })
-    }
+/// The right-click menu.
+pub struct CapsuleMenu {
+    pub at: Point<Pixels>,
+    pub capsule: CapsuleSpan,
+    origin: Origin,
+    pub cursor: MenuCursor,
+    pub scroll: ScrollHandle,
+    pub(crate) entrance: EnterAnim,
 }
 
 fn target_raw_state(s: &DocumentSession, zoom: NodeId, target: Target) -> Option<(NodeId, String, bool, bool)> {
@@ -135,32 +123,15 @@ fn target_raw_state(s: &DocumentSession, zoom: NodeId, target: Target) -> Option
     Some((src, raw, code_block, journal_title))
 }
 
-fn field_label(field: CapsuleField) -> SharedString {
+fn field_placeholder(field: CapsuleField) -> SharedString {
     match field {
         CapsuleField::Label => t!("capsule.field.label"),
-        CapsuleField::Target => t!("capsule.field.target"),
+        CapsuleField::Target => t!("capsule.search_page"),
         CapsuleField::Url => t!("capsule.field.url"),
         CapsuleField::Tag => t!("capsule.field.tag"),
         CapsuleField::Mention => t!("capsule.field.mention"),
-        CapsuleField::Date => t!("capsule.field.date"),
-        CapsuleField::Highlight => t!("capsule.field.highlight"),
-        CapsuleField::Code => t!("capsule.field.code"),
-        CapsuleField::Formula => "",
-        CapsuleField::Caption => t!("capsule.field.caption"),
     }
     .into()
-}
-
-pub(super) fn error_field(error: CapsuleError) -> CapsuleField {
-    match error {
-        CapsuleError::InvalidUrl => CapsuleField::Url,
-        CapsuleError::InvalidTag => CapsuleField::Tag,
-        CapsuleError::InvalidMention => CapsuleField::Mention,
-        CapsuleError::InvalidDate => CapsuleField::Date,
-        CapsuleError::TargetNotFound => CapsuleField::Target,
-        CapsuleError::Backtick => CapsuleField::Code,
-        CapsuleError::EmptyFormula | CapsuleError::InvalidFormulaDelimiter { .. } => CapsuleField::Formula,
-    }
 }
 
 pub(super) fn error_text(error: CapsuleError) -> SharedString {
@@ -168,12 +139,7 @@ pub(super) fn error_text(error: CapsuleError) -> SharedString {
         CapsuleError::InvalidUrl => t!("capsule.error.url"),
         CapsuleError::InvalidTag => t!("capsule.error.tag"),
         CapsuleError::InvalidMention => t!("capsule.error.mention"),
-        CapsuleError::InvalidDate => t!("capsule.error.date"),
         CapsuleError::TargetNotFound => t!("capsule.error.target_not_found"),
-        CapsuleError::Backtick => t!("capsule.error.backtick"),
-        CapsuleError::EmptyFormula => t!("capsule.error.formula_empty"),
-        CapsuleError::InvalidFormulaDelimiter { display: false } => t!("capsule.error.formula_inline_delim"),
-        CapsuleError::InvalidFormulaDelimiter { display: true } => t!("capsule.error.formula_display_delim"),
     }
     .into()
 }
@@ -182,20 +148,29 @@ fn action_label(kind: &CapsuleKind, action: CapsuleAction) -> (&'static str, Sha
     let (icon, label) = match action {
         CapsuleAction::Open => match kind {
             CapsuleKind::Date(_) => ("calendar", t!("capsule.action.open_journal")),
-            CapsuleKind::ExternalLink { .. } => ("link", t!("capsule.action.open_url")),
-            _ => ("link", t!("capsule.action.open_page")),
+            CapsuleKind::ExternalLink { .. } => ("external-link", t!("capsule.action.open_url")),
+            _ => ("file-text", t!("capsule.action.open_page")),
         },
+        CapsuleAction::FindRelated if matches!(kind, CapsuleKind::Date(_)) => ("search", t!("capsule.action.find_day")),
         CapsuleAction::FindRelated => ("search", t!("capsule.action.find_related")),
-        CapsuleAction::CopyUrl => ("link", t!("capsule.action.copy_url")),
+        CapsuleAction::Edit(CapsuleField::Url) => ("link", t!("capsule.action.edit_url")),
+        CapsuleAction::Edit(CapsuleField::Target) => ("file-symlink", t!("capsule.action.edit_target")),
+        CapsuleAction::Edit(CapsuleField::Label) if matches!(kind, CapsuleKind::ExternalLink { bare: true, .. }) => {
+            ("text-cursor-input", t!("capsule.action.add_label"))
+        }
+        CapsuleAction::Edit(CapsuleField::Label) => ("text-cursor-input", t!("capsule.action.edit_label")),
+        CapsuleAction::Edit(CapsuleField::Tag | CapsuleField::Mention) => ("text-cursor-input", t!("capsule.action.rename")),
+        CapsuleAction::PickDate => ("calendar-days", t!("capsule.action.pick_date")),
+        CapsuleAction::CopyUrl => ("copy", t!("capsule.action.copy_url")),
         CapsuleAction::CopyRaw if matches!(kind, CapsuleKind::Code(_)) => ("code", t!("capsule.action.copy_code")),
         CapsuleAction::CopyRaw if matches!(kind, CapsuleKind::Math { .. }) => ("sigma", t!("capsule.action.copy_formula")),
         CapsuleAction::CopyRaw => ("copy", t!("capsule.action.copy_link")),
         CapsuleAction::CopyPlain if matches!(kind, CapsuleKind::Math { .. }) => ("copy", t!("capsule.action.copy_latex")),
         CapsuleAction::CopyPlain => ("copy", t!("capsule.action.copy_text")),
-        CapsuleAction::Unlink => ("eraser", t!("capsule.action.unlink")),
+        CapsuleAction::Unlink => ("unlink", t!("capsule.action.unlink")),
         CapsuleAction::RemoveHighlight => ("eraser", t!("capsule.action.remove_highlight")),
         CapsuleAction::Unwrap => ("eraser", t!("capsule.action.unwrap")),
-        CapsuleAction::Today => ("calendar", t!("capsule.action.today")),
+        CapsuleAction::EditCaption => ("text-cursor-input", t!("capsule.action.edit_caption")),
         CapsuleAction::ReplaceImage => ("image", t!("capsule.action.replace_image")),
         CapsuleAction::CopyImage => ("copy", t!("capsule.action.copy_image")),
         CapsuleAction::SaveImage => ("download", t!("capsule.action.save_image")),
@@ -204,23 +179,8 @@ fn action_label(kind: &CapsuleKind, action: CapsuleAction) -> (&'static str, Sha
     (icon, label.into())
 }
 
-/// Actions that only read/navigate, so reading mode keeps them.
-fn reads_only(action: CapsuleAction) -> bool {
-    matches!(
-        action,
-        CapsuleAction::Open
-            | CapsuleAction::FindRelated
-            | CapsuleAction::CopyUrl
-            | CapsuleAction::CopyRaw
-            | CapsuleAction::CopyPlain
-            | CapsuleAction::CopyImage
-            | CapsuleAction::SaveImage
-    )
-}
-
-fn parse_month(date: &str) -> Option<(i32, u32)> {
-    let d = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok()?;
-    Some((d.year(), d.month()))
+fn parse_day(date: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok().filter(|_| flowie_core::journal::is_date(date.trim()))
 }
 
 impl NodePage {
@@ -279,10 +239,38 @@ impl NodePage {
         })
     }
 
+    fn capsule_origin(&self, cap: &CapsuleSpan, cx: &App) -> Option<Origin> {
+        let tree = &self.session.read(cx).ws.tree;
+        let source = tree.source(cap.target.node());
+        let node = tree.get(source)?;
+        let image = matches!(cap.kind, CapsuleKind::Image { .. }).then(|| (tree.instance_id(), node.image.clone()));
+        Some(Origin { source, image })
+    }
+
+    /// Whether `cap` is still where it was, in the bullet it was in.
+    fn capsule_holds(&self, cap: &CapsuleSpan, origin: &Origin, cx: &App) -> bool {
+        let tree = &self.session.read(cx).ws.tree;
+        if tree.source(cap.target.node()) != origin.source {
+            return false;
+        }
+        match &origin.image {
+            Some((instance, key)) => {
+                tree.instance_id() == *instance && tree.get(origin.source).is_some_and(|n| n.kind == BlockKind::Image && n.image == *key)
+            }
+            None => self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(cap),
+        }
+    }
+
     pub(super) fn reconcile_capsule_overlays(&mut self, cx: &App) {
-        let live = |id| self.session.read(cx).ws.tree.contains(id);
-        if self.capsule_panel.as_ref().is_some_and(|p| !live(p.capsule.target.node())) {
+        let tree = &self.session.read(cx).ws.tree;
+        let gone = |cap: &CapsuleSpan| !tree.contains(cap.target.node());
+        let (panel, menu) =
+            (self.capsule_panel.as_ref().is_some_and(|p| gone(&p.capsule)), self.capsule_menu.as_ref().is_some_and(|m| gone(&m.capsule)));
+        if panel {
             self.capsule_panel = None;
+        }
+        if menu {
+            self.capsule_menu = None;
         }
     }
 
@@ -300,62 +288,69 @@ impl NodePage {
         }
     }
 
+    /// Escape: close the menu, the card or the calendar, and leave the text as it was.
     pub fn close_capsule_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let closed = self.math_menu.take().is_some();
+        let closed = self.capsule_menu.take().is_some() | self.capsule_card.take().is_some();
         if closed {
             cx.notify();
         }
-        self.close_capsule_panel(true, window, cx) || closed
+        self.close_capsule_panel(window, cx) || closed
     }
 
-    // Never replay the old range. A clean panel can dismiss normally; retain a
-    // conflicting draft and its text-field focus so the user can copy it before Esc.
-    fn check_capsule_anchor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let edit = self.edit_target();
-        let Some(panel) = self.capsule_panel.as_mut() else { return false };
-        if panel.read_only || panel.anchor_matches(self.session.read(cx), edit) {
-            panel.stale_field = None;
-            return true;
-        }
-        if let Some(field) = panel.draft_field(cx) {
-            panel.stale_field = Some(field);
-            panel.error = None;
-            if !panel.fields.iter().any(|(_, f)| f.read(cx).is_focused(window)) {
-                if let Some((_, input)) = panel.fields.iter().find(|(f, _)| *f == field) {
-                    input.update(cx, |f, cx| f.focus(window, cx));
-                }
-            }
-            cx.notify();
-        } else {
-            self.close_capsule_panel(true, window, cx);
-        }
-        false
-    }
-
-    fn close_capsule_panel(&mut self, cancelled: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Close the card being edited and put the caret back.
+    fn close_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(panel) = self.capsule_panel.take() else { return false };
-        if !panel.read_only && !panel.anchor_matches(self.session.read(cx), self.edit_target()) {
-            // An external edit can arrive before its session event has clamped the selection.
-            if self.edit_target() == Some(panel.capsule.target) {
-                let text = self.edit_text(cx);
-                if let Some(edit) = self.edit.as_mut() {
-                    let bound = |i: usize| text.floor_char_boundary(i.min(text.len()));
-                    edit.sel = bound(edit.sel.start)..bound(edit.sel.end);
-                }
+        if self.edit_target() == Some(panel.capsule.target) {
+            // The text can have changed before the page heard of it.
+            let text = self.edit_text(cx);
+            let bound = |i: usize| text.floor_char_boundary(i.min(text.len()));
+            let end = panel.capsule.raw_range.end;
+            let (sel, reversed) = panel.before.unwrap_or((end..end, false));
+            if let Some(edit) = self.edit.as_mut() {
+                edit.sel = bound(sel.start)..bound(sel.end);
+                edit.reversed = reversed;
             }
-        } else if !cancelled || !panel.keep_selection_on_cancel {
-            self.place_caret_after_capsule(&panel.capsule, panel.capsule.raw_range.end, cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
         true
     }
 
-    pub(super) fn try_dismiss_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.capsule_panel.is_none() {
+    /// Never write over text that changed since the card opened. Without a draft the card just
+    /// closes; with one it stays, so the draft can be copied.
+    fn check_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.capsule_panel.as_ref() else { return false };
+        if self.edit_target() == Some(panel.capsule.target) && self.capsule_holds(&panel.capsule, &panel.origin, cx) {
             return true;
         }
-        self.commit_capsule_panel(false, window, cx);
+        if panel.has_draft(cx) {
+            let input = panel.input.clone();
+            if let Some(panel) = self.capsule_panel.as_mut() {
+                panel.stale = true;
+                panel.error = None;
+            }
+            input.update(cx, |f, cx| {
+                if !f.is_focused(window) {
+                    f.focus(window, cx);
+                }
+            });
+            cx.notify();
+        } else {
+            self.close_capsule_panel(window, cx);
+        }
+        false
+    }
+
+    /// A press elsewhere: an address or a link's words are kept, a rename and a page search are
+    /// not. False when a draft that can't be written holds the card open.
+    pub(super) fn try_dismiss_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.capsule_panel.as_ref() else { return true };
+        let kept = matches!(panel.field, CapsuleField::Url | CapsuleField::Label) || panel.stale || panel.input.read(cx).is_composing();
+        if kept && panel.has_draft(cx) {
+            self.commit_capsule_panel(false, window, cx);
+        } else {
+            self.close_capsule_panel(window, cx);
+        }
         self.capsule_panel.is_none()
     }
 
@@ -371,6 +366,7 @@ impl NodePage {
 
     pub fn activate_capsule(&mut self, cap: &CapsuleSpan, window: &mut Window, cx: &mut Context<Self>) {
         self.capsule_panel = None;
+        self.capsule_card = None;
         self.popover.close();
         match &cap.kind {
             CapsuleKind::InternalLink { target, .. } if !self.compact_capture => self.open_internal_link(*target, window, cx),
@@ -379,19 +375,6 @@ impl NodePage {
             CapsuleKind::Date(date) if !self.compact_capture => self.search_for(&format!("date:{date}"), window, cx),
             _ => {}
         }
-    }
-
-    pub fn try_open_capsule_panel_at_raw(
-        &mut self,
-        target: Target,
-        raw_ix: usize,
-        at: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(cap) = self.capsule_for_raw(target, raw_ix, cx) else { return false };
-        self.open_capsule_panel(cap, at, window, cx);
-        true
     }
 
     pub fn copy_capsule(&mut self, cap: &CapsuleSpan, cx: &mut Context<Self>) {
@@ -435,526 +418,368 @@ impl NodePage {
         cx.notify();
     }
 
-    fn page_suggestions(&self, query: &str, exclude_node: NodeId, cx: &App) -> Vec<CapsuleSuggestionItem> {
+    fn page_matches(&self, query: &str, exclude: NodeId, cx: &App) -> Vec<(NodeId, String)> {
         let s = self.lookup_session().read(cx);
-        let exclude = [exclude_node];
-        let mut scan = QuickFind::new(&s.ws.tree, query, 6, &exclude, false);
+        let mut scan = QuickFind::new(&s.ws.tree, query, MATCHES, &[exclude], false);
         scan.advance(&s.ws.tree, usize::MAX);
-        let (hits, _) = scan.finish();
-        let exclude_src = s.ws.tree.contains(exclude_node).then(|| s.ws.tree.source(exclude_node));
-        hits.into_iter()
-            .filter(|id| *id != exclude_node && Some(*id) != exclude_src)
-            .map(|id| CapsuleSuggestionItem::Page { id, title: s.node_label(id) })
-            .collect()
+        let exclude_src = s.ws.tree.contains(exclude).then(|| s.ws.tree.source(exclude));
+        let hits = scan.finish().0;
+        hits.into_iter().filter(|id| *id != exclude && Some(*id) != exclude_src).map(|id| (id, s.node_label(id))).collect()
     }
 
-    fn mention_suggestions(&self, query: &str, cx: &App) -> Vec<CapsuleSuggestionItem> {
-        let q = query.trim().trim_start_matches(['@', '#']);
-        let hits = if self.reference_session.is_some() {
-            let mut merged = self.lookup_session().read(cx).ws.complete_tags('@', q, usize::MAX);
-            for (tag, n) in self.session.read(cx).ws.complete_tags('@', q, usize::MAX) {
-                if let Some((_, existing)) = merged.iter_mut().find(|(t, _)| *t == tag) {
-                    *existing += n;
-                } else {
-                    merged.push((tag, n));
-                }
-            }
-            merged.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            merged.truncate(6);
-            merged
-        } else {
-            self.session.read(cx).ws.complete_tags('@', q, 6)
-        };
-        hits.into_iter().map(|(name, count)| CapsuleSuggestionItem::Mention { name, count }).collect()
+    fn page_title(&self, id: NodeId, cx: &App) -> Option<String> {
+        let s = self.lookup_session().read(cx);
+        s.ws.tree.contains(id).then(|| s.node_label(id))
     }
 
     pub(super) fn edit_capsule_with_f2(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(cap) = self.touched_capsule(cx, |c| !c.kind.is_styled_text()) else { return false };
-        let Some(edit) = self.edit.as_ref() else { return false };
-        let fallback = edit.bounds.map(|b| b.origin).unwrap_or_default();
-        let reversed = !edit.sel.is_empty() && edit.reversed;
-        self.open_capsule_panel(cap, fallback, window, cx);
-        if let Some(panel) = self.capsule_panel.as_mut().filter(|p| p.capsule.is_link()) {
-            panel.keep_selection_on_cancel = true;
-            // begin_edit resets the active end. Keep it on the live range
-            // rather than replaying stale byte offsets when focus returns.
-            if let Some(edit) = self.edit.as_mut() {
-                edit.reversed = reversed;
-            }
-        }
+        self.edit_capsule(cap, window, cx);
         true
     }
 
-    /// Open the capsule panel for `cap`, directly below it when it is in the edited line,
-    /// else at `fallback_at`. A formula has none: the caret goes into its source.
-    pub fn open_capsule_panel(&mut self, cap: CapsuleSpan, fallback_at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(cap.kind, CapsuleKind::Math { .. }) {
-            self.enter_math(&cap, window, cx);
-            return;
-        }
-        let read_only = self.reading_mode;
-        let is_image = matches!(cap.kind, CapsuleKind::Image { .. });
-        let tree = &self.session.read(cx).ws.tree;
-        let original_source = tree.source(cap.target.node());
-        let Some(node) = tree.get(original_source) else { return };
-        let original = match cap.target {
-            _ if is_image => CapsuleAnchor::Image { tree_id: tree.instance_id(), key: node.image.clone() },
-            Target::Text(_) => CapsuleAnchor::Inline(node.text.clone()),
-            Target::Note(_) => CapsuleAnchor::Inline(node.note.clone()),
-        };
-        self.math_menu = None;
-        self.popover.close();
-        self.close_inline();
-        if !read_only && !is_image {
-            self.begin_edit(cap.target, cap.raw_range.start, false, cx);
-            if let Some(e) = self.edit.as_mut() {
-                e.sel = cap.raw_range.clone();
-                e.reversed = false;
-            }
-        }
-        let (anchor, above_y) = (!is_image)
-            .then(|| {
-                let e = self.edit.as_ref().filter(|e| e.target == cap.target)?;
-                let layout = e.layout.as_ref()?;
-                let map = self.edit_map(cx);
-                let (pos, lh) = layout.position_for_raw(cap.raw_range.start, &map)?;
-                Some((point(pos.x - px(6.), pos.y + lh + px(3.)), pos.y - px(3.)))
-            })
-            .flatten()
-            .unwrap_or((fallback_at, fallback_at.y - px(3.)));
-
-        let (selected_target, target_title, tag_usage) = {
-            let s = self.lookup_session().read(cx);
-            let (sel_target, title) = match &cap.kind {
-                CapsuleKind::InternalLink { target, .. } => (Some(*target), s.ws.tree.contains(*target).then(|| s.node_label(*target))),
-                _ => (None, None),
-            };
-            let usage = match &cap.kind {
-                CapsuleKind::Tag(tag) => Some(s.ws.tree.tag_usage(tag)),
-                _ => None,
-            };
-            (sel_target, title, usage)
-        };
-
-        let suggestions = match &cap.kind {
-            CapsuleKind::InternalLink { .. } => self.page_suggestions("", cap.target.node(), cx),
-            CapsuleKind::Mention(_) => self.mention_suggestions("", cx),
-            _ => Vec::new(),
-        };
-
-        let entity = cx.weak_entity();
-        let specs = cap.kind.fields();
-        let count = specs.len();
-        let mut fields = Vec::with_capacity(count);
-        let mut subs = Vec::with_capacity(count + 1);
-        for (i, (field, mut value)) in specs.into_iter().enumerate() {
-            if field == CapsuleField::Target {
-                value = target_title.clone().unwrap_or_default();
-            }
-            let (submit, escape, keys, tab) = (entity.clone(), entity.clone(), entity.clone(), entity.clone());
-            let placeholder: SharedString = match field {
-                CapsuleField::Target => t!("capsule.search_page").into(),
-                _ => field_label(field),
-            };
-            let input = cx.new(|cx| {
-                TextField::new(cx)
-                    .with_id(format!("capsule-field-{i}"))
-                    .with_text(value)
-                    .with_embedded(true)
-                    .with_placeholder(placeholder)
-                    .with_single_line_viewport(true)
-                    .on_submit(move |_, window, cx| {
-                        // Deferred: committing reads every field, this one included.
-                        let weak = submit.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.submit_capsule_field(field, window, cx));
-                        });
-                    })
-                    .on_escape(move |window, cx| {
-                        let _ = escape.update(cx, |this, cx| {
-                            this.close_capsule_overlays(window, cx);
-                        });
-                    })
-                    .on_tab(move |back, window, cx| {
-                        let _ = tab.update(cx, |this, cx| this.focus_capsule_field(i, if back { -1 } else { 1 }, window, cx));
-                    })
-                    .on_key_intercept(move |ev, window, cx| {
-                        let k = &ev.keystroke;
-                        if k.modifiers.secondary(cx) && k.key == "enter" {
-                            let weak = keys.clone();
-                            window.defer(cx, move |window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.commit_capsule_panel(true, window, cx));
-                            });
-                            return true;
-                        }
-                        if !k.modifiers.modified() && (k.key == "up" || k.key == "down") {
-                            let step: isize = if k.key == "up" { -1 } else { 1 };
-                            if matches!(field, CapsuleField::Target | CapsuleField::Mention) {
-                                let weak = keys.clone();
-                                window.defer(cx, move |window, cx| {
-                                    let _ = weak.update(cx, |this, cx| this.move_capsule_suggestion(i, step, window, cx));
-                                });
-                                return true;
-                            }
-                            if count > 1 {
-                                let weak = keys.clone();
-                                window.defer(cx, move |window, cx| {
-                                    let _ = weak.update(cx, |this, cx| this.focus_capsule_field(i, step, window, cx));
-                                });
-                                return true;
-                            }
-                        }
-                        false
-                    })
-            });
-            subs.push(cx.subscribe(&input, move |this, _, ev: &TextFieldEvent, cx| match ev {
-                TextFieldEvent::Changed(text) => this.capsule_field_changed(i, text, cx),
-                TextFieldEvent::Escape => {}
-                _ => {}
-            }));
-            fields.push((field, input));
-        }
-        if !read_only {
-            if let Some((_, first)) = fields.first() {
-                // GPUI resolves Outline actions before TextField's raw on_tab.
-                // Intercept only the two stock Tab bindings while a field of this
-                // panel owns focus. Keep remaps, pending chords and IME intact.
-                subs.push(cx.intercept_keystrokes(move |event, window, cx| {
-                    let key = &event.keystroke;
-                    let mods = key.modifiers;
-                    if key.key != "tab" || mods.platform || mods.control || mods.alt || mods.function || window.has_pending_keystrokes() {
-                        return;
-                    }
-                    let Some(page) = entity.upgrade() else { return };
-                    let Some(panel) = page.read(cx).capsule_panel.as_ref() else { return };
-                    let Some(i) = panel.fields.iter().position(|(_, field)| field.read(cx).is_focused(window)) else { return };
-                    if panel.fields[i].1.read(cx).is_composing() {
-                        return;
-                    }
-                    let (bindings, pending) =
-                        cx.key_bindings().borrow().bindings_for_input(std::slice::from_ref(key), &event.context_stack);
-                    let action = bindings.first().and_then(|binding| binding.action().as_any().downcast_ref::<DispatchTarget>());
-                    let expected = if mods.shift { "edit.outdent" } else { "edit.indent" };
-                    if pending || action.and_then(|a| a.target.simple_command_id()) != Some(expected) {
-                        return;
-                    }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    page.update(cx, |this, cx| this.focus_capsule_field(i, if mods.shift { -1 } else { 1 }, window, cx));
-                }));
-                first.update(cx, |f, cx| {
-                    f.select_all_text(cx);
-                    f.focus(window, cx);
-                });
-            }
-        }
-        let month = match &cap.kind {
-            CapsuleKind::Date(date) => parse_month(date),
-            _ => None,
-        };
-        self.capsule_panel = Some(CapsulePanel {
-            capsule: cap,
-            original_source,
-            original,
-            stale_field: None,
-            keep_selection_on_cancel: false,
-            at: anchor,
-            above_y,
-            scroll: ScrollHandle::new(),
-            revealed_error: Cell::new(None),
-            fields,
-            error: None,
-            selected_target,
-            target_edited: false,
-            target_title,
-            tag_usage,
-            suggestions,
-            suggestion_ix: 0,
-            suggestion_navigated: false,
-            read_only,
-            month,
-            entrance: EnterAnim::start(cx),
-            _subs: subs,
-        });
-        cx.notify();
-    }
-
-    /// What typing in the panel's field `index` updates besides the field itself.
-    fn capsule_field_changed(&mut self, index: usize, text: &str, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_mut() else { return };
-        let Some((field, _)) = panel.fields.get(index) else { return };
-        let field = *field;
-        panel.error = None;
-        panel.scroll.scroll_to_item(index);
-        match field {
-            CapsuleField::Date => {
-                if let Some(month) = parse_month(text) {
-                    panel.month = Some(month);
-                }
-            }
-            CapsuleField::Target | CapsuleField::Mention => {
-                panel.target_edited |= field == CapsuleField::Target;
-                panel.suggestion_navigated = false;
-                panel.suggestion_ix = 0;
-                let exclude = panel.capsule.target.node();
-                let next = if field == CapsuleField::Target {
-                    self.page_suggestions(text, exclude, cx)
-                } else {
-                    self.mention_suggestions(text, cx)
-                };
-                if let Some(panel) = self.capsule_panel.as_mut() {
-                    panel.suggestions = next;
-                }
-            }
+    /// Edit what `cap` hides, or a name everywhere: in the card, in the calendar, or, for a
+    /// formula, in its source.
+    pub fn edit_capsule(&mut self, cap: CapsuleSpan, window: &mut Window, cx: &mut Context<Self>) {
+        match (&cap.kind, cap.kind.field()) {
+            (CapsuleKind::Math { .. }, _) => self.enter_math(&cap, window, cx),
+            (CapsuleKind::Date(_), _) => self.open_calendar(cap, true, window, cx),
+            (_, Some(field)) => self.edit_capsule_field(cap, field, window, cx),
             _ => {}
         }
-        cx.notify();
     }
 
-    fn editable_capsule_panel(&self) -> Result<&CapsulePanel, &'static str> {
-        let panel = self.capsule_panel.as_ref().ok_or("no active capsule panel")?;
-        if panel.read_only {
-            return Err("capsule panel is read-only");
-        }
-        Ok(panel)
-    }
-
-    /// Apply the field change synchronously so a caller can commit in the same update.
-    pub fn set_capsule_field_text(&mut self, index: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let panel = self.editable_capsule_panel()?;
-        let (_, field) = panel.fields.get(index).ok_or("capsule field out of range")?;
-        field.update(cx, |input, cx| {
-            input.set_text(text, false, cx);
-            input.focus(window, cx);
-        });
-        self.capsule_field_changed(index, text, cx);
-        Ok(())
-    }
-
-    /// Report why the panel kept its values to callers that need a result.
-    pub fn try_commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        self.editable_capsule_panel()?;
-        // A page typed into the link's target field names the first match, as Enter there does.
-        if self.pick_submitted_suggestion(CapsuleField::Target, window, cx) {
-            self.commit_capsule_panel(open_after, window, cx);
-        }
-        let Some(panel) = self.capsule_panel.as_ref() else { return Ok(()) };
-        if let Some((field, error)) = panel.error {
-            return Err(format!("invalid capsule field {field:?}: {error:?}"));
-        }
-        if let Some(field) = panel.stale_field {
-            return Err(format!("the text changed under capsule field {field:?}"));
-        }
-        Ok(())
-    }
-
-    fn move_capsule_suggestion(&mut self, field_ix: usize, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_mut() else { return };
-        if panel.suggestions.is_empty() {
-            if panel.fields.len() > 1 {
-                self.focus_capsule_field(field_ix, step, window, cx);
-            }
+    /// Show what a pressed link or date hides, with the caret staying in the text.
+    pub fn show_capsule_card(&mut self, cap: CapsuleSpan, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode || self.capsule_card.as_ref().is_some_and(|c| c.capsule == cap) {
             return;
         }
-        let n = panel.suggestions.len() as isize;
-        panel.suggestion_ix = (panel.suggestion_ix as isize + step).rem_euclid(n) as usize;
-        panel.suggestion_navigated = true;
-        cx.notify();
-    }
-
-    fn submit_capsule_field(&mut self, field: CapsuleField, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pick_submitted_suggestion(field, window, cx) {
-            self.commit_capsule_panel(false, window, cx);
+        if matches!(cap.kind, CapsuleKind::Date(_)) {
+            self.open_calendar(cap, false, window, cx);
+        } else if cap.is_link() {
+            self.popover.close();
+            self.capsule_card =
+                Some(CapsuleCard { capsule: cap, calendar: None, seat: Seat::default(), entrance: EnterAnim::start(cx), _keys: None });
+            cx.notify();
         }
     }
 
-    /// Take the suggestion that submitting `field` stands for, if any; false when the panel
-    /// can't be committed.
-    fn pick_submitted_suggestion(&mut self, field: CapsuleField, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let should_pick = self.capsule_panel.as_ref().is_some_and(|panel| match field {
-            CapsuleField::Target => panel.target_edited,
-            CapsuleField::Mention => panel.suggestion_navigated && !panel.suggestions.is_empty(),
-            _ => false,
-        });
-        if should_pick {
-            if !self.check_capsule_anchor(window, cx) {
-                return false;
-            }
-            let Some(panel) = self.capsule_panel.as_mut() else { return false };
-            if panel.suggestions.is_empty() {
-                if field == CapsuleField::Target {
-                    panel.error = Some((CapsuleField::Target, CapsuleError::TargetNotFound));
-                    cx.notify();
-                    return false;
+    fn open_calendar(&mut self, cap: CapsuleSpan, keys: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let CapsuleKind::Date(date) = &cap.kind else { return };
+        let Some(day) = parse_day(date).filter(|_| !self.reading_mode) else { return };
+        if !self.caret_touches(&cap) {
+            self.begin_edit(cap.target, cap.raw_range.end, false, cx);
+        }
+        window.focus(&self.focus, cx);
+        self.capsule_menu = None;
+        self.popover.close();
+        self.close_inline();
+        if let Some(edit) = self.edit.as_mut().filter(|e| !e.sel.is_empty()) {
+            edit.sel = cap.raw_range.end..cap.raw_range.end;
+        }
+        let entity = cx.weak_entity();
+        let keys = keys.then(|| {
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let key = &event.keystroke;
+                if key.modifiers.modified() || window.has_pending_keystrokes() {
+                    return;
                 }
-            } else {
-                let ix = panel.suggestion_ix.min(panel.suggestions.len() - 1);
-                self.apply_capsule_suggestion(ix, false, window, cx);
+                let Some(page) = entity.upgrade() else { return };
+                if !page.read(cx).focus.is_focused(window) || page.read(cx).capsule_card.is_none() {
+                    return;
+                }
+                if page.update(cx, |this, cx| this.calendar_key(&key.key, window, cx)) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+        });
+        self.capsule_card = Some(CapsuleCard {
+            calendar: Some(CardCalendar { year: day.year(), month: day.month(), day: date.clone() }),
+            capsule: cap,
+            seat: Seat::default(),
+            entrance: EnterAnim::start(cx),
+            _keys: keys,
+        });
+        cx.notify();
+    }
+
+    fn calendar_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(calendar) = self.capsule_card.as_mut().and_then(|c| c.calendar.as_mut()) else { return false };
+        let Some(day) = parse_day(&calendar.day) else { return false };
+        let next = match key {
+            "left" => day.checked_sub_days(Days::new(1)),
+            "right" => day.checked_add_days(Days::new(1)),
+            "up" => day.checked_sub_days(Days::new(7)),
+            "down" => day.checked_add_days(Days::new(7)),
+            "pageup" => day.checked_sub_months(Months::new(1)),
+            "pagedown" => day.checked_add_months(Months::new(1)),
+            "enter" => {
+                let date = calendar.day.clone();
+                self.write_date(&date, window, cx);
+                return true;
             }
+            _ => return false,
+        };
+        if let Some(day) = next {
+            *calendar = CardCalendar { year: day.year(), month: day.month(), day: day.format("%Y-%m-%d").to_string() };
+            cx.notify();
         }
         true
     }
 
-    pub(super) fn apply_capsule_suggestion(&mut self, ix: usize, keep_open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_mut() else { return };
-        let Some(item) = panel.suggestions.get(ix).cloned() else { return };
-        match item {
-            CapsuleSuggestionItem::Page { id, title } => {
-                let old_title = panel.target_title.clone();
-                let new_default = markup::default_link_label(&title.replace(['[', ']'], ""));
-                panel.selected_target = Some(id);
-                panel.target_title = Some(title.clone());
-                panel.target_edited = false;
-                panel.suggestion_navigated = false;
-                panel.error = None;
-                let label_field = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Label).map(|(_, e)| e.clone());
-                let target_field = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Target).map(|(_, e)| e.clone());
-                if let Some(tf) = target_field {
-                    tf.update(cx, |f, cx| f.set_text(title.clone(), false, cx));
-                }
-                if let Some(lf) = label_field {
-                    let cur = lf.read(cx).text().trim().to_string();
-                    let matches_old_default = cur.is_empty()
-                        || old_title.as_deref().is_some_and(|ot| {
-                            let full = ot.replace(['[', ']'], "");
-                            cur == full || cur == markup::default_link_label(&full)
-                        });
-                    if matches_old_default {
-                        let next = if new_default.is_empty() { title } else { new_default };
-                        lf.update(cx, |f, cx| {
-                            f.set_text(next, true, cx);
-                            if keep_open {
-                                f.focus(window, cx);
-                            }
-                        });
-                    } else if keep_open {
-                        lf.update(cx, |f, cx| f.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            }
-            CapsuleSuggestionItem::Mention { name, .. } => {
-                panel.suggestion_navigated = false;
-                panel.error = None;
-                if let Some(mf) = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Mention).map(|(_, e)| e.clone()) {
-                    mf.update(cx, |f, cx| f.set_text(name, false, cx));
-                }
-                if keep_open {
-                    self.commit_capsule_panel(false, window, cx);
-                }
-            }
+    /// Put `date` where the calendar's date is.
+    fn write_date(&mut self, date: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.capsule_card.take() else { return };
+        cx.notify();
+        if parse_day(date).is_none()
+            || self.capsule_for_raw(card.capsule.target, card.capsule.raw_range.start, cx).as_ref() != Some(&card.capsule)
+        {
+            return;
+        }
+        if card.capsule.plain_text() == date {
+            self.place_caret_after_capsule(&card.capsule, card.capsule.raw_range.end, cx);
+        } else {
+            self.rewrite_capsule_range(&card.capsule, date, false, window, cx);
         }
     }
 
-    fn focus_capsule_field(&mut self, from: usize, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_ref() else { return };
-        let n = panel.fields.len() as isize;
-        // An unbound Tab reaches on_tab inside the current TextField update.
-        // Never re-enter that same entity when there is no other field.
-        if n <= 1 {
+    fn caret_touches(&self, cap: &CapsuleSpan) -> bool {
+        self.edit.as_ref().is_some_and(|e| {
+            e.target == cap.target && e.sel.is_empty() && cap.raw_range.start <= e.sel.start && e.sel.end <= cap.raw_range.end
+        })
+    }
+
+    /// Edit `field` of `cap` in the one-line card.
+    pub fn edit_capsule_field(&mut self, cap: CapsuleSpan, field: CapsuleField, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_mode {
             return;
         }
-        let next = (from as isize + step).rem_euclid(n) as usize;
-        panel.scroll.scroll_to_item(next);
-        let field = panel.fields[next].1.clone();
-        field.update(cx, |f, cx| {
+        let Some(origin) = self.capsule_origin(&cap, cx) else { return };
+        // The card a click showed turns into a field where it is.
+        let shown = self.capsule_card.take().filter(|c| c.capsule == cap && c.calendar.is_none());
+        let touches = |e: &&Edit| e.target == cap.target && e.sel.start <= cap.raw_range.end && cap.raw_range.start <= e.sel.end;
+        let before = self.edit.as_ref().filter(touches).map(|e| (e.sel.clone(), e.reversed));
+        self.begin_edit(cap.target, cap.raw_range.start, false, cx);
+        if let Some(e) = self.edit.as_mut() {
+            e.sel = cap.raw_range.clone();
+            e.reversed = false;
+        }
+        let uses = match &cap.kind {
+            CapsuleKind::Tag(tag) | CapsuleKind::Mention(tag) => self.session.read(cx).ws.tree.tag_usage(tag).0,
+            _ => 0,
+        };
+        let matches = if field == CapsuleField::Target { self.page_matches("", cap.target.node(), cx) } else { Vec::new() };
+
+        let entity = cx.weak_entity();
+        let (submit, escape, keys) = (entity.clone(), entity.clone(), entity);
+        let input = cx.new(|cx| {
+            TextField::new(cx)
+                .with_id("capsule-field")
+                .with_text(cap.kind.value(field))
+                .with_embedded(true)
+                .with_placeholder(field_placeholder(field))
+                .with_placeholder_when_focused(true)
+                .with_single_line_viewport(true)
+                .on_submit(move |_, window, cx| {
+                    // Deferred: committing reads the field this runs in.
+                    let weak = submit.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.commit_capsule_panel(false, window, cx));
+                    });
+                })
+                .on_escape(move |window, cx| {
+                    let _ = escape.update(cx, |this, cx| {
+                        this.close_capsule_overlays(window, cx);
+                    });
+                })
+                .on_key_intercept(move |ev, window, cx| {
+                    let k = &ev.keystroke;
+                    if k.modifiers.secondary(cx) && k.key == "enter" {
+                        let weak = keys.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.commit_capsule_panel(true, window, cx));
+                        });
+                        return true;
+                    }
+                    let step = match k.key.as_str() {
+                        "up" => -1,
+                        "down" => 1,
+                        _ => return false,
+                    };
+                    if k.modifiers.modified() || field != CapsuleField::Target {
+                        return false;
+                    }
+                    let _ = keys.update(cx, |this, cx| this.step_capsule_match(step, cx));
+                    true
+                })
+        });
+        let changes = cx.subscribe(&input, |this, _, ev: &TextFieldEvent, cx| {
+            if let TextFieldEvent::Changed(text) = ev {
+                this.capsule_text_changed(text, cx);
+            }
+        });
+        input.update(cx, |f, cx| {
             f.select_all_text(cx);
             f.focus(window, cx);
         });
+        let (seat, entrance) = match shown {
+            Some(card) => (card.seat, card.entrance),
+            None => (Seat::default(), EnterAnim::start(cx)),
+        };
+        self.capsule_panel = Some(CapsulePanel {
+            capsule: cap,
+            field,
+            input,
+            error: None,
+            stale: false,
+            uses,
+            matches,
+            selected: None,
+            origin,
+            before,
+            // A page search is taller than the card it grew from.
+            seat: if field == CapsuleField::Target { Seat { above: None, ..seat } } else { seat },
+            entrance,
+            _changes: changes,
+        });
         cx.notify();
     }
 
-    fn panel_field(&self, field: CapsuleField) -> Option<Entity<TextField>> {
-        self.capsule_panel.as_ref()?.fields.iter().find(|(f, _)| *f == field).map(|(_, e)| e.clone())
+    fn capsule_text_changed(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(panel) = self.capsule_panel.as_mut() else { return };
+        panel.error = None;
+        if panel.field == CapsuleField::Target {
+            let exclude = panel.capsule.target.node();
+            let matches = self.page_matches(text, exclude, cx);
+            if let Some(panel) = self.capsule_panel.as_mut() {
+                panel.selected = (!text.trim().is_empty() && !matches.is_empty()).then_some(0);
+                panel.matches = matches;
+            }
+        }
+        cx.notify();
     }
 
-    /// Commit or retain the capsule panel on scroll without letting caret-reveal
-    /// scroll the viewport back to the capsule row.
-    pub(super) fn commit_capsule_panel_on_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved_top = self.list.logical_scroll_top();
-        self.commit_capsule_panel(false, window, cx);
-        if self.capsule_panel.is_none() {
-            self.list.scroll_to(saved_top);
-            self.on_user_scroll();
-        }
+    fn step_capsule_match(&mut self, step: isize, cx: &mut Context<Self>) {
+        let Some(panel) = self.capsule_panel.as_mut().filter(|p| !p.matches.is_empty()) else { return };
+        let count = panel.matches.len() as isize;
+        let from = panel.selected.map_or(if step > 0 { -1 } else { 0 }, |ix| ix as isize);
+        panel.selected = Some((from + step).rem_euclid(count) as usize);
+        cx.notify();
     }
 
-    /// Write the panel's values (one undo step) and close it; with `open_after`, then open or
-    /// search the capsule. A value that cannot be written keeps the panel open on that field.
-    pub fn commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.check_capsule_anchor(window, cx) {
-            return;
-        }
-        let Some(mut panel) = self.capsule_panel.take() else { return };
-        if panel.read_only {
-            window.focus(&self.focus, cx);
+    /// Type `text` into the open card or calendar.
+    pub fn set_capsule_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(calendar) = self.capsule_card.as_mut().and_then(|c| c.calendar.as_mut()) {
+            let day = parse_day(text).ok_or("expected a date like 2026-12-28")?;
+            *calendar = CardCalendar { year: day.year(), month: day.month(), day: text.trim().to_string() };
             cx.notify();
+            return Ok(());
+        }
+        let input = self.capsule_panel.as_ref().ok_or("no active capsule panel")?.input.clone();
+        input.update(cx, |input, cx| {
+            input.set_text(text, false, cx);
+            input.focus(window, cx);
+        });
+        self.capsule_text_changed(text, cx);
+        Ok(())
+    }
+
+    /// Commit for callers that need to know why the card kept its value.
+    pub fn try_commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Some(day) = self.capsule_card.as_ref().and_then(|c| c.calendar.as_ref()).map(|c| c.day.clone()) {
+            self.write_date(&day, window, cx);
+            return Ok(());
+        }
+        if self.capsule_panel.is_none() {
+            return Err("no active capsule panel".into());
+        }
+        self.commit_capsule_panel(open_after, window, cx);
+        match self.capsule_panel.as_ref() {
+            Some(CapsulePanel { error: Some(error), field, .. }) => Err(format!("invalid capsule field {field:?}: {error:?}")),
+            Some(CapsulePanel { stale: true, .. }) => Err("the text changed under the capsule panel".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Write the card's value as one undo step and close it; with `open_after`, then follow the
+    /// link. A value that can't be written keeps the card open.
+    pub fn commit_capsule_panel(&mut self, open_after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.check_capsule_panel(window, cx) {
             return;
         }
-        if let Some((_, composing)) = panel.fields.iter().find(|(_, e)| e.read(cx).is_composing()) {
-            composing.update(cx, |f, cx| {
+        let Some(panel) = self.capsule_panel.as_ref() else { return };
+        if panel.input.read(cx).is_composing() {
+            let input = panel.input.clone();
+            input.update(cx, |f, cx| {
                 if !f.is_focused(window) {
                     f.focus(window, cx);
                 }
             });
-            self.capsule_panel = Some(panel);
-            cx.notify();
             return;
         }
-        let values: Vec<(CapsuleField, String)> = panel.fields.iter().map(|(f, e)| (*f, e.read(cx).text().to_string())).collect();
+        let entered = panel.input.read(cx).text().to_string();
         let cap = panel.capsule.clone();
-        let result = if matches!(cap.kind, CapsuleKind::InternalLink { .. }) && panel.target_edited && panel.suggestions.is_empty() {
-            Err(CapsuleError::TargetNotFound)
-        } else {
-            cap.kind.apply_with_target(&values, panel.selected_target, panel.target_title.as_deref())
+        let title = match &cap.kind {
+            CapsuleKind::InternalLink { target, .. } => self.page_title(*target, cx),
+            _ => None,
         };
-        match result {
-            Err(error) => {
-                let field = error_field(error);
-                panel.error = Some((field, error));
-                if let Some((_, input)) = panel.fields.iter().find(|(f, _)| *f == field) {
-                    input.update(cx, |f, cx| f.focus(window, cx));
+        let result = match panel.field {
+            CapsuleField::Target => match panel.selected.and_then(|ix| panel.matches.get(ix)) {
+                Some((page, name)) => {
+                    cap.kind.retarget(*page, name, title.as_deref()).map(CapsuleWrite::Replace).ok_or(CapsuleError::TargetNotFound)
                 }
-                self.capsule_panel = Some(panel);
-                cx.notify();
+                // Enter without a search changes nothing.
+                None if entered.trim().is_empty() => {
+                    self.close_capsule_panel(window, cx);
+                    return;
+                }
+                None => Err(CapsuleError::TargetNotFound),
+            },
+            _ if !panel.has_draft(cx) && !open_after => {
+                self.close_capsule_panel(window, cx);
+                return;
             }
-            Ok(CapsuleWrite::RenameTag { old, new }) => {
-                if old != new {
-                    self.rename_tag_everywhere(&cap, &old, &new, cx);
-                } else {
+            field => cap.kind.apply(field, &entered, title.as_deref()),
+        };
+        let write = match result {
+            Ok(write) => write,
+            Err(error) => {
+                if let Some(panel) = self.capsule_panel.as_mut() {
+                    panel.error = Some(error);
+                    panel.input.clone().update(cx, |f, cx| f.focus(window, cx));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        self.capsule_panel = None;
+        match write {
+            CapsuleWrite::Rename { old, new } => {
+                if old == new {
                     self.place_caret_after_capsule(&cap, cap.raw_range.end, cx);
+                } else {
+                    self.rename_tag_everywhere(&cap, &old, &new, cx);
                 }
                 window.focus(&self.focus, cx);
                 if open_after && !self.compact_capture {
                     self.search_for(&new, window, cx);
                 }
-                cx.notify();
             }
-            Ok(CapsuleWrite::Replace(replacement)) => {
-                let current = {
-                    let s = self.session.read(cx);
-                    target_raw_state(s, self.model.zoom, cap.target)
-                        .and_then(|(_, raw, _, _)| raw.get(cap.raw_range.clone()).map(str::to_string))
-                };
-                if current.as_deref() != Some(replacement.as_str()) {
-                    if let CapsuleKind::Image { .. } = cap.kind {
-                        self.set_image_caption(cap.target.node(), &replacement, cx);
-                    } else {
-                        self.rewrite_capsule_range(&cap, &replacement, false, window, cx);
-                    }
-                } else {
+            CapsuleWrite::Replace(replacement) => {
+                if self.edit_text(cx).get(cap.raw_range.clone()) == Some(replacement.as_str()) {
                     self.place_caret_after_capsule(&cap, cap.raw_range.end, cx);
+                } else {
+                    self.rewrite_capsule_range(&cap, &replacement, false, window, cx);
                 }
                 window.focus(&self.focus, cx);
-                if open_after {
-                    let start = cap.raw_range.start;
-                    if let Some(next) = self.capsule_for_raw(cap.target, start, cx).filter(|c| self.can_activate_capsule(c)) {
-                        self.activate_capsule(&next, window, cx);
-                    }
+                let next = open_after.then(|| self.capsule_for_raw(cap.target, cap.raw_range.start, cx)).flatten();
+                if let Some(next) = next.filter(|c| self.can_activate_capsule(c)) {
+                    self.activate_capsule(&next, window, cx);
                 }
-                cx.notify();
             }
         }
+        cx.notify();
     }
 
     /// Rename `old` to `new` in every bullet as one undo step, keeping the caret after the
@@ -986,111 +811,154 @@ impl NodePage {
         cx.emit(PageEvent::Toast(t!("capsule.tag_renamed", count = changed.len())));
     }
 
-    fn set_image_caption(&mut self, id: NodeId, caption: &str, cx: &mut Context<Self>) {
-        self.seal_history(cx);
-        let before = self.caret();
-        self.session.update(cx, |s, _| {
-            let src = s.ws.tree.source(id);
-            s.ws.tree.set_text(src, caption);
-        });
-        self.heights.invalidate_row(id);
-        self.commit_structure(before, false, cx);
-    }
-
-    /// Run one of the panel's secondary actions.
-    pub fn run_capsule_action(&mut self, action: CapsuleAction, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.check_capsule_anchor(window, cx) {
-            return;
-        }
-        let Some(panel) = self.capsule_panel.as_ref() else { return };
-        let cap = panel.capsule.clone();
-        let at = panel.at;
-        let selected_target = panel.selected_target;
+    /// Run an action of a card or a menu on `cap`. `at` is where a further menu opens.
+    pub fn run_capsule_action(
+        &mut self,
+        cap: &CapsuleSpan,
+        action: CapsuleAction,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = cap.target.node();
         match action {
-            CapsuleAction::Open => {
-                self.capsule_panel = None;
-                self.popover.close();
-                window.focus(&self.focus, cx);
-                match &cap.kind {
-                    CapsuleKind::InternalLink { target, .. } if !self.compact_capture => {
-                        self.open_internal_link(selected_target.unwrap_or(*target), window, cx);
-                    }
-                    CapsuleKind::ExternalLink { url, .. } => {
-                        platform::host(cx).open_url(url, cx);
-                    }
-                    CapsuleKind::Date(date) if !self.compact_capture => {
-                        let id = self.session.update(cx, |s, cx| s.open_day(date, cx));
-                        self.zoom_to(id, window, cx);
-                    }
-                    _ => {}
+            CapsuleAction::Open => match &cap.kind {
+                CapsuleKind::Date(date) if !self.compact_capture => {
+                    self.capsule_card = None;
+                    let id = self.session.update(cx, |s, cx| s.open_day(date, cx));
+                    self.zoom_to(id, window, cx);
                 }
-                cx.notify();
-                return;
-            }
+                CapsuleKind::Date(_) => {}
+                _ => self.activate_capsule(cap, window, cx),
+            },
             CapsuleAction::FindRelated => {
-                self.capsule_panel = None;
-                self.popover.close();
-                window.focus(&self.focus, cx);
-                if !self.compact_capture {
-                    match &cap.kind {
-                        CapsuleKind::Tag(t) | CapsuleKind::Mention(t) => self.search_for(t, window, cx),
-                        CapsuleKind::Date(d) => self.search_for(&format!("date:{d}"), window, cx),
-                        CapsuleKind::Highlight(h) | CapsuleKind::Code(h) => {
-                            let q = h.trim();
-                            if !q.is_empty() {
-                                self.search_for(q, window, cx);
-                            }
-                        }
-                        _ => {}
-                    }
+                self.capsule_card = None;
+                let query = match &cap.kind {
+                    CapsuleKind::Date(day) => format!("date:{day}"),
+                    _ => cap.plain_text().trim().to_string(),
+                };
+                if !self.compact_capture && !query.is_empty() {
+                    self.search_for(&query, window, cx);
                 }
-                cx.notify();
-                return;
             }
-            CapsuleAction::Today => {
-                let date = today();
-                if let Some(field) = self.panel_field(CapsuleField::Date) {
-                    field.update(cx, |f, cx| {
-                        f.set_text(date.clone(), false, cx);
-                        f.focus(window, cx);
-                    });
-                }
-                if let Some(panel) = self.capsule_panel.as_mut() {
-                    panel.month = parse_month(&date);
-                    panel.error = None;
-                }
-                cx.notify();
-                return;
-            }
+            CapsuleAction::Edit(field) => self.edit_capsule_field(cap.clone(), field, window, cx),
+            CapsuleAction::PickDate => self.open_calendar(cap.clone(), true, window, cx),
             CapsuleAction::CopyUrl => {
                 if let CapsuleKind::ExternalLink { url, .. } = &cap.kind {
                     self.write_clipboard_text(url.clone(), cx);
                 }
             }
-            CapsuleAction::CopyRaw => self.copy_capsule(&cap, cx),
-            CapsuleAction::CopyPlain => self.copy_capsule_plain(&cap, cx),
+            CapsuleAction::CopyRaw => self.copy_capsule(cap, cx),
+            CapsuleAction::CopyPlain => self.copy_capsule_plain(cap, cx),
             CapsuleAction::Unlink | CapsuleAction::RemoveHighlight | CapsuleAction::Unwrap => {
                 if let Some(replacement) = cap.kind.action_replacement(action) {
-                    self.capsule_panel = None;
-                    self.rewrite_capsule_range(&cap, &replacement, false, window, cx);
-                    return;
+                    self.rewrite_capsule_range(cap, &replacement, false, window, cx);
                 }
             }
-            CapsuleAction::ReplaceImage => self.pick_replacement_image(cap.target.node(), cx),
+            CapsuleAction::EditCaption => {
+                let end = self.session.read(cx).ws.tree.content(id).text.len();
+                self.start_edit(Target::Text(id), end, window, cx);
+            }
+            CapsuleAction::ReplaceImage => self.pick_replacement_image(id, cx),
             CapsuleAction::CopyImage => {
-                if self.copy_image(cap.target.node(), cx) {
+                if self.copy_image(id, cx) {
                     cx.emit(PageEvent::Toast(t!("capsule.copied").into()));
                 }
             }
-            CapsuleAction::SaveImage => self.save_image(cap.target.node(), cx),
-            CapsuleAction::More => {
-                self.capsule_panel = None;
-                self.open_bullet_menu(cap.target.node(), at, cx);
-                cx.notify();
-                return;
+            CapsuleAction::SaveImage => self.save_image(id, cx),
+            CapsuleAction::More => self.open_bullet_menu(id, at, cx),
+        }
+        cx.notify();
+    }
+
+    /// Open the right-click menu.
+    pub fn open_capsule_menu(&mut self, cap: CapsuleSpan, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(origin) = self.capsule_origin(&cap, cx) else { return };
+        self.popover.close();
+        self.capsule_panel = None;
+        self.capsule_card = None;
+        self.capsule_menu = Some(CapsuleMenu {
+            at,
+            capsule: cap,
+            origin,
+            cursor: MenuCursor::default(),
+            scroll: ScrollHandle::new(),
+            entrance: EnterAnim::start(cx),
+        });
+        cx.notify();
+    }
+
+    /// The right-click menu of whatever shows at `raw_ix`.
+    pub(super) fn open_capsule_menu_at_raw(&mut self, target: Target, raw_ix: usize, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(cap) = self.capsule_for_raw(target, raw_ix, cx) else { return false };
+        self.open_capsule_menu(cap, at, cx);
+        true
+    }
+
+    pub fn pick_capsule_menu(&mut self, action: CapsuleAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.capsule_menu.take() else { return };
+        cx.notify();
+        if self.capsule_holds(&menu.capsule, &menu.origin, cx) {
+            window.focus(&self.focus, cx);
+            self.run_capsule_action(&menu.capsule, action, menu.at, window, cx);
+        }
+    }
+
+    /// Whether `action` can run here.
+    fn offers(&self, cap: &CapsuleSpan, action: CapsuleAction) -> bool {
+        let leaves = match action {
+            CapsuleAction::FindRelated => true,
+            CapsuleAction::Open => !matches!(cap.kind, CapsuleKind::ExternalLink { .. }),
+            _ => false,
+        };
+        (!self.reading_mode || action.reads_only()) && !(self.compact_capture && leaves)
+    }
+
+    pub(super) fn render_capsule_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cap = self.capsule_menu.as_ref()?.capsule.clone();
+        let groups: Vec<Vec<CapsuleAction>> = cap
+            .kind
+            .menu()
+            .into_iter()
+            .map(|group| group.into_iter().filter(|a| self.offers(&cap, *a)).collect::<Vec<_>>())
+            .filter(|group| !group.is_empty())
+            .collect();
+        let (focus, entity) = (self.focus.clone(), cx.entity());
+        let state = self.capsule_menu.as_mut()?;
+        let mut menu = ReadingMenu::new("capsule-menu", ReadingMenuDock::Point(state.at), state.cursor);
+        let mut row = 0;
+        for (i, group) in groups.into_iter().enumerate() {
+            if i > 0 {
+                menu.separator();
+            }
+            for action in group {
+                let (icon, label) = action_label(&cap.kind, action);
+                let f2 = match action {
+                    CapsuleAction::PickDate => true,
+                    CapsuleAction::Edit(field) => cap.kind.field() == Some(field),
+                    _ => false,
+                };
+                menu.item(ReadingItem::new(("capsule-menu-item", row), VisualIcon::Svg(icon), label, f2.then(|| "F2".to_string()), action));
+                row += 1;
             }
         }
-        self.close_capsule_panel(false, window, cx);
+        let motion = state.entrance.sample(window, cx);
+        let scroll = state.scroll.clone();
+        Some(menu.with_motion(motion).paint(&focus, &scroll, window, cx, move |intent, window, app| {
+            entity.update(app, |this, cx| match intent {
+                ReadingMenuIntent::Pick(action) => this.pick_capsule_menu(*action, window, cx),
+                ReadingMenuIntent::CursorChanged(cursor) => {
+                    if let Some(m) = this.capsule_menu.as_mut() {
+                        m.cursor = *cursor;
+                        cx.notify();
+                    }
+                }
+                ReadingMenuIntent::Close => {
+                    this.capsule_menu = None;
+                    cx.notify();
+                }
+            });
+        }))
     }
 
     // A replacement belongs to a specific picture, not its editable caption.
@@ -1168,217 +1036,209 @@ impl NodePage {
         cx.emit(PageEvent::SaveFile { file_name: format!("{stem}.{ext}"), mime, bytes });
     }
 
-    fn shift_panel_month(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_mut() else { return };
-        let Some(ym) = panel.month else { return };
-        panel.month = Some(shift_month(ym, delta));
-        cx.notify();
+    /// Show the end state of the cards and the menu at once.
+    pub(super) fn settle_capsule_motion(&mut self) {
+        let entrances = [
+            self.capsule_panel.as_mut().map(|p| &mut p.entrance),
+            self.capsule_card.as_mut().map(|c| &mut c.entrance),
+            self.capsule_menu.as_mut().map(|m| &mut m.entrance),
+        ];
+        entrances.into_iter().flatten().for_each(EnterAnim::finish);
     }
 
-    fn pick_panel_date(&mut self, date: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(field) = self.panel_field(CapsuleField::Date) {
-            field.update(cx, |f, cx| {
-                f.set_text(date, false, cx);
-                f.focus(window, cx);
-            });
-        }
-        if let Some(panel) = self.capsule_panel.as_mut() {
-            panel.error = None;
-        }
-        cx.notify();
-    }
-
-    fn reset_panel_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(panel) = self.capsule_panel.as_ref() else { return };
-        let Some(title) = panel.target_title.as_ref().filter(|_| !panel.read_only) else { return };
-        let full = title.replace(['[', ']'], "");
-        let stem = markup::default_link_label(&full);
-        let next = if stem.is_empty() { full } else { stem };
-        if let Some((_, field)) = panel.fields.first() {
-            field.update(cx, |f, cx| {
-                f.set_text(next, true, cx);
-                f.focus(window, cx);
-            });
+    /// Drop the card once the caret has left its link or date, or the text under it changed.
+    fn sync_capsule_card(&mut self, window: &Window, cx: &App) {
+        let Some(card) = self.capsule_card.as_ref() else { return };
+        let cap = &card.capsule;
+        let busy = self.capsule_panel.is_some() || self.capsule_menu.is_some() || self.inline.is_some() || self.is_composing();
+        let holds = !busy
+            && !self.reading_mode
+            && self.focus.is_focused(window)
+            && self.caret_touches(cap)
+            && self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(cap);
+        if !holds {
+            self.capsule_card = None;
         }
     }
 
-    pub fn render_capsule_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let motion = self.capsule_panel.as_mut()?.entrance.sample(window, cx);
-        let panel = self.capsule_panel.as_ref()?;
+    /// After a paint moved the edited text, its card has to follow. True when it does.
+    pub(super) fn capsule_card_moved(&mut self, cx: &App) -> bool {
+        let start = match (&self.capsule_panel, &self.capsule_card) {
+            (Some(p), _) => p.capsule.raw_range.start,
+            (_, Some(c)) => c.capsule.raw_range.start,
+            _ => return false,
+        };
+        let Some(anchor) = self.line_anchor(start, cx) else { return false };
+        let seat = match (&mut self.capsule_panel, &mut self.capsule_card) {
+            (Some(p), _) => &mut p.seat,
+            (_, Some(c)) => &mut c.seat,
+            _ => return false,
+        };
+        seat.anchor.replace(anchor) != Some(anchor)
+    }
+
+    /// What `cap` hides, which sets the width of its card whether it rests or is edited.
+    fn capsule_text(&self, cap: &CapsuleSpan, cx: &App) -> Option<String> {
+        match &cap.kind {
+            CapsuleKind::ExternalLink { bare: true, .. } => None,
+            CapsuleKind::ExternalLink { url, .. } => Some(url.clone()),
+            CapsuleKind::InternalLink { target, .. } => self.page_title(*target, cx),
+            _ => Some(cap.plain_text().to_string()),
+        }
+    }
+
+    fn capsule_card_width(&self, cap: &CapsuleSpan, window: &Window, cx: &App) -> Pixels {
         let theme = cx.theme();
-        let cap = panel.capsule.clone();
-        // Follow the actual outline inset (including the host toolbar), without
-        // requiring a platform host in detached or compact pages.
-        let viewport = window.viewport_size();
-        let chrome = self.list.viewport_bounds().top().min(viewport.height * 0.3).max(px(0.));
-        let (at, above_y) = if !matches!(cap.kind, CapsuleKind::Image { .. }) {
-            self.edit
-                .as_ref()
-                .filter(|e| e.target == cap.target)
-                .and_then(|e| {
-                    let layout = e.layout.as_ref()?;
-                    let map = self.edit_map(cx);
-                    let (pos, lh) = layout.position_for_raw(cap.raw_range.start, &map)?;
-                    Some((point(pos.x - px(6.), pos.y + lh + px(3.)), pos.y - px(3.)))
-                })
-                .unwrap_or((panel.at, panel.above_y))
-        } else {
-            (panel.at, panel.above_y)
+        let text: SharedString = self.capsule_text(cap, cx).unwrap_or_default().replace('\n', " ").into();
+        let run = TextRun {
+            len: text.len(),
+            font: window.text_style().font(),
+            color: theme.colors.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
         };
-
-        let show_suggestions = !panel.read_only
-            && !panel.suggestions.is_empty()
-            && match &cap.kind {
-                CapsuleKind::InternalLink { .. } => {
-                    panel.target_edited || panel.fields.iter().any(|(f, e)| *f == CapsuleField::Target && e.read(cx).is_focused(window))
-                }
-                CapsuleKind::Mention(_) => true,
-                _ => false,
-            };
-
-        let (pref_w, desired_h) = match &cap.kind {
-            CapsuleKind::Date(_) => (304., 320.),
-            CapsuleKind::InternalLink { .. } => (272., if show_suggestions { 312. } else { 188. }),
-            CapsuleKind::ExternalLink { .. } => (272., 196.),
-            CapsuleKind::Mention(_) => (248., if show_suggestions { 235. } else { 125. }),
-            CapsuleKind::Math { display: true, .. } => (340., 240.),
-            CapsuleKind::Math { display: false, .. } => (304., 210.),
-            CapsuleKind::Tag(_) | CapsuleKind::Highlight(_) | CapsuleKind::Code(_) | CapsuleKind::Image { .. } => (244., 125.),
-        };
-        let fit = PanelFit::for_popover(viewport, chrome, at, above_y, theme.ui_scale, pref_w, desired_h);
-
-        // Each group is a direct child. Reveal a rejected field once, not on
-        // every frame (which would trap the user above the other actions).
-        let failed = panel.stale_field.or_else(|| panel.error.map(|(field, _)| field));
-        if panel.revealed_error.replace(failed) != failed {
-            if let Some(i) = panel.fields.iter().position(|(field, _)| Some(*field) == failed) {
-                panel.scroll.scroll_to_item(i);
-            }
-        }
-
-        let mut date_value = String::new();
-        let mut fields = Vec::with_capacity(panel.fields.len());
-        for (field, input) in &panel.fields {
-            let value = input.read(cx).text().to_string();
-            if *field == CapsuleField::Date {
-                date_value = value.clone();
-            }
-            let reset_label = if matches!((field, &cap.kind), (CapsuleField::Label, CapsuleKind::InternalLink { .. })) {
-                self.title_reset_label(panel, &value)
-            } else {
-                None
-            };
-            let hint = if panel.stale_field == Some(*field) {
-                CapsuleFieldHint::Error(t!("capsule.error.stale").into())
-            } else if let Some((_, error)) = panel.error.filter(|(f, _)| f == field) {
-                CapsuleFieldHint::Error(error_text(error))
-            } else if *field == CapsuleField::Label && matches!(cap.kind, CapsuleKind::InternalLink { .. }) {
-                match &panel.target_title {
-                    Some(title) => CapsuleFieldHint::TargetTitle(title.replace(['[', ']'], "").into()),
-                    None => CapsuleFieldHint::TargetDeleted(t!("capsule.target_deleted").into()),
-                }
-            } else if let (CapsuleField::Tag, Some((uses, _))) = (field, panel.tag_usage) {
-                CapsuleFieldHint::Info(t!("capsule.tag_uses", count = uses).into())
-            } else if *field == CapsuleField::Code && !panel.read_only && value.is_empty() {
-                CapsuleFieldHint::Info(t!("capsule.code_empty").into())
-            } else {
-                CapsuleFieldHint::None
-            };
-            fields.push(CapsuleFieldRow {
-                label: field_label(*field),
-                read_only_value: value.into(),
-                input: Some(input.clone()),
-                has_error: failed == Some(*field),
-                mono: false,
-                multiline: false,
-                reset_label,
-                hint,
-            });
-        }
-
-        let suggestions: Vec<CapsuleSuggestion> = if show_suggestions {
-            panel
-                .suggestions
-                .iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let selected = ix == panel.suggestion_ix;
-                    match item {
-                        CapsuleSuggestionItem::Page { title, .. } => {
-                            CapsuleSuggestion { icon: "file-text", label: title.clone().into(), detail: SharedString::default(), selected }
-                        }
-                        CapsuleSuggestionItem::Mention { name, count } => {
-                            CapsuleSuggestion { icon: "at-sign", label: name.clone().into(), detail: format!("{count}").into(), selected }
-                        }
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let date_grid = panel.month.filter(|_| !panel.read_only).map(|(year, month)| CapsuleDateGridProps {
-            year,
-            month,
-            selected_date: date_value.into(),
-            today: today().into(),
-        });
-
-        let mut action_ids = Vec::new();
-        let mut actions = Vec::new();
-        for action in cap.kind.actions() {
-            if (panel.read_only && !reads_only(action)) || action == CapsuleAction::Today {
-                continue;
-            }
-            if self.compact_capture && matches!(action, CapsuleAction::FindRelated | CapsuleAction::Open) {
-                continue;
-            }
-            let (icon, label) = action_label(&cap.kind, action);
-            action_ids.push(action);
-            actions.push(CapsuleActionButton { icon, label });
-        }
-
-        let page = cx.entity();
-        let guard = Rc::new(|focus: &gpui::FocusHandle, action: &DispatchTarget, window: &mut Window, cx: &mut App| {
-            super::guard_outline_field_action(focus.clone())(action, window, cx);
-        });
-        Some(capsule_panel_with_motion(
-            CapsulePanelProps { fit, read_only: panel.read_only, fields, suggestions, date_grid, actions, on_field_action: Some(guard) },
-            &panel.scroll,
-            motion,
-            window,
-            cx,
-            move |intent, window, app| {
-                page.update(app, |this, cx| match intent {
-                    CapsulePanelIntent::Commit => this.commit_capsule_panel(false, window, cx),
-                    CapsulePanelIntent::ResetField(_) => this.reset_panel_title(window, cx),
-                    CapsulePanelIntent::PickSuggestion(ix) => this.apply_capsule_suggestion(ix, true, window, cx),
-                    CapsulePanelIntent::PickDate(date) => this.pick_panel_date(date.to_string(), window, cx),
-                    CapsulePanelIntent::PickToday => this.run_capsule_action(CapsuleAction::Today, window, cx),
-                    CapsulePanelIntent::ShiftMonth(delta) => this.shift_panel_month(delta, cx),
-                    CapsulePanelIntent::Action(ix) => {
-                        if let Some(&action) = action_ids.get(ix) {
-                            this.run_capsule_action(action, window, cx);
-                        }
-                    }
-                    CapsulePanelIntent::DismissOutside => {
-                        this.commit_capsule_panel(false, window, cx);
-                    }
-                });
-            },
-        ))
+        let width = if text.is_empty() { px(0.) } else { window.text_system().shape_line(text, theme.font_size.sub, &[run], None).width };
+        capsule_row_width(width, self.list.viewport_bounds().size.width, cap.is_link(), theme.ui_scale)
     }
 
-    /// "Use page title" beside an internal link's text, while the text differs from the title.
-    fn title_reset_label(&self, panel: &CapsulePanel, label: &str) -> Option<SharedString> {
-        let title = panel.target_title.as_ref().filter(|_| !panel.read_only)?;
-        let full = title.replace(['[', ']'], "");
-        let stem = markup::default_link_label(&full);
-        let cur = label.trim();
-        if cur == full || cur == stem {
+    pub fn render_capsule_card(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.sync_capsule_card(window, cx);
+        let cap = match (&self.capsule_panel, &self.capsule_card) {
+            (Some(p), _) => p.capsule.clone(),
+            (_, Some(c)) => c.capsule.clone(),
+            _ => return None,
+        };
+        let scale = cx.theme().ui_scale;
+        let anchor = self.line_anchor(cap.raw_range.start, cx);
+        let width = self.capsule_card_width(&cap, window, cx);
+        let page = cx.entity();
+        let on_intent = move |intent: CapsuleIntent, window: &mut Window, app: &mut App| {
+            page.update(app, |this, cx| this.capsule_intent(intent, window, cx));
+        };
+
+        if let Some(panel) = self.capsule_panel.as_mut() {
+            let place = panel.seat.place(anchor, capsule_row_height(panel.matches.len(), scale), scale)?;
+            let motion = panel.entrance.sample(window, cx);
+            let matches = panel.matches.iter().map(|(_, title)| InlineCompletionItem {
+                icon: VisualIcon::Svg("file-text"),
+                prefix: SharedString::default(),
+                label: title.clone().into(),
+                detail: SharedString::default(),
+                indent: 0,
+            });
+            let enter = match panel.field {
+                CapsuleField::Tag | CapsuleField::Mention => t!("capsule.rename_uses", count = panel.uses),
+                _ => t!("capsule.action.save").into(),
+            };
+            let props = CapsuleRowProps {
+                place,
+                width,
+                lead: CapsuleLead::Input(panel.input.clone()),
+                trail: CapsuleTrail::Enter(enter.into()),
+                fault: if panel.stale { Some(t!("capsule.error.stale").into()) } else { panel.error.map(error_text) },
+                matches: matches.collect(),
+                selected: panel.selected,
+                guard: Some(std::rc::Rc::new(|focus: &gpui::FocusHandle, action: &DispatchTarget, window: &mut Window, cx: &mut App| {
+                    super::guard_outline_field_action(focus.clone())(action, window, cx);
+                })),
+            };
+            return Some(capsule_row(props, motion, cx, on_intent));
+        }
+
+        let shown = match self.capsule_text(&cap, cx) {
+            Some(text) => (flowie_editor::capsule::short_url(&text).replace('\n', " "), false),
+            None if matches!(cap.kind, CapsuleKind::InternalLink { .. }) => (t!("capsule.target_deleted").to_string(), true),
+            None => (t!("capsule.action.add_label").to_string(), true),
+        };
+        let buttons = cap
+            .kind
+            .buttons()
+            .into_iter()
+            .filter(|a| self.offers(&cap, *a))
+            .map(|a| {
+                let (icon, label) = action_label(&cap.kind, a);
+                CapsuleButton { icon, label }
+            })
+            .collect();
+        let card = self.capsule_card.as_mut()?;
+        let height = if card.calendar.is_some() {
+            capsule_calendar_size(self.list.viewport_bounds().size.width, scale).height
+        } else {
+            capsule_row_height(0, scale)
+        };
+        let place = card.seat.place(anchor, height, scale)?;
+        if anchor.is_none_or(|a| a.is_out_of_sight()) {
             return None;
         }
-        Some(t!("capsule.reset_title").into())
+        let motion = card.entrance.sample(window, cx);
+        Some(match &card.calendar {
+            Some(calendar) => {
+                let props = CapsuleCalendarProps {
+                    place,
+                    year: calendar.year,
+                    month: calendar.month,
+                    day: calendar.day.clone().into(),
+                    today: today().into(),
+                    buttons,
+                };
+                capsule_calendar(props, motion, cx, on_intent)
+            }
+            None => {
+                let props = CapsuleRowProps {
+                    place,
+                    width,
+                    lead: CapsuleLead::Shown { text: shown.0.into(), faint: shown.1 },
+                    trail: CapsuleTrail::Buttons(buttons),
+                    fault: None,
+                    matches: Vec::new(),
+                    selected: None,
+                    guard: None,
+                };
+                capsule_row(props, motion, cx, on_intent)
+            }
+        })
+    }
+
+    fn capsule_intent(&mut self, intent: CapsuleIntent, window: &mut Window, cx: &mut Context<Self>) {
+        match intent {
+            CapsuleIntent::Edit => {
+                if let Some(cap) = self.capsule_card.as_ref().map(|c| c.capsule.clone()) {
+                    self.edit_capsule(cap, window, cx);
+                }
+            }
+            CapsuleIntent::Commit => self.commit_capsule_panel(false, window, cx),
+            CapsuleIntent::Button(ix) => {
+                let Some(cap) = self.capsule_card.as_ref().map(|c| c.capsule.clone()) else { return };
+                if let Some(action) = cap.kind.buttons().into_iter().filter(|a| self.offers(&cap, *a)).nth(ix) {
+                    self.run_capsule_action(&cap, action, Point::default(), window, cx);
+                }
+            }
+            CapsuleIntent::PickMatch(ix) => {
+                if let Some(panel) = self.capsule_panel.as_mut() {
+                    panel.selected = Some(ix);
+                    self.commit_capsule_panel(false, window, cx);
+                }
+            }
+            CapsuleIntent::PickDate(date) => self.write_date(&date, window, cx),
+            CapsuleIntent::ShiftMonth(delta) => {
+                if let Some(calendar) = self.capsule_card.as_mut().and_then(|c| c.calendar.as_mut()) {
+                    (calendar.year, calendar.month) = shift_month((calendar.year, calendar.month), delta);
+                    cx.notify();
+                }
+            }
+            CapsuleIntent::DismissOutside => {
+                self.try_dismiss_capsule_panel(window, cx);
+            }
+        }
+    }
+}
+
+impl CapsulePanel {
+    /// Whether anything was typed that closing would lose.
+    fn has_draft(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        input.is_composing() || input.text() != self.capsule.kind.value(self.field)
     }
 }
 
@@ -1391,7 +1251,7 @@ mod replacement_tests {
     use flowie_core::{Tree, ROOT};
     use flowie_doc::Workspace;
     use flowie_editor::BlockSel;
-    use gpui::TestAppContext;
+    use gpui::{point, TestAppContext};
 
     // Run the real context-menu action. Only the chooser and blob store are in memory.
     // Change the document before the picker task can deliver its result.
@@ -1417,10 +1277,9 @@ mod replacement_tests {
         page.update_in(cx, |p, window, cx| {
             let cap = p.image_capsule(row, cx).expect("image bullet");
             p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
-            p.open_capsule_panel(cap, point(px(10.), px(10.)), window, cx);
-            assert!(p.capsule_panel.is_some());
-            p.run_capsule_action(CapsuleAction::ReplaceImage, window, cx);
-            assert!(p.capsule_panel.is_none());
+            p.open_capsule_menu(cap, point(px(10.), px(10.)), cx);
+            p.pick_capsule_menu(CapsuleAction::ReplaceImage, window, cx);
+            assert!(p.capsule_menu.is_none());
             session.update(cx, |s, cx| {
                 let tree = &mut s.ws.tree;
                 match action {
@@ -1468,10 +1327,10 @@ mod replacement_tests {
             let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
             let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
             cx.simulate_resize(gpui::size(px(960.), px(720.)));
-            page.update_in(cx, |p, window, cx| {
+            page.update_in(cx, |p, _, cx| {
                 let cap = p.image_capsule(row, cx).unwrap();
                 p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
-                p.open_capsule_panel(cap, point(px(120.), px(120.)), window, cx);
+                p.open_capsule_menu(cap, point(px(120.), px(120.)), cx);
                 p.settle_motion(cx);
             });
             cx.run_until_parked();
@@ -1488,14 +1347,9 @@ mod replacement_tests {
                 s.commit_structure(None, None, None, false, false, cx);
             });
             cx.run_until_parked();
-            let actions = page.read_with(cx, |p, _| {
-                let panel = p.capsule_panel.as_ref().expect("image menu after refresh");
-                assert_eq!(panel.capsule.kind.actions().first(), Some(&CapsuleAction::ReplaceImage));
-                panel.scroll.bounds_for_item(1).expect("painted actions below the caption")
-            });
-            cx.simulate_click(point(actions.left() + px(20.), actions.top() + px(16.)), gpui::Modifiers::none());
+            page.update_in(cx, |p, window, cx| p.pick_capsule_menu(CapsuleAction::ReplaceImage, window, cx));
             cx.run_until_parked();
-            assert!(page.read_with(cx, |p, _| p.capsule_panel.is_none()));
+            assert!(page.read_with(cx, |p, _| p.capsule_menu.is_none()));
             session.read_with(cx, |s, _| {
                 let node = s.ws.tree.node(row);
                 assert_eq!(node.text, "同名图片");
@@ -1575,8 +1429,8 @@ mod replacement_tests {
             page.update_in(cx, |p, window, cx| {
                 let cap = p.image_capsule(row, cx).unwrap();
                 p.set_block_only(Some(BlockSel { anchor: row, head: row }), cx);
-                p.open_capsule_panel(cap, point(px(10.), px(10.)), window, cx);
-                p.run_capsule_action(CapsuleAction::ReplaceImage, window, cx);
+                p.open_capsule_menu(cap, point(px(10.), px(10.)), cx);
+                p.pick_capsule_menu(CapsuleAction::ReplaceImage, window, cx);
                 session.update(cx, |s, _| {
                     // The page has not received the change yet. Even a stale projection
                     // still resolves to a real, reachable image in the source folder.

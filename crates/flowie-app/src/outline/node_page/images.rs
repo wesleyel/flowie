@@ -320,12 +320,12 @@ impl NodePage {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         let Some(cap) = this.image_capsule(id, cx) else { return };
                         cx.stop_propagation();
                         this.set_edit_only(None, cx);
                         this.set_block_only(Some(BlockSel { anchor: id, head: id }), cx);
-                        this.open_capsule_panel(cap, ev.position, window, cx);
+                        this.open_capsule_menu(cap, ev.position, cx);
                     }),
                 )
                 .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {

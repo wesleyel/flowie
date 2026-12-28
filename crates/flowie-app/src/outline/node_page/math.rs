@@ -1,18 +1,14 @@
-//! Formulas edited in the text: the floating result, Enter, Tab and `$` inside a formula, and the
-//! right-click menu.
+//! Formulas edited in the text: the floating result, and Enter, Tab and `$` inside a formula.
 
 use std::ops::Range;
 use std::time::Duration;
 
 use flowie_core::markup::{self, SpanKind};
-use flowie_editor::capsule::{CapsuleAction, CapsuleKind, CapsuleSpan};
-use gpui::{px, AnyElement, App, Context, Pixels, Point, ScrollHandle, SharedString, Task, Window};
+use flowie_editor::capsule::{CapsuleKind, CapsuleSpan};
+use gpui::{px, AnyElement, App, Context, SharedString, Task, Window};
 
-use flowie_ui::components::menu::reading::{MenuCursor, ReadingItem, ReadingMenu, ReadingMenuDock, ReadingMenuIntent};
 use flowie_ui::components::outline::math_preview::{math_preview, LineAnchor, MathPreviewMetrics, MathPreviewProps, LINE_GAP};
 use flowie_ui::components::outline::popover::recovery_code_label;
-use flowie_ui::components::VisualIcon;
-use flowie_ui::i18n::t;
 use flowie_ui::text::rich::{self, RevealedMath};
 use flowie_ui::ui::anim::EnterAnim;
 use flowie_ui::ui::theme::ActiveTheme;
@@ -43,25 +39,6 @@ pub(super) struct MathPreview {
     _pause: Option<Task<()>>,
 }
 
-/// Right-click menu action for a formula.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MathMenuAction {
-    CopyLatex,
-    CopyRaw,
-    Unwrap,
-}
-
-/// The right-click menu of a formula.
-pub struct MathContextMenu {
-    pub at: Point<Pixels>,
-    pub capsule: CapsuleSpan,
-    // A mirror can display the very same formula at the same offset after a retarget.
-    original_source: flowie_core::NodeId,
-    pub cursor: MenuCursor,
-    pub scroll: ScrollHandle,
-    pub(crate) entrance: EnterAnim,
-}
-
 /// Why a formula can't be read as typed.
 fn fault_text(source: &str, display: bool) -> Option<SharedString> {
     match rich::layout_math_tolerant(source, display) {
@@ -71,13 +48,6 @@ fn fault_text(source: &str, display: bool) -> Option<SharedString> {
 }
 
 impl NodePage {
-    pub(super) fn reconcile_math_overlays(&mut self, cx: &App) {
-        let live = |id| self.session.read(cx).ws.tree.contains(id);
-        if self.math_menu.as_ref().is_some_and(|m| !live(m.capsule.target.node())) {
-            self.math_menu = None;
-        }
-    }
-
     /// The formula the caret touches, shown as source; the one it is inside of comes first.
     pub(super) fn math_at_caret(&self, cx: &App) -> Option<(RevealedMath, String)> {
         let edit = self.edit.as_ref()?;
@@ -100,7 +70,7 @@ impl NodePage {
 
     /// Keep the preview's timers in step with the formula at the caret.
     fn sync_math_preview(&mut self, cx: &mut Context<Self>) -> Option<(RevealedMath, String)> {
-        let busy = self.reading_mode || self.capsule_panel.is_some() || self.math_menu.is_some();
+        let busy = self.reading_mode || self.capsule_panel.is_some() || self.capsule_menu.is_some();
         let found = if busy { None } else { self.math_at_caret(cx) };
         let (Some((math, source)), Some(target)) = (found, self.edit_target()) else {
             self.math_preview = None;
@@ -247,7 +217,7 @@ impl NodePage {
                 page.update(app, |this, cx| {
                     let cap = this.edit_target().and_then(|target| this.capsule_for_raw(target, range.start, cx));
                     if let Some(cap) = cap {
-                        this.open_math_context_menu(cap, at, cx);
+                        this.open_capsule_menu(cap, at, cx);
                     }
                 });
             },
@@ -261,7 +231,7 @@ impl NodePage {
             return;
         }
         self.capsule_panel = None;
-        self.math_menu = None;
+        self.capsule_menu = None;
         self.popover.close();
         self.begin_edit(cap.target, cap.raw_range.end - if *display { 2 } else { 1 }, false, cx);
         window.focus(&self.focus, cx);
@@ -394,87 +364,5 @@ impl NodePage {
         }
         self.replace_edit_text_sealed(at..end, "$$$", Some(at + 1..at + 1), false, cx);
         true
-    }
-
-    /// Open the right-click menu for a formula.
-    pub(super) fn open_math_context_menu(&mut self, cap: CapsuleSpan, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.popover.close();
-        self.capsule_panel = None;
-        self.math_menu = Some(MathContextMenu {
-            original_source: self.session.read(cx).ws.tree.source(cap.target.node()),
-            at,
-            capsule: cap,
-            cursor: MenuCursor::default(),
-            scroll: ScrollHandle::new(),
-            entrance: EnterAnim::start(cx),
-        });
-        cx.notify();
-    }
-
-    pub(super) fn run_math_menu_action(&mut self, action: MathMenuAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.math_menu.take() else { return };
-        let cap = menu.capsule;
-        let valid = self.session.read(cx).ws.tree.source(cap.target.node()) == menu.original_source
-            && self.capsule_for_raw(cap.target, cap.raw_range.start, cx).as_ref() == Some(&cap);
-        if valid {
-            match action {
-                MathMenuAction::CopyLatex => self.copy_capsule_plain(&cap, cx),
-                MathMenuAction::CopyRaw => self.copy_capsule(&cap, cx),
-                MathMenuAction::Unwrap => {
-                    if let Some(replacement) = cap.kind.action_replacement(CapsuleAction::Unwrap) {
-                        self.rewrite_capsule_range(&cap, &replacement, false, window, cx);
-                    }
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    pub(super) fn render_math_context_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let focus = self.focus.clone();
-        let entity = cx.entity();
-        let menu_state = self.math_menu.as_mut()?;
-        let mut menu = ReadingMenu::new("math-context-menu", ReadingMenuDock::Point(menu_state.at), menu_state.cursor);
-        menu.item(ReadingItem::new(
-            ("math-menu-item", 0),
-            VisualIcon::Svg("copy"),
-            t!("capsule.action.copy_latex"),
-            None,
-            MathMenuAction::CopyLatex,
-        ));
-        menu.item(ReadingItem::new(
-            ("math-menu-item", 1),
-            VisualIcon::Svg("sigma"),
-            t!("capsule.action.copy_formula"),
-            None,
-            MathMenuAction::CopyRaw,
-        ));
-        if !self.reading_mode {
-            menu.separator();
-            menu.item(ReadingItem::new(
-                ("math-menu-item", 2),
-                VisualIcon::Svg("eraser"),
-                t!("capsule.action.unwrap"),
-                None,
-                MathMenuAction::Unwrap,
-            ));
-        }
-        let motion = menu_state.entrance.sample(window, cx);
-        let scroll = menu_state.scroll.clone();
-        Some(menu.with_motion(motion).paint(&focus, &scroll, window, cx, move |intent, window, app| {
-            entity.update(app, |this, cx| match intent {
-                ReadingMenuIntent::Pick(action) => this.run_math_menu_action(*action, window, cx),
-                ReadingMenuIntent::CursorChanged(cursor) => {
-                    if let Some(m) = this.math_menu.as_mut() {
-                        m.cursor = *cursor;
-                        cx.notify();
-                    }
-                }
-                ReadingMenuIntent::Close => {
-                    this.math_menu = None;
-                    cx.notify();
-                }
-            });
-        }))
     }
 }

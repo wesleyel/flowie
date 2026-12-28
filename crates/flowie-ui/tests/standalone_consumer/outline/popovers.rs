@@ -8,10 +8,10 @@ use flowie_ui::components::{TextField, VisualIcon};
 use flowie_ui::config::MathAlign;
 use flowie_ui::ui::theme::{ActiveTheme, ThemeOptions};
 
-use crate::{click, click_all, click_and_draw, draw, init_default_theme, mount_view, resize_and_draw, set_window_theme, win};
+use crate::{click, click_all, draw, init_default_theme, mount_view, resize_and_draw, set_window_theme, win};
 
 // ---------------------------------------------------------------------------
-// Standalone outline popovers, capsule editor panel, and inline completion
+// Standalone outline popovers, link and date cards, and inline completion
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,193 +204,120 @@ fn outline_annotation_popover_consumer_renders_variants_and_emits_intents(cx: &m
     view.read_with(cx, |v, _| assert!(v.scroll.bounds().size.width > px(200.)));
 }
 
-struct StandaloneCapsulePanelConsumer {
-    label_field: Entity<TextField>,
-    date_field: Entity<TextField>,
-    scroll: ScrollHandle,
-    year: i32,
-    month: u32,
-    read_only: bool,
-    has_error: bool,
-    intents: Vec<flowie_ui::components::outline::capsule::CapsulePanelIntent>,
+struct StandaloneCapsuleConsumer {
+    input: Option<Entity<TextField>>,
+    fault: Option<SharedString>,
+    month: Option<(i32, u32)>,
+    intents: Vec<flowie_ui::components::outline::capsule::CapsuleIntent>,
 }
 
-impl StandaloneCapsulePanelConsumer {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let label_field = cx.new(|cx| TextField::new(cx).with_id("demo-cap-label").with_text("Custom alias").with_embedded(true));
-        let date_field = cx.new(|cx| TextField::new(cx).with_id("demo-cap-date").with_text("2026-12-14").with_embedded(true));
-        Self {
-            label_field,
-            date_field,
-            scroll: ScrollHandle::new(),
-            year: 2026,
-            month: 12,
-            read_only: false,
-            has_error: true,
-            intents: Vec::new(),
-        }
-    }
-}
-
-impl Render for StandaloneCapsulePanelConsumer {
+impl Render for StandaloneCapsuleConsumer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use flowie_ui::components::outline::capsule::{
-            capsule_panel, shift_month, CapsuleActionButton, CapsuleDateGridProps, CapsuleFieldHint, CapsuleFieldRow, CapsulePanelIntent,
-            CapsulePanelProps, PanelFit,
+            capsule_calendar, capsule_row, capsule_row_width, shift_month, CapsuleButton, CapsuleCalendarProps, CapsuleIntent, CapsuleLead,
+            CapsulePlace, CapsuleRowProps, CapsuleTrail,
         };
+        use flowie_ui::components::outline::math_preview::LineAnchor;
+        use flowie_ui::ui::anim::MotionFrame;
 
-        let theme = cx.theme();
-        let fit = PanelFit::new(window.viewport_size(), px(28.), point(px(120.), px(100.)), px(72.), theme.ui_scale);
-        let selected_date: SharedString = self.date_field.read(cx).text().to_string().into();
-        let fields = vec![
-            CapsuleFieldRow {
-                label: "Label".into(),
-                read_only_value: self.label_field.read(cx).text().to_string().into(),
-                input: Some(self.label_field.clone()),
-                has_error: self.has_error,
-                mono: false,
-                multiline: false,
-                reset_label: (!self.read_only).then(|| "Use page title".into()),
-                hint: if self.has_error {
-                    CapsuleFieldHint::Error("Invalid label".into())
-                } else {
-                    CapsuleFieldHint::TargetTitle("Original Page Title".into())
-                },
-            },
-            CapsuleFieldRow {
-                label: "Date".into(),
-                read_only_value: selected_date.clone(),
-                input: Some(self.date_field.clone()),
-                has_error: false,
-                mono: false,
-                multiline: false,
-                reset_label: None,
-                hint: CapsuleFieldHint::Info("3 uses".into()),
-            },
-        ];
-        let date_grid = (!self.read_only).then(|| CapsuleDateGridProps {
-            year: self.year,
-            month: self.month,
-            selected_date,
-            today: "2026-12-14".into(),
-        });
-        let actions = vec![
-            CapsuleActionButton { icon: "copy", label: "Copy".into() },
-            CapsuleActionButton { icon: "eraser", label: "Unlink".into() },
-        ];
+        let view = window.viewport_size();
+        let pane = gpui::Bounds::new(point(px(0.), px(28.)), gpui::size(view.width, view.height - px(28.)));
+        let place = CapsulePlace { anchor: LineAnchor { left: px(120.), top: px(80.), bottom: px(104.), pane }, above: false };
         let entity = cx.entity();
-        let panel = capsule_panel(
-            CapsulePanelProps {
-                fit,
-                read_only: self.read_only,
-                fields,
-                suggestions: Vec::new(),
-                date_grid,
-                actions,
-                on_field_action: None,
-            },
-            &self.scroll,
-            window,
-            cx,
-            move |intent, window, app| {
-                entity.update(app, |this, cx| {
-                    this.intents.push(intent.clone());
-                    match intent {
-                        CapsulePanelIntent::ResetField(0) => {
-                            this.has_error = false;
-                            this.label_field.update(cx, |f, cx| f.set_text("Original Page Title", false, cx));
-                        }
-                        CapsulePanelIntent::PickDate(d) => {
-                            this.date_field.update(cx, |f, cx| {
-                                f.set_text(d.to_string(), false, cx);
-                                f.focus(window, cx);
-                            });
-                        }
-                        CapsulePanelIntent::PickToday => {
-                            this.year = 2026;
-                            this.month = 12;
-                            this.date_field.update(cx, |f, cx| f.set_text("2026-12-14", false, cx));
-                        }
-                        CapsulePanelIntent::ShiftMonth(delta) => {
-                            let (y, m) = shift_month((this.year, this.month), delta);
-                            this.year = y;
-                            this.month = m;
-                        }
-                        CapsulePanelIntent::Commit
-                        | CapsulePanelIntent::PickSuggestion(_)
-                        | CapsulePanelIntent::Action(_)
-                        | CapsulePanelIntent::DismissOutside
-                        | CapsulePanelIntent::ResetField(_) => {}
-                    }
-                    cx.notify();
-                });
-            },
-        );
-        div().relative().size_full().child(panel)
+        let on_intent = move |intent: CapsuleIntent, _: &mut Window, app: &mut gpui::App| {
+            entity.update(app, |this, cx| {
+                if let (CapsuleIntent::ShiftMonth(delta), Some(month)) = (&intent, this.month) {
+                    this.month = Some(shift_month(month, *delta));
+                }
+                this.intents.push(intent);
+                cx.notify();
+            });
+        };
+        let buttons = vec![
+            CapsuleButton { icon: "external-link", label: "Open".into() },
+            CapsuleButton { icon: "unlink", label: "Remove link".into() },
+        ];
+        let card = match self.month {
+            Some((year, month)) => capsule_calendar(
+                CapsuleCalendarProps { place, year, month, day: "2026-12-30".into(), today: "2026-12-28".into(), buttons },
+                MotionFrame::SETTLED,
+                cx,
+                on_intent,
+            ),
+            None => {
+                let scale = cx.theme().ui_scale;
+                capsule_row(
+                    CapsuleRowProps {
+                        place,
+                        width: capsule_row_width(px(160.), pane.size.width, true, scale),
+                        lead: match &self.input {
+                            Some(input) => CapsuleLead::Input(input.clone()),
+                            None => CapsuleLead::Shown { text: "flowie.org/docs".into(), faint: false },
+                        },
+                        trail: if self.input.is_some() { CapsuleTrail::Enter("Save".into()) } else { CapsuleTrail::Buttons(buttons) },
+                        fault: self.fault.clone(),
+                        matches: Vec::new(),
+                        selected: None,
+                        guard: None,
+                    },
+                    MotionFrame::SETTLED,
+                    cx,
+                    on_intent,
+                )
+            }
+        };
+        div().relative().size_full().child(card)
     }
 }
 
 #[gpui::test]
-fn outline_capsule_panel_consumer_edits_fields_date_grid_and_emits_intents(cx: &mut TestAppContext) {
-    use flowie_ui::components::outline::capsule::{day_column, CapsulePanelIntent};
+fn outline_capsule_consumer_shows_edits_and_picks_a_day(cx: &mut TestAppContext) {
+    use flowie_ui::components::outline::capsule::CapsuleIntent;
 
     init_default_theme(cx);
+    let (view, cx) =
+        mount_view(cx, win(800., 700.), |_, _| StandaloneCapsuleConsumer { input: None, fault: None, month: None, intents: Vec::new() });
+    let taken = |cx: &mut gpui::VisualTestContext| view.update(cx, |v, _| std::mem::take(&mut v.intents));
 
-    let (view, cx) = mount_view(cx, win(800., 700.), |_, cx| StandaloneCapsulePanelConsumer::new(cx));
+    // Resting: the text edits, the icons act, and a press elsewhere is not its business.
+    let card = cx.debug_bounds("capsule-card").expect("resting card");
+    assert_eq!(card.size.height, px(34.));
+    click_all(
+        cx,
+        &[point(card.left() + px(30.), card.center().y), point(card.right() - px(17.), card.center().y), point(px(4.), px(400.))],
+    );
+    assert_eq!(taken(cx), vec![CapsuleIntent::Edit, CapsuleIntent::Button(1)]);
 
-    // 0 = Label group, 1 = Date group, 2 = Date grid, 3 = Actions row.
-    let label_group = view.read_with(cx, |v, _| v.scroll.bounds_for_item(0).expect("label group bounds"));
-
-    // Click "Use page title" reset button at the top-right of the label group.
-    click_and_draw(cx, point(label_group.right() - px(24.), label_group.top() + px(10.)));
-
-    // Re-read grid & actions bounds after error message collapses to target title hint.
-    let (grid_bounds, actions_bounds) = view.read_with(cx, |v, _| {
-        (
-            v.scroll.bounds_for_item(2).expect("date grid bounds after reset"),
-            v.scroll.bounds_for_item(3).expect("actions row bounds after reset"),
-        )
-    });
-    let col = day_column(grid_bounds.size.width);
-
-    // 2026-12-01 is Tuesday (col index 1), so the first row's col 1 is 2026-12-01 and col 2 is 2026-12-02.
-    // Header row (~24px) + gap (4px) + weekday row (~14px) + gap (4px) -> day row 0 center is around top + 60px.
-    // Click next-month chevron at top-right of grid header.
-    click(cx, point(grid_bounds.right() - px(8.), grid_bounds.top() + px(12.)));
-    view.read_with(cx, |v, _| assert_eq!((v.year, v.month), (2027, 1)));
-
-    // Shift back to 2026-12 via left chevron.
-    click(cx, point(grid_bounds.right() - px(32.), grid_bounds.top() + px(12.)));
-    view.read_with(cx, |v, _| assert_eq!((v.year, v.month), (2026, 12)));
-
-    // Click a day cell in the middle of the calendar grid (row 2, col 1 -> 2026-12-15).
-    click(cx, point(grid_bounds.left() + col * 1.5, grid_bounds.bottom() - px(28. * 2.5)));
-
-    // Click the first secondary action button ("Copy") and then outside the popover.
-    let copy_pt = point(actions_bounds.left() + px(24.), actions_bounds.center().y);
-    let outside = point(px(4.), px(4.));
-    click_all(cx, &[copy_pt, outside]);
-
-    view.read_with(cx, |v, _| {
-        assert!(!v.has_error);
-        assert!(v.intents.contains(&CapsulePanelIntent::ResetField(0)));
-        assert!(v.intents.contains(&CapsulePanelIntent::ShiftMonth(1)));
-        assert!(v.intents.contains(&CapsulePanelIntent::ShiftMonth(-1)));
-        assert!(v.intents.iter().any(|i| matches!(i, CapsulePanelIntent::PickDate(_))));
-        assert!(v.intents.contains(&CapsulePanelIntent::Action(0)));
-        assert!(v.intents.contains(&CapsulePanelIntent::DismissOutside));
-    });
-
-    // Switch to read-only mode in dark theme at narrow portrait width.
-    set_window_theme(cx, ThemeOptions { dark: true, ui_size: 18, ..Default::default() });
+    // Editing: same place and size, Enter's label commits, and a press elsewhere is reported.
     view.update(cx, |v, cx| {
-        v.read_only = true;
+        v.input = Some(cx.new(|cx| TextField::new(cx).with_text("https://flowie.org/docs").with_embedded(true)));
         cx.notify();
     });
-    cx.simulate_resize(win(340., 480.));
-    cx.run_until_parked();
     draw(cx);
-    view.read_with(cx, |v, _| assert!(v.scroll.bounds().size.height > px(0.)));
+    assert_eq!(cx.debug_bounds("capsule-card").unwrap(), card);
+    click_all(cx, &[point(card.right() - px(24.), card.center().y), point(px(4.), px(400.))]);
+    assert_eq!(taken(cx), vec![CapsuleIntent::Commit, CapsuleIntent::DismissOutside]);
+    view.update(cx, |v, cx| {
+        v.fault = Some("Enter an address".into());
+        cx.notify();
+    });
+    draw(cx);
+    let faulty = cx.debug_bounds("capsule-card").unwrap();
+    assert!(faulty.origin == card.origin && faulty.size.height > card.size.height);
+
+    // The month, in the dark, large and narrow.
+    view.update(cx, |v, cx| {
+        v.month = Some((2026, 12));
+        cx.notify();
+    });
+    draw(cx);
+    let day = cx.debug_bounds("capsule-day-2026-12-15").expect("a day").center();
+    click(cx, day);
+    assert_eq!(taken(cx), vec![CapsuleIntent::PickDate("2026-12-15".into())]);
+    set_window_theme(cx, ThemeOptions { dark: true, ui_size: 18, ..Default::default() });
+    resize_and_draw(cx, win(340., 480.));
+    let month = cx.debug_bounds("capsule-calendar").expect("a month");
+    assert!(month.left() >= px(0.) && month.right() <= px(340.) && month.bottom() <= px(480.));
 }
 
 struct StandaloneInlineCompletionConsumer {

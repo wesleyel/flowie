@@ -159,6 +159,8 @@ pub struct Edit {
     pub mouse_dragged: bool,
     pub mouse_anchor: Option<usize>,
     pub selected_atom_on_press: Option<Range<usize>>,
+    /// The link or date a click is on, which shows its card once the button is up.
+    pub pressed_capsule: Option<capsule::CapsuleSpan>,
     /// Styles switched on or off at a bare caret, waiting for text to apply to.
     pending: Option<PendingStyles>,
     /// A selection just formatted, and the offset past its style where Right leaves it.
@@ -201,6 +203,7 @@ impl Edit {
             mouse_dragged: false,
             mouse_anchor: None,
             selected_atom_on_press: None,
+            pressed_capsule: None,
             pending: None,
             formatted: None,
         }
@@ -305,10 +308,11 @@ pub struct NodePage {
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
     pub capsule_panel: Option<capsule::CapsulePanel>,
+    pub capsule_card: Option<capsule::CapsuleCard>,
     math_preview: Option<math::MathPreview>,
     /// The arrow keys brought the caret where it is.
     passing_math: bool,
-    pub math_menu: Option<math::MathContextMenu>,
+    pub capsule_menu: Option<capsule::CapsuleMenu>,
     pub selection_toolbar: selection_toolbar::SelectionToolbarState,
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
@@ -466,7 +470,8 @@ impl NodePage {
                 this.page_scrolls.clear();
                 this.popover.close();
                 this.capsule_panel = None;
-                this.math_menu = None;
+                this.capsule_card = None;
+                this.capsule_menu = None;
                 this.selection_toolbar.reset();
                 this.expanded_backlinks.clear();
                 this.footer_shown = footer::FooterPages::default();
@@ -568,9 +573,10 @@ impl NodePage {
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
             capsule_panel: None,
+            capsule_card: None,
             math_preview: None,
             passing_math: false,
-            math_menu: None,
+            capsule_menu: None,
             selection_toolbar: selection_toolbar::SelectionToolbarState::default(),
             expanded_backlinks: HashSet::new(),
             footer_shown: footer::FooterPages::default(),
@@ -665,7 +671,7 @@ impl NodePage {
     }
 
     pub fn is_transient_popup_open(&self) -> bool {
-        self.inline.is_some() || self.popover.any_open() || self.capsule_panel.is_some() || self.math_menu.is_some()
+        self.inline.is_some() || self.popover.any_open() || self.capsule_panel.is_some() || self.capsule_menu.is_some()
     }
 
     pub fn is_editing_note(&self) -> bool {
@@ -748,7 +754,7 @@ impl NodePage {
             self.model.block = None;
             self.close_inline();
             self.capsule_panel = None;
-            self.math_menu = None;
+            self.capsule_menu = None;
             self.drop = None;
             self.drag_state = None;
         }
@@ -1080,7 +1086,6 @@ impl NodePage {
             d.last_key = None;
         }
         self.reconcile_capsule_overlays(cx);
-        self.reconcile_math_overlays(cx);
         {
             let tree = &session.read(cx).ws.tree;
             if out.zoom_gone || self.reading_match.is_some_and(|id| !tree.contains(id)) {
@@ -1423,7 +1428,7 @@ impl NodePage {
             self.menu_target = None;
             self.popover.close();
             self.capsule_panel = None;
-            self.math_menu = None;
+            self.capsule_menu = None;
             self.close_inline();
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1536,7 +1541,8 @@ impl Page for NodePage {
         self.menu_target = None;
         self.popover.close();
         self.capsule_panel = None;
-        self.math_menu = None;
+        self.capsule_card = None;
+        self.capsule_menu = None;
         self.close_inline();
         self.drop = None;
         self.drag_state = None;
@@ -1900,7 +1906,7 @@ impl Render for NodePage {
             div()
                 .id("outline-scroll")
                 .size_full()
-                .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                     let captured_before = this.scroll_capture_top.take();
                     if ev.delta.pixel_delta(px(20.)).y == Pixels::ZERO {
                         return;
@@ -1908,11 +1914,7 @@ impl Render for NodePage {
                     if captured_before.is_some_and(|before| this.list.logical_scroll_top() == before) {
                         return;
                     }
-                    let mut changed = this.popover.close() | this.dismiss_selection_toolbar_on_scroll();
-                    if this.capsule_panel.is_some() {
-                        this.commit_capsule_panel_on_scroll(window, cx);
-                        changed = true;
-                    }
+                    let changed = this.popover.close() | this.dismiss_selection_toolbar_on_scroll();
                     if changed {
                         cx.notify();
                     }
@@ -2012,9 +2014,6 @@ impl Render for NodePage {
                             this.scroll_capture_top = None;
                             this.popover.close();
                             this.dismiss_selection_toolbar_on_scroll();
-                            if this.capsule_panel.is_some() {
-                                this.commit_capsule_panel_on_scroll(window, cx);
-                            }
                             if cx.has_active_drag() {
                                 if let Some((last_pos, dragged)) = this.drag_state.as_mut().map(|s| {
                                     s.last_key = None;
@@ -2039,9 +2038,9 @@ impl Render for NodePage {
 
         let inline_el = self.render_inline(window, cx);
         let popover_el = self.render_popover(window, cx);
-        let capsule_panel_el = self.render_capsule_panel(window, cx);
+        let capsule_card_el = self.render_capsule_card(window, cx);
         let math_preview_el = self.render_math_preview(window, cx);
-        let math_menu_el = self.render_math_context_menu(window, cx);
+        let capsule_menu_el = self.render_capsule_menu(window, cx);
         let selection_toolbar_el = self.render_selection_toolbar(window, cx);
 
         let root = div()
@@ -2063,14 +2062,14 @@ impl Render for NodePage {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                    this.finish_edit_pointer_selection(cx);
+                cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(window, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
-                    this.finish_edit_pointer_selection(cx);
+                cx.listener(|this, _: &gpui::MouseUpEvent, window, cx| {
+                    this.finish_edit_pointer_selection(window, cx);
                     this.clear_active_drag_state(cx);
                 }),
             )
@@ -2104,10 +2103,10 @@ impl Render for NodePage {
             .child(self.render_top_fade(cx))
             .children(inline_el)
             .children(popover_el)
-            .children(capsule_panel_el)
+            .children(capsule_card_el)
             .children(selection_toolbar_el)
             .children(math_preview_el)
-            .children(math_menu_el);
+            .children(capsule_menu_el);
 
         let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);
         if is_anim {

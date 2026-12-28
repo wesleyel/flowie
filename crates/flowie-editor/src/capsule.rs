@@ -1,6 +1,6 @@
 //! Inline capsules (links, tags, mentions, dates, highlights, code, math) found in a bullet's
-//! raw text, plus an image bullet's caption, and the fields and actions the capsule panel offers
-//! for each.
+//! raw text, plus an image bullet's caption: what each can be edited into, and the actions its
+//! menu offers.
 
 use std::ops::Range;
 
@@ -35,14 +35,9 @@ pub enum CapsuleKind {
 }
 
 impl CapsuleKind {
-    /// Highlights and inline code are ordinary text with a look: clicking, Return and F2 edit
-    /// them in place instead of opening the capsule panel.
+    /// Highlights and inline code are ordinary text with a look, with nothing hidden to edit.
     pub fn is_styled_text(&self) -> bool {
         matches!(self, CapsuleKind::Highlight(_) | CapsuleKind::Code(_))
-    }
-
-    pub fn is_navigable(&self) -> bool {
-        !matches!(self, Self::Highlight(_) | Self::Code(_) | Self::Math { .. } | Self::Image { .. })
     }
 
     pub fn plain_text(&self) -> &str {
@@ -63,10 +58,6 @@ pub struct CapsuleSpan {
 }
 
 impl CapsuleSpan {
-    pub fn is_navigable(&self) -> bool {
-        self.kind.is_navigable()
-    }
-
     pub fn plain_text(&self) -> &str {
         self.kind.plain_text()
     }
@@ -171,64 +162,31 @@ pub fn sanitize_alias_label(raw: &str) -> String {
     raw.replace(['[', ']'], "").replace(['\n', '\r'], " ").trim().to_string()
 }
 
-pub fn format_alias_replacement(kind: &CapsuleKind, new_label: &str, fallback_title: Option<&str>) -> Option<String> {
-    format_alias_replacement_for_target(kind, new_label, None, fallback_title)
-}
-
-pub fn format_alias_replacement_for_target(
-    kind: &CapsuleKind,
-    new_label: &str,
-    new_target: Option<NodeId>,
-    fallback_title: Option<&str>,
-) -> Option<String> {
-    let clean = sanitize_alias_label(new_label);
-    match kind {
-        CapsuleKind::InternalLink { target, .. } => {
-            let target = new_target.unwrap_or(*target);
-            let label = if clean.is_empty() {
-                fallback_title.map(markup::default_link_label).filter(|s| !s.is_empty()).unwrap_or_else(|| target.to_string())
-            } else {
-                clean
-            };
-            Some(format!("[{label}](flowie:{target})"))
-        }
-        CapsuleKind::ExternalLink { url, .. } => {
-            let label = if clean.is_empty() { sanitize_alias_label(url) } else { clean };
-            Some(format!("[{label}]({url})"))
-        }
-        _ => None,
-    }
-}
-
-/// An editable field of the capsule panel.
+/// What a link's or a tag's card edits: the part the text hides, or a name used in many places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CapsuleField {
-    /// A link's display text.
+    /// The words a page link or a bare address shows.
     Label,
-    /// An internal link's target page search.
+    /// The page an internal link goes to.
     Target,
     Url,
     /// A `#tag` (hierarchical `#parent/child` supported), sigil included.
     Tag,
     /// An `@mention`, sigil included.
     Mention,
-    Date,
-    /// Highlighted text (`==...==`), without markers.
-    Highlight,
-    /// Inline code's content, without the backticks.
-    Code,
-    /// LaTeX formula source, without `$` or `$$` delimiters.
-    Formula,
-    Caption,
 }
 
-/// A secondary action of the capsule panel.
+/// An action of a capsule's card or right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapsuleAction {
     /// Navigate to the linked page / open URL / open journal day.
     Open,
     /// Search the outline for related bullets.
     FindRelated,
+    /// Edit this field in the card.
+    Edit(CapsuleField),
+    /// Show the calendar.
+    PickDate,
     CopyUrl,
     /// The capsule's markup as written (a link, code with its backticks).
     CopyRaw,
@@ -239,7 +197,8 @@ pub enum CapsuleAction {
     RemoveHighlight,
     /// Keep inline code's content, drop the backticks.
     Unwrap,
-    Today,
+    /// Put the caret in an image's caption.
+    EditCaption,
     ReplaceImage,
     CopyImage,
     SaveImage,
@@ -247,64 +206,81 @@ pub enum CapsuleAction {
     More,
 }
 
-/// Why the panel's values cannot be written.
+impl CapsuleAction {
+    /// Actions that leave the text alone, which reading mode keeps.
+    pub fn reads_only(self) -> bool {
+        use CapsuleAction::*;
+        matches!(self, Open | FindRelated | CopyUrl | CopyRaw | CopyPlain | CopyImage | SaveImage)
+    }
+}
+
+/// Why a card's value cannot be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapsuleError {
     InvalidUrl,
     InvalidTag,
     InvalidMention,
-    InvalidDate,
     TargetNotFound,
-    /// Inline code cannot hold a backtick.
-    Backtick,
-    /// A formula cannot be empty.
-    EmptyFormula,
-    /// Formula content would break its `$…$` or `$$…$$` delimiters.
-    InvalidFormulaDelimiter {
-        display: bool,
-    },
 }
 
-/// What committing the panel does.
+/// What committing a card does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapsuleWrite {
     /// Replace the capsule's raw range with this markup.
     Replace(String),
-    /// Rename a tag throughout the outline.
-    RenameTag { old: String, new: String },
+    /// Rename a tag or a mention throughout the outline.
+    Rename { old: String, new: String },
 }
 
 impl CapsuleKind {
-    /// The panel's fields, in order, with their current values.
-    pub fn fields(&self) -> Vec<(CapsuleField, String)> {
+    /// What F2 edits in the card. Everything else is edited in the text, or in the calendar.
+    pub fn field(&self) -> Option<CapsuleField> {
         match self {
-            Self::InternalLink { label, .. } => vec![(CapsuleField::Label, label.clone()), (CapsuleField::Target, String::new())],
-            Self::ExternalLink { url, label, bare: false } => {
-                vec![(CapsuleField::Label, label.clone()), (CapsuleField::Url, url.clone())]
-            }
-            Self::ExternalLink { url, bare: true, .. } => vec![(CapsuleField::Label, String::new()), (CapsuleField::Url, url.clone())],
-            Self::Tag(tag) => vec![(CapsuleField::Tag, tag.clone())],
-            Self::Mention(mention) => vec![(CapsuleField::Mention, mention.clone())],
-            Self::Date(date) => vec![(CapsuleField::Date, date.clone())],
-            Self::Highlight(text) => vec![(CapsuleField::Highlight, text.clone())],
-            Self::Code(code) => vec![(CapsuleField::Code, code.clone())],
-            Self::Math { source, .. } => vec![(CapsuleField::Formula, source.clone())],
-            Self::Image { caption } => vec![(CapsuleField::Caption, caption.clone())],
+            Self::ExternalLink { bare: false, .. } => Some(CapsuleField::Url),
+            Self::ExternalLink { bare: true, .. } => Some(CapsuleField::Label),
+            Self::InternalLink { .. } => Some(CapsuleField::Target),
+            Self::Tag(_) => Some(CapsuleField::Tag),
+            Self::Mention(_) => Some(CapsuleField::Mention),
+            _ => None,
         }
     }
 
-    /// The panel's secondary actions, in order.
-    pub fn actions(&self) -> Vec<CapsuleAction> {
+    /// The value `field` starts with. A page link's target is the caller's to name.
+    pub fn value(&self, field: CapsuleField) -> &str {
+        match (self, field) {
+            (Self::ExternalLink { bare: true, .. }, CapsuleField::Label) | (_, CapsuleField::Target) => "",
+            (Self::ExternalLink { url, .. }, CapsuleField::Url) => url,
+            _ => self.plain_text(),
+        }
+    }
+
+    /// The actions of its right-click menu, in groups.
+    pub fn menu(&self) -> Vec<Vec<CapsuleAction>> {
         use CapsuleAction::*;
         match self {
-            Self::InternalLink { .. } => vec![Open, Unlink, CopyRaw],
-            Self::ExternalLink { bare: false, .. } => vec![Open, Unlink, CopyUrl, CopyRaw],
+            Self::ExternalLink { bare: false, .. } => vec![vec![Open, CopyUrl], vec![Edit(CapsuleField::Url), Unlink]],
+            Self::ExternalLink { bare: true, .. } => vec![vec![Open, CopyUrl], vec![Edit(CapsuleField::Label)]],
+            Self::InternalLink { .. } => {
+                vec![vec![Open, CopyRaw], vec![Edit(CapsuleField::Target), Edit(CapsuleField::Label), Unlink]]
+            }
+            Self::Tag(_) => vec![vec![FindRelated, CopyPlain], vec![Edit(CapsuleField::Tag)]],
+            Self::Mention(_) => vec![vec![FindRelated, CopyPlain], vec![Edit(CapsuleField::Mention)]],
+            Self::Date(_) => vec![vec![Open, FindRelated, CopyPlain], vec![PickDate]],
+            Self::Highlight(_) => vec![vec![CopyPlain, FindRelated], vec![RemoveHighlight]],
+            Self::Code(_) | Self::Math { .. } => vec![vec![CopyPlain, CopyRaw], vec![Unwrap]],
+            Self::Image { .. } => vec![vec![CopyImage, SaveImage], vec![EditCaption, ReplaceImage], vec![More]],
+        }
+    }
+
+    /// The buttons of the card a link or a date shows.
+    pub fn buttons(&self) -> Vec<CapsuleAction> {
+        use CapsuleAction::*;
+        match self {
+            Self::ExternalLink { bare: false, .. } => vec![Open, CopyUrl, Unlink],
             Self::ExternalLink { bare: true, .. } => vec![Open, CopyUrl],
-            Self::Tag(_) | Self::Mention(_) => vec![FindRelated, CopyPlain],
-            Self::Date(_) => vec![Today, Open, FindRelated, CopyPlain],
-            Self::Highlight(_) => vec![RemoveHighlight, FindRelated, CopyPlain],
-            Self::Code(_) | Self::Math { .. } => vec![Unwrap, CopyPlain, CopyRaw],
-            Self::Image { .. } => vec![ReplaceImage, CopyImage, SaveImage, More],
+            Self::InternalLink { .. } => vec![Open, CopyRaw, Edit(CapsuleField::Label), Unlink],
+            Self::Date(_) => vec![Open, FindRelated],
+            _ => Vec::new(),
         }
     }
 
@@ -321,104 +297,66 @@ impl CapsuleKind {
         }
     }
 
-    /// What committing `values` (as edited from [`Self::fields`]) writes. `target_title` is
-    /// an internal link's target title, the label an emptied one falls back to.
-    pub fn apply(&self, values: &[(CapsuleField, String)], target_title: Option<&str>) -> Result<CapsuleWrite, CapsuleError> {
-        self.apply_with_target(values, None, target_title)
-    }
-
-    /// Like [`Self::apply`], optionally retargeting an internal link to `new_target`.
-    pub fn apply_with_target(
-        &self,
-        values: &[(CapsuleField, String)],
-        new_target: Option<NodeId>,
-        target_title: Option<&str>,
-    ) -> Result<CapsuleWrite, CapsuleError> {
-        let value = |field: CapsuleField| values.iter().find(|(f, _)| *f == field).map(|(_, v)| v.as_str());
-        match self {
-            Self::InternalLink { .. } => {
-                let label = value(CapsuleField::Label).unwrap_or_default();
-                Ok(CapsuleWrite::Replace(format_alias_replacement_for_target(self, label, new_target, target_title).unwrap_or_default()))
+    /// What committing `entered` as `field` writes. `title` is the title of the page an internal
+    /// link goes to, which an emptied label falls back to.
+    pub fn apply(&self, field: CapsuleField, entered: &str, title: Option<&str>) -> Result<CapsuleWrite, CapsuleError> {
+        match (self, field) {
+            (Self::InternalLink { target, .. }, CapsuleField::Label) => {
+                let label = Some(sanitize_alias_label(entered))
+                    .filter(|l| !l.is_empty())
+                    .or_else(|| title.map(page_label).filter(|l| !l.is_empty()))
+                    .unwrap_or_else(|| target.to_string());
+                Ok(CapsuleWrite::Replace(format!("[{label}](flowie:{target})")))
             }
-            Self::ExternalLink { url, .. } => {
-                let url = normalize_url(value(CapsuleField::Url).unwrap_or(url))?;
-                let label = sanitize_alias_label(value(CapsuleField::Label).unwrap_or_default());
-                let bare_ok = url.starts_with("http://") || url.starts_with("https://");
-                Ok(CapsuleWrite::Replace(if label.is_empty() && bare_ok {
-                    url
-                } else if label.is_empty() {
-                    format!("[{}]({url})", sanitize_alias_label(&url))
-                } else {
-                    format!("[{label}]({url})")
+            (Self::ExternalLink { url, bare, .. }, CapsuleField::Label) => {
+                let label = sanitize_alias_label(entered);
+                Ok(CapsuleWrite::Replace(match label.is_empty() {
+                    true if *bare => url.clone(),
+                    true => format!("[{}]({url})", sanitize_alias_label(url)),
+                    false => format!("[{label}]({})", escape_url(url)),
                 }))
             }
-            Self::Tag(old) => {
-                let entered = value(CapsuleField::Tag).unwrap_or(old).trim();
+            (Self::ExternalLink { label, .. }, CapsuleField::Url) => {
+                Ok(CapsuleWrite::Replace(format!("[{label}]({})", normalize_url(entered)?)))
+            }
+            (Self::Tag(old), CapsuleField::Tag) => {
+                let entered = entered.trim();
                 let body = entered.strip_prefix(['#', '@']).unwrap_or(entered);
                 if !markup::is_valid_tag_body(body) {
                     return Err(CapsuleError::InvalidTag);
                 }
-                Ok(CapsuleWrite::RenameTag { old: old.clone(), new: format!("#{body}") })
+                Ok(CapsuleWrite::Rename { old: old.clone(), new: format!("#{body}") })
             }
-            Self::Mention(old) => {
-                let entered = value(CapsuleField::Mention).unwrap_or(old).trim();
+            (Self::Mention(old), CapsuleField::Mention) => {
+                let entered = entered.trim();
                 let body = entered.strip_prefix(['@', '#']).unwrap_or(entered);
                 if body.contains('/') || !markup::is_valid_tag_body(body) {
                     return Err(CapsuleError::InvalidMention);
                 }
-                Ok(CapsuleWrite::Replace(format!("@{body}")))
+                Ok(CapsuleWrite::Rename { old: old.clone(), new: format!("@{body}") })
             }
-            Self::Date(date) => {
-                let entered = value(CapsuleField::Date).unwrap_or(date).trim();
-                if !flowie_core::journal::is_date(entered) {
-                    return Err(CapsuleError::InvalidDate);
-                }
-                Ok(CapsuleWrite::Replace(entered.to_string()))
-            }
-            Self::Highlight(text) => {
-                let clean = value(CapsuleField::Highlight).unwrap_or(text).replace(['\n', '\r'], " ").replace("==", "");
-                let trimmed = clean.trim();
-                Ok(CapsuleWrite::Replace(if trimmed.is_empty() { String::new() } else { format!("=={trimmed}==") }))
-            }
-            Self::Code(code) => {
-                let entered = value(CapsuleField::Code).unwrap_or(code).replace(['\n', '\r'], " ");
-                if entered.contains('`') {
-                    return Err(CapsuleError::Backtick);
-                }
-                Ok(CapsuleWrite::Replace(if entered.is_empty() { entered } else { format!("`{entered}`") }))
-            }
-            Self::Math { source, display } => {
-                let entered = value(CapsuleField::Formula).unwrap_or(source);
-                let (_, wrapped) = normalize_math_formula(entered, *display)?;
-                Ok(CapsuleWrite::Replace(wrapped))
-            }
-            Self::Image { caption } => {
-                Ok(CapsuleWrite::Replace(value(CapsuleField::Caption).unwrap_or(caption).replace(['\n', '\r'], " ")))
-            }
+            _ => Err(CapsuleError::TargetNotFound),
         }
     }
+
+    /// The link sent to `page` instead. Words of its own stay; the old page's title goes.
+    pub fn retarget(&self, page: NodeId, page_title: &str, old_title: Option<&str>) -> Option<String> {
+        let Self::InternalLink { label, .. } = self else { return None };
+        let full = page_title.replace(['[', ']'], "");
+        let from_title =
+            label.trim().is_empty() || old_title.is_some_and(|old| *label == old.replace(['[', ']'], "") || *label == page_label(old));
+        let next = if !from_title { label.clone() } else { Some(page_label(page_title)).filter(|l| !l.is_empty()).unwrap_or(full) };
+        Some(format!("[{next}](flowie:{page})"))
+    }
 }
 
-/// Normalize, validate, and wrap `entered` in `$...$` or `$$...$$`, returning `(trimmed, wrapped)`.
-pub fn normalize_math_formula(entered: &str, display: bool) -> Result<(String, String), CapsuleError> {
-    let normalized =
-        if display { entered.replace("\r\n", "\n").replace('\r', "\n") } else { entered.replace("\r\n", " ").replace(['\n', '\r'], " ") };
-    let trimmed = normalized.trim();
-    if trimmed.is_empty() {
-        return Err(CapsuleError::EmptyFormula);
-    }
-    let candidate = if display { format!("$${trimmed}$$") } else { format!("${trimmed}$") };
-    if !is_single_math_span(&candidate, display) {
-        return Err(CapsuleError::InvalidFormulaDelimiter { display });
-    }
-    Ok((trimmed.to_string(), candidate))
+/// The label a link to the page titled `title` gets.
+fn page_label(title: &str) -> String {
+    markup::default_link_label(&title.replace(['[', ']'], ""))
 }
 
-fn is_single_math_span(candidate: &str, display: bool) -> bool {
-    let parsed = markup::parse_markup(candidate);
-    parsed.spans.len() == 1
-        && parsed.spans[0].range == (0..candidate.len())
-        && matches!(parsed.spans[0].kind, markup::SpanKind::Math { display: d, .. } if d == display)
+fn escape_url(url: &str) -> String {
+    url.replace('(', "%28").replace(')', "%29")
 }
 
 /// A URL as a link writes it: trimmed, `https://` added to a bare host, and parentheses
@@ -429,160 +367,103 @@ fn normalize_url(raw: &str) -> Result<String, CapsuleError> {
         return Err(CapsuleError::InvalidUrl);
     }
     let has_scheme = url.contains("://") || ["mailto:", "tel:", "flowie:"].iter().any(|s| url.starts_with(s));
-    let url = if has_scheme {
-        url.to_string()
+    if has_scheme {
+        Ok(escape_url(url))
     } else if url.contains('.') && !url.starts_with('.') {
-        format!("https://{url}")
+        Ok(escape_url(&format!("https://{url}")))
     } else {
-        return Err(CapsuleError::InvalidUrl);
-    };
-    Ok(url.replace('(', "%28").replace(')', "%29"))
+        Err(CapsuleError::InvalidUrl)
+    }
+}
+
+/// An address as a card shows it, without the part every address starts with.
+pub fn short_url(url: &str) -> &str {
+    let short = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    let short = short.strip_prefix("www.").unwrap_or(short);
+    short.strip_suffix('/').filter(|s| !s.is_empty()).unwrap_or(short)
 }
 
 #[cfg(test)]
-mod panel_tests {
+mod tests {
     use super::*;
 
-    fn apply(kind: &CapsuleKind, values: &[(CapsuleField, &str)]) -> Result<CapsuleWrite, CapsuleError> {
-        let owned: Vec<_> = values.iter().map(|(f, v)| (*f, v.to_string())).collect();
-        kind.apply(&owned, Some("Target page"))
+    fn replaced(text: &str) -> Result<CapsuleWrite, CapsuleError> {
+        Ok(CapsuleWrite::Replace(text.into()))
     }
 
     #[test]
-    fn links_write_label_and_url() {
-        let link = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "A".into(), bare: false };
-        assert_eq!(
-            apply(&link, &[(CapsuleField::Label, "Docs"), (CapsuleField::Url, "example.com/x(1)")]),
-            Ok(CapsuleWrite::Replace("[Docs](https://example.com/x%281%29)".into()))
-        );
-        assert_eq!(
-            apply(&link, &[(CapsuleField::Label, ""), (CapsuleField::Url, "https://b.com")]),
-            Ok(CapsuleWrite::Replace("https://b.com".into()))
-        );
-        assert_eq!(
-            apply(&link, &[(CapsuleField::Label, ""), (CapsuleField::Url, "mailto:x@y.z")]),
-            Ok(CapsuleWrite::Replace("[mailto:x@y.z](mailto:x@y.z)".into()))
-        );
-        assert_eq!(apply(&link, &[(CapsuleField::Url, "not a url")]), Err(CapsuleError::InvalidUrl));
-        assert_eq!(apply(&link, &[(CapsuleField::Url, "nodot")]), Err(CapsuleError::InvalidUrl));
+    fn links_write_their_address_and_their_words() {
+        let link = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "A **b**".into(), bare: false };
+        assert_eq!(link.field(), Some(CapsuleField::Url));
+        assert_eq!(link.value(CapsuleField::Url), "https://a.com");
+        let url = |entered| link.apply(CapsuleField::Url, entered, None);
+        assert_eq!(url("example.com/x(1)"), replaced("[A **b**](https://example.com/x%281%29)"));
+        assert_eq!(url(" mailto:x@y.z "), replaced("[A **b**](mailto:x@y.z)"));
+        for wrong in ["not a url", "nodot", "", ".com"] {
+            assert_eq!(url(wrong), Err(CapsuleError::InvalidUrl), "{wrong:?}");
+        }
 
+        // The address of a bare link is text already, so its card gives it words.
         let bare = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "https://a.com".into(), bare: true };
-        assert_eq!(bare.fields()[0], (CapsuleField::Label, String::new()));
-        assert_eq!(
-            apply(&bare, &[(CapsuleField::Label, "A"), (CapsuleField::Url, "https://a.com")]),
-            Ok(CapsuleWrite::Replace("[A](https://a.com)".into()))
-        );
+        assert_eq!(bare.field(), Some(CapsuleField::Label));
+        assert_eq!(bare.value(CapsuleField::Label), "");
+        assert_eq!(bare.apply(CapsuleField::Label, "A [1]", None), replaced("[A 1](https://a.com)"));
+        assert_eq!(bare.apply(CapsuleField::Label, " ", None), replaced("https://a.com"));
 
-        let id = NodeId(7);
-        let internal = CapsuleKind::InternalLink { target: id, label: "Old".into() };
-        assert_eq!(apply(&internal, &[(CapsuleField::Label, "")]), Ok(CapsuleWrite::Replace(format!("[Target page](flowie:{id})"))));
-        assert_eq!(internal.action_replacement(CapsuleAction::Unlink).as_deref(), Some("Old"));
-        assert!(!internal.actions().contains(&CapsuleAction::CopyUrl));
+        assert_eq!(short_url("https://www.a.com/"), "a.com");
+        assert_eq!(short_url("mailto:x@y.z"), "mailto:x@y.z");
     }
 
     #[test]
-    fn tags_rename_with_their_sigil() {
+    fn a_page_link_keeps_words_of_its_own_when_its_page_changes() {
+        let (old, new) = (NodeId(7), NodeId(99));
+        let link = |label: &str| CapsuleKind::InternalLink { target: old, label: label.into() };
+        assert_eq!(link("Old").apply(CapsuleField::Label, "", Some("Target page")), replaced(&format!("[Target page](flowie:{old})")));
+        assert_eq!(link("Old").action_replacement(CapsuleAction::Unlink).as_deref(), Some("Old"));
+        let to = |label: &str| link(label).retarget(new, "Beta: more", Some("Alpha: details")).unwrap();
+        assert_eq!(to("Alpha"), format!("[Beta](flowie:{new})"));
+        assert_eq!(to("Alpha: details"), format!("[Beta](flowie:{new})"));
+        assert_eq!(to("mine"), format!("[mine](flowie:{new})"));
+    }
+
+    #[test]
+    fn tags_and_mentions_rename_with_their_sigil() {
         let tag = CapsuleKind::Tag("#work".into());
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "job")]), Ok(CapsuleWrite::RenameTag { old: "#work".into(), new: "#job".into() }));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "@job")]), Ok(CapsuleWrite::RenameTag { old: "#work".into(), new: "#job".into() }));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "two words")]), Err(CapsuleError::InvalidTag));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "#")]), Err(CapsuleError::InvalidTag));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "#work/")]), Err(CapsuleError::InvalidTag));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "#/work")]), Err(CapsuleError::InvalidTag));
-        assert_eq!(apply(&tag, &[(CapsuleField::Tag, "#work//sub")]), Err(CapsuleError::InvalidTag));
-        assert_eq!(
-            apply(&tag, &[(CapsuleField::Tag, "#父/子")]),
-            Ok(CapsuleWrite::RenameTag { old: "#work".into(), new: "#父/子".into() })
-        );
+        let rename = |old: &str, new: &str| Ok(CapsuleWrite::Rename { old: old.into(), new: new.into() });
+        assert_eq!(tag.apply(CapsuleField::Tag, "job", None), rename("#work", "#job"));
+        assert_eq!(tag.apply(CapsuleField::Tag, "@job", None), rename("#work", "#job"));
+        assert_eq!(tag.apply(CapsuleField::Tag, "#父/子", None), rename("#work", "#父/子"));
+        for wrong in ["two words", "#", "#work/", "#/work", "#work//sub"] {
+            assert_eq!(tag.apply(CapsuleField::Tag, wrong, None), Err(CapsuleError::InvalidTag), "{wrong:?}");
+        }
+        let mention = CapsuleKind::Mention("@sam".into());
+        assert_eq!(mention.apply(CapsuleField::Mention, "alex", None), rename("@sam", "@alex"));
+        assert_eq!(mention.apply(CapsuleField::Mention, "@李明", None), rename("@sam", "@李明"));
+        for wrong in ["a/b", "two words"] {
+            assert_eq!(mention.apply(CapsuleField::Mention, wrong, None), Err(CapsuleError::InvalidMention), "{wrong:?}");
+        }
     }
 
     #[test]
-    fn dates_code_and_captions() {
-        let date = CapsuleKind::Date("2026-12-10".into());
-        assert_eq!(apply(&date, &[(CapsuleField::Date, " 2024-02-29 ")]), Ok(CapsuleWrite::Replace("2024-02-29".into())));
-        assert_eq!(apply(&date, &[(CapsuleField::Date, "2025-02-29")]), Err(CapsuleError::InvalidDate));
-
-        let code = CapsuleKind::Code("x + 1".into());
-        assert_eq!(apply(&code, &[(CapsuleField::Code, "y")]), Ok(CapsuleWrite::Replace("`y`".into())));
-        assert_eq!(apply(&code, &[(CapsuleField::Code, "")]), Ok(CapsuleWrite::Replace(String::new())));
-        assert_eq!(apply(&code, &[(CapsuleField::Code, "a`b")]), Err(CapsuleError::Backtick));
+    fn capsules_are_found_by_what_shows_under_the_pointer() {
+        let kind =
+            |raw: &str, needle: &str| capsule_at_raw(raw, Target::Text(NodeId(1)), raw.find(needle).unwrap(), false, false).map(|c| c.kind);
+        let raw = "see ==重点 2026-12-20== and @sam `x + 1`";
+        let highlight = kind(raw, "重点").unwrap();
+        assert_eq!(highlight, CapsuleKind::Highlight("重点 2026-12-20".into()));
+        assert_eq!(highlight.action_replacement(CapsuleAction::RemoveHighlight).as_deref(), Some("重点 2026-12-20"));
+        assert_eq!(kind(raw, "2026-12-20"), Some(CapsuleKind::Date("2026-12-20".into())));
+        assert_eq!(kind(raw, "@sam"), Some(CapsuleKind::Mention("@sam".into())));
+        let code = kind(raw, "x + 1").unwrap();
         assert_eq!(code.action_replacement(CapsuleAction::Unwrap).as_deref(), Some("x + 1"));
 
-        let mention = CapsuleKind::Mention("@sam".into());
-        assert_eq!(apply(&mention, &[(CapsuleField::Mention, "alex")]), Ok(CapsuleWrite::Replace("@alex".into())));
-        assert_eq!(apply(&mention, &[(CapsuleField::Mention, "@李明")]), Ok(CapsuleWrite::Replace("@李明".into())));
-        assert_eq!(apply(&mention, &[(CapsuleField::Mention, "a/b")]), Err(CapsuleError::InvalidMention));
-        assert_eq!(apply(&mention, &[(CapsuleField::Mention, "two words")]), Err(CapsuleError::InvalidMention));
-
-        let hl = CapsuleKind::Highlight("important".into());
-        assert_eq!(apply(&hl, &[(CapsuleField::Highlight, "urgent")]), Ok(CapsuleWrite::Replace("==urgent==".into())));
-        assert_eq!(apply(&hl, &[(CapsuleField::Highlight, "  ")]), Ok(CapsuleWrite::Replace(String::new())));
-        assert_eq!(hl.action_replacement(CapsuleAction::RemoveHighlight).as_deref(), Some("important"));
-
-        let new_id = NodeId(99);
-        let internal = CapsuleKind::InternalLink { target: NodeId(7), label: "Old".into() };
-        assert_eq!(
-            internal.apply_with_target(&[(CapsuleField::Label, "New".into())], Some(new_id), Some("Target page")),
-            Ok(CapsuleWrite::Replace(format!("[New](flowie:{new_id})")))
-        );
-
-        let raw = "see ==重点 2026-12-20== and @sam";
-        let hl_ix = raw.find("重点").unwrap();
-        let date_ix = raw.find("2026-12-20").unwrap();
-        let mention_ix = raw.find("@sam").unwrap();
-        assert_eq!(
-            capsule_at_raw(raw, Target::Text(NodeId(1)), hl_ix, false, false).unwrap().kind,
-            CapsuleKind::Highlight("重点 2026-12-20".into())
-        );
-        assert_eq!(
-            capsule_at_raw(raw, Target::Text(NodeId(1)), date_ix, false, false).unwrap().kind,
-            CapsuleKind::Date("2026-12-20".into())
-        );
-        assert_eq!(
-            capsule_at_raw(raw, Target::Text(NodeId(1)), mention_ix, false, false).unwrap().kind,
-            CapsuleKind::Mention("@sam".into())
-        );
-
-        let image = CapsuleKind::Image { caption: "old".into() };
-        assert_eq!(apply(&image, &[(CapsuleField::Caption, "a\nb")]), Ok(CapsuleWrite::Replace("a b".into())));
-        assert!(!image.is_navigable());
-    }
-
-    #[test]
-    fn math_capsules_preserve_delimiters_and_reject_delimiter_conflicts() {
-        let inline = CapsuleKind::Math { source: "x^2".into(), display: false };
-        assert!(!inline.is_navigable());
-        assert_eq!(inline.plain_text(), "x^2");
-        assert_eq!(inline.fields(), vec![(CapsuleField::Formula, "x^2".into())]);
-        assert_eq!(inline.action_replacement(CapsuleAction::Unwrap).as_deref(), Some("x^2"));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "  \\frac{a}{b}  ")]), Ok(CapsuleWrite::Replace("$\\frac{a}{b}$".into())));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "a + \\$1")]), Ok(CapsuleWrite::Replace("$a + \\$1$".into())));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "x\\\\")]), Ok(CapsuleWrite::Replace("$x\\\\$".into())));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "   ")]), Err(CapsuleError::EmptyFormula));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "a + $b")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "x\\")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
-        assert_eq!(apply(&inline, &[(CapsuleField::Formula, "$a$")]), Err(CapsuleError::InvalidFormulaDelimiter { display: false }));
-
-        let block = CapsuleKind::Math { source: "y".into(), display: true };
-        assert_eq!(apply(&block, &[(CapsuleField::Formula, "a = 1\r\nb = 2")]), Ok(CapsuleWrite::Replace("$$a = 1\nb = 2$$".into())));
-        assert_eq!(apply(&block, &[(CapsuleField::Formula, "a $$ b")]), Err(CapsuleError::InvalidFormulaDelimiter { display: true }));
-        assert_eq!(apply(&block, &[(CapsuleField::Formula, "")]), Err(CapsuleError::EmptyFormula));
-
         let raw = "前 $x^2$ 中 $$y$$ 后 $5 and $6 $unclosed";
-        let m1 = raw.find("$x^2$").unwrap();
-        let m2 = raw.find("$$y$$").unwrap();
-        let price = raw.find("$5").unwrap();
-        let unclosed = raw.find("$unclosed").unwrap();
-        assert_eq!(
-            capsule_at_raw(raw, Target::Text(NodeId(1)), m1 + 2, false, false).unwrap().kind,
-            CapsuleKind::Math { source: "x^2".into(), display: false }
-        );
-        assert_eq!(
-            capsule_at_raw(raw, Target::Text(NodeId(1)), m2 + 2, false, false).unwrap().kind,
-            CapsuleKind::Math { source: "y".into(), display: true }
-        );
-        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), price, false, false).is_none());
-        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), unclosed, false, false).is_none());
-        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), m1, true, false).is_none());
+        let inline = kind(raw, "x^2").unwrap();
+        assert_eq!(inline, CapsuleKind::Math { source: "x^2".into(), display: false });
+        assert_eq!(inline.action_replacement(CapsuleAction::Unwrap).as_deref(), Some("x^2"));
+        assert_eq!(kind(raw, "y$$"), Some(CapsuleKind::Math { source: "y".into(), display: true }));
+        assert_eq!(kind(raw, "$5"), None);
+        assert_eq!(kind(raw, "$unclosed"), None);
+        assert!(capsule_at_raw(raw, Target::Text(NodeId(1)), raw.find("$x").unwrap(), true, false).is_none());
     }
 }

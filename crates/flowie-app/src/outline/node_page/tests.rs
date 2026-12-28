@@ -5025,7 +5025,7 @@ fn chinese_link_trigger_normalizes_and_consumes_closing_brackets_and_uses_concep
 
 #[gpui::test]
 fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAppContext) {
-    use super::capsule::{capsule_at_raw, CapsuleKind};
+    use super::capsule::{capsule_at_raw, CapsuleField, CapsuleKind};
     cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
     let h = Harness::new(cx);
     let target = h.session.update(cx, |s, cx| {
@@ -5091,21 +5091,19 @@ fn capsule_selection_copy_two_stage_delete_alias_edit_and_unlink(cx: &mut TestAp
     h.window
         .update(cx, |_, window, cx| {
             page.update(cx, |p, cx| {
-                // The panel rewrites `[alias](flowie:target)` in place and leaves the caret after it.
+                // The card rewrites `[alias](flowie:target)` in place and leaves the caret after it.
                 let cap = p.selected_capsule(cx).unwrap();
-                p.open_capsule_panel(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
-                let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
-                field.update(cx, |f, cx| f.set_text("经济[危机]简称", false, cx));
+                p.edit_capsule_field(cap, CapsuleField::Label, window, cx);
+                p.set_capsule_text("经济[危机]简称", window, cx).unwrap();
                 p.commit_capsule_panel(false, window, cx);
                 let renamed = format!("[经济危机简称](flowie:{target})");
                 assert!(p.edit_text(cx).contains(&renamed));
                 let end = internal_start + renamed.len();
                 assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
 
-                // Unlink (from the panel the caret's capsule opens) keeps only the label.
+                // Unlinking keeps only the label.
                 let cap = p.capsule_at_caret(cx).unwrap();
-                p.open_capsule_panel(cap, gpui::point(gpui::px(20.), gpui::px(20.)), window, cx);
-                p.run_capsule_action(super::capsule::CapsuleAction::Unlink, window, cx);
+                p.run_capsule_action(&cap, super::capsule::CapsuleAction::Unlink, Default::default(), window, cx);
                 assert!(p.capsule_panel.is_none());
                 assert!(!p.edit_text(cx).contains(&format!("flowie:{target}")));
                 assert!(p.edit_text(cx).contains("经济危机简称"));
@@ -5954,9 +5952,8 @@ fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mu
             e.sel = 4..raw.len();
         }
         let cap = p.selected_capsule(cx).unwrap();
-        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
-        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
-        field.update(cx, |f, cx| f.set_text("ShortAlias", false, cx));
+        p.edit_capsule_field(cap, super::capsule::CapsuleField::Label, window, cx);
+        p.set_capsule_text("ShortAlias", window, cx).unwrap();
     });
     vcx.run_until_parked();
     vcx.simulate_keystrokes("enter");
@@ -5969,9 +5966,8 @@ fn atomic_link_to_new_page_target_rename_sync_and_alias_editor_callbacks(cx: &mu
     // Cmd+Enter commits via deferred callback without re-entrancy panic and activates the link.
     alias_page.update_in(vcx, |p, window, cx| {
         let cap = p.capsule_at_caret(cx).unwrap();
-        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
-        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
-        field.update(cx, |f, cx| f.set_text("CmdAlias", false, cx));
+        p.edit_capsule_field(cap, super::capsule::CapsuleField::Label, window, cx);
+        p.set_capsule_text("CmdAlias", window, cx).unwrap();
     });
     vcx.run_until_parked();
     let sec_enter = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
@@ -8084,223 +8080,345 @@ fn folding_several_bullets_in_a_row_undoes_in_one_step(cx: &mut TestAppContext) 
     assert_eq!(collapsed(cx), (true, true));
 }
 
+/// The middle of the character at `raw_ix` of the edited line.
+fn glyph_at(page: &Entity<NodePage>, raw_ix: usize, cx: &mut gpui::VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let layout = p.edit.as_ref().expect("an edited line").layout.as_ref().unwrap();
+        let (at, height) = layout.position_for_raw(raw_ix, &p.edit_map(cx)).unwrap();
+        gpui::point(at.x + gpui::px(3.), at.y + height * 0.5)
+    })
+}
+
 #[gpui::test]
-fn click_on_a_capsule_in_the_edited_line_opens_its_popover_below_it(cx: &mut TestAppContext) {
-    use super::capsule::{CapsuleAction, CapsuleKind};
-    use gpui::{point, px, size, Modifiers, MouseButton};
-
-    let mut tree = Tree::new();
-    let target = tree.create_at(ROOT, 0, "Target");
-    tree.create_at(target, 0, "inside");
-    let link = format!("[Target](flowie:{target})");
-    let raw = format!("go {link} then #tag");
-    let row = tree.create_at(ROOT, 1, &raw);
-    let link_start = "go ".len();
-    let tag_start = raw.len() - "#tag".len();
-
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(size(px(960.), px(600.)));
-    cx.run_until_parked();
-
-    let edit_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, caret: usize| {
-        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), caret, window, cx));
+fn a_click_on_a_link_shows_its_address_and_leaves_the_text_to_type_in(cx: &mut TestAppContext) {
+    use gpui::{px, Modifiers, MouseButton};
+    let (page, ids, cx) = typing_page(&["see [Docs](https://a.example/x) and #tag", "other"], cx);
+    let card = |cx: &mut gpui::VisualTestContext| {
         cx.run_until_parked();
+        cx.debug_bounds("capsule-card")
     };
-    let point_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
-        page.read_with(cx, |p, app| {
-            let e = p.edit.as_ref().expect("editing the row");
-            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).expect("glyph position");
-            point(pt.x + px(1.), pt.y + lh * 0.5)
+    put_caret(&page, ids[0], 0, cx);
+    let start = glyph_at(&page, "see [".len(), cx);
+    let on_link = glyph_at(&page, "see [Do".len(), cx);
+    cx.simulate_mouse_down(on_link, MouseButton::Left, Modifiers::none());
+    assert!(card(cx).is_none(), "nothing covers the text while the button is down");
+    cx.simulate_mouse_up(on_link, MouseButton::Left, Modifiers::none());
+    let shown = card(cx).expect("the link's card");
+    assert_eq!(typed(&page, cx), "see [Do|cs](https://a.example/x) and #tag");
+    // It sits under the line, its text under the link's.
+    assert!(shown.top() > on_link.y + px(8.));
+    assert!((shown.left() + px(11.) - (start.x - px(3.))).abs() <= px(1.));
+
+    // Moving inside the link keeps it. Typing, and leaving the link, put it away.
+    keys(&page, "right", cx);
+    assert!(card(cx).is_some());
+    cx.simulate_input("k");
+    assert_eq!(typed(&page, cx), "see [Dock|s](https://a.example/x) and #tag");
+    assert!(card(cx).is_none());
+    cx.simulate_click(on_link, Modifiers::none());
+    assert!(card(cx).is_some());
+    put_caret(&page, ids[0], 0, cx);
+    assert!(card(cx).is_none());
+    // The keyboard passing through shows nothing.
+    put_caret(&page, ids[0], "see [Do".len(), cx);
+    assert!(card(cx).is_none());
+
+    // Escape closes only the card.
+    cx.simulate_click(on_link, Modifiers::none());
+    let caret = typed(&page, cx);
+    page.update_in(cx, |p, window, cx| p.escape(window, cx));
+    assert!(card(cx).is_none());
+    assert_eq!(typed(&page, cx), caret);
+
+    // A tag is plain text to a click, and Option-click takes a whole link.
+    let on_tag = glyph_at(&page, "see [Docks](https://a.example/x) and #t".len(), cx);
+    cx.simulate_click(on_tag, Modifiers::none());
+    assert!(card(cx).is_none());
+    assert_eq!(typed(&page, cx), "see [Docks](https://a.example/x) and #t|ag");
+    cx.simulate_click(on_link, Modifiers::alt());
+    assert!(card(cx).is_none());
+    assert_eq!(typed(&page, cx), "see [[Docks](https://a.example/x)] and #tag");
+
+    // Return inside splits like anywhere else.
+    put_caret(&page, ids[0], "see [Do".len(), cx);
+    keys(&page, "enter", cx);
+    assert_eq!(typed(&page, cx), "[|cks](https://a.example/x) and #tag");
+    page.read_with(cx, |p, cx| assert_eq!(p.session.read(cx).ws.tree.node(ids[0]).text, "see [Do](https://a.example/x)"));
+}
+
+#[gpui::test]
+fn a_command_click_follows_what_the_edited_line_links_to(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    let (page, ids, cx) = typing_page(&["Target", "", "see #tag"], cx);
+    page.update(cx, |p, cx| {
+        p.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(ids[1], &format!("go [Target](flowie:{}) now", ids[0]));
+            s.commit_structure(None, None, None, false, false, cx);
         })
-    };
-    let click = |cx: &mut gpui::VisualTestContext, at, modifiers: Modifiers| {
-        cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
-        cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
-        cx.run_until_parked();
-    };
-
-    // ⌥-click selects the whole link instead of opening the popover or page.
-    edit_at(&page, cx, 0);
-    let on_link = point_at(&page, cx, link_start + 2);
-    click(cx, on_link, Modifiers::alt());
-    page.read_with(cx, |p, _| {
-        assert_eq!(p.model.zoom, ROOT);
-        assert!(p.capsule_panel.is_none());
-        assert_eq!(p.edit.as_ref().map(|e| e.sel.clone()), Some(link_start..link_start + link.len()));
     });
-
-    // Plain click on the internal link while editing opens its capsule popover below it.
-    edit_at(&page, cx, 0);
-    let on_link = point_at(&page, cx, link_start + 2);
-    click(cx, on_link, Modifiers::none());
+    put_caret(&page, ids[1], 0, cx);
+    let follow = cx.update(|_, cx| Modifiers::secondary_key(cx));
+    let on_link = glyph_at(&page, "go [Ta".len(), cx);
+    cx.simulate_click(on_link, Modifiers::none());
     page.read_with(cx, |p, _| {
-        assert_eq!(p.model.zoom, ROOT);
-        let panel = p.capsule_panel.as_ref().expect("link popover opened");
-        assert!(matches!(panel.capsule.kind, CapsuleKind::InternalLink { .. }));
+        assert_eq!(p.model.zoom, ROOT, "a plain click stays");
+        assert!(p.capsule_card.is_some());
     });
-    // Running "Open page" from inside the popover jumps to the target page.
-    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Open, window, cx));
+    cx.simulate_click(on_link, follow);
     cx.run_until_parked();
-    page.read_with(cx, |p, _| assert_eq!(p.model.zoom, target));
+    page.read_with(cx, |p, _| assert_eq!(p.model.zoom, ids[0]));
 
-    // Back home: plain click on #tag while editing opens the tag popover (even when caret is elsewhere).
     page.update_in(cx, |p, window, cx| p.zoom_to(ROOT, window, cx));
+    put_caret(&page, ids[2], 0, cx);
+    let on_tag = glyph_at(&page, "see #t".len(), cx);
+    cx.simulate_click(on_tag, follow);
     cx.run_until_parked();
-    edit_at(&page, cx, 0);
-    let on_tag = point_at(&page, cx, tag_start + 2);
-    click(cx, on_tag, Modifiers::none());
-    page.read_with(cx, |p, _| {
-        assert!(p.model.query.is_empty());
-        let panel = p.capsule_panel.as_ref().expect("tag popover opened");
-        assert_eq!(panel.capsule.kind, CapsuleKind::Tag("#tag".into()));
-    });
-
-    // Outside edit mode (view mode), clicking #tag still searches it.
-    page.update_in(cx, |p, window, cx| {
-        p.close_capsule_overlays(window, cx);
-        p.set_edit_only(None, cx);
-    });
-    cx.run_until_parked();
-    click(cx, on_tag, Modifiers::none());
     page.read_with(cx, |p, _| assert_eq!(p.model.query, "#tag"));
 }
 
 #[gpui::test]
-fn f2_link_capsule_escape_keeps_the_link_and_its_active_end_but_enter_commits(cx: &mut TestAppContext) {
-    let cfg = AppConfig::default();
-    let host = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
+fn f2_edits_an_address_in_the_card_where_it_is(cx: &mut TestAppContext) {
+    use gpui::{point, px, EntityInputHandler as _, Modifiers};
+    let raw = "see [Docs](https://a.example/x) end";
+    let (page, ids, cx) = typing_page(&[raw, "other"], cx);
+    let text = |cx: &gpui::VisualTestContext| page.read_with(cx, |p, cx| p.session.read(cx).ws.tree.node(ids[0]).text.clone());
+    let set = |value: &str, cx: &mut gpui::VisualTestContext| {
+        page.update_in(cx, |p, window, cx| p.set_capsule_text(value, window, cx).unwrap());
+        cx.run_until_parked();
+    };
+    let open = |page: &Entity<NodePage>, cx: &gpui::VisualTestContext| page.read_with(cx, |p, _| p.capsule_panel.is_some());
+
+    // Clicked first, the card turns into a field without moving.
+    put_caret(&page, ids[0], 0, cx);
+    let on_link = glyph_at(&page, "see [Do".len(), cx);
+    cx.simulate_click(on_link, Modifiers::none());
+    cx.run_until_parked();
+    let shown = cx.debug_bounds("capsule-card").unwrap();
+    cx.simulate_click(point(shown.left() + px(30.), shown.center().y), Modifiers::none());
+    cx.run_until_parked();
+    assert!(open(&page, cx));
+    assert_eq!(cx.debug_bounds("capsule-card").unwrap(), shown);
+
+    // Escape writes nothing and puts the caret back.
+    set("https://draft.example", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(typed(&page, cx), "see [Do|cs](https://a.example/x) end");
+    page.update_in(cx, |p, window, _| assert!(p.focus.is_focused(window)));
+
+    // A selection comes back with its moving end.
+    page.update_in(cx, |p, window, cx| {
+        let e = p.edit.as_mut().unwrap();
+        (e.sel, e.reversed) = (4..31, true);
+        assert!(p.edit_capsule_with_f2(window, cx));
+        p.close_capsule_overlays(window, cx);
+        let e = p.edit.as_ref().unwrap();
+        assert_eq!((e.sel.clone(), e.reversed), (4..31, true));
     });
-    let mut tree = Tree::new();
-    let target = tree.create_at(ROOT, 0, "笔记");
-    let web = "[主页](https://example.invalid)";
-    let internal = format!("[笔记](flowie:{target})");
-    let raw = format!("前文 {web} 然后 {internal} 后文");
-    let row = tree.create_at(ROOT, 1, &raw);
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
-    let config = cx.new(|_| ConfigStore::new(cfg));
-    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
-    cx.run_until_parked();
 
-    // Enter F2 from a caret touching a link and from a backward selection.
-    for (link, reversed) in [(web, false), (internal.as_str(), true)] {
-        let start = raw.find(link).unwrap();
-        let range = start..start + link.len();
-        page.update_in(cx, |p, window, cx| {
-            p.start_edit(Target::Text(row), range.end, window, cx);
-            if reversed {
-                let e = p.edit.as_mut().unwrap();
-                e.sel = range.clone();
-                e.reversed = true;
-            }
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("f2");
-        cx.run_until_parked();
-        let label = page.read_with(cx, |p, _| {
-            assert_eq!(p.edit.as_ref().unwrap().sel, range);
-            p.capsule_panel.as_ref().expect("F2 opened the link").fields[0].1.clone()
-        });
-        label.update(cx, |f, cx| f.set_text("未提交", false, cx));
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        page.update_in(cx, |p, window, cx| {
-            assert!(p.focus.is_focused(window));
-            assert!(p.capsule_panel.is_none());
-            assert_eq!(p.edit_text(cx), raw);
-            let e = p.edit.as_ref().unwrap();
-            assert_eq!(e.sel, range);
-            assert_eq!(e.reversed, reversed);
-        });
-    }
-
-    cx.simulate_keystrokes("f2");
-    cx.run_until_parked();
-    let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
-    label.update(cx, |f, cx| f.set_text("新标题", false, cx));
+    // Return says what is wrong, waits for a word being composed, then writes one undo step.
+    put_caret(&page, ids[0], 6, cx);
+    page.update_in(cx, |p, window, cx| assert!(p.edit_capsule_with_f2(window, cx)));
+    set("nodot", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        let renamed = format!("[新标题](flowie:{target})");
-        let end = raw.find(&internal).unwrap() + renamed.len();
-        assert!(p.capsule_panel.is_none());
-        assert_eq!(p.edit_text(cx), raw.replace(&internal, &renamed));
-        assert_eq!(p.edit.as_ref().unwrap().sel, end..end);
+    page.read_with(cx, |p, _| assert_eq!(p.capsule_panel.as_ref().unwrap().error, Some(super::capsule::CapsuleError::InvalidUrl)));
+    let input = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().input.clone());
+    set("", cx);
+    input.update_in(cx, |f, window, cx| f.replace_and_mark_text_in_range(None, "b.example", None, window, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(open(&page, cx));
+    input.update_in(cx, |f, window, cx| f.replace_text_in_range(None, "b.example", window, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(typed(&page, cx), "see [Docs](https://b.example)| end");
+    page.update(cx, |p, cx| p.session.update(cx, |s, cx| s.undo(cx)));
+    assert_eq!(text(cx), raw);
+
+    // A press elsewhere keeps a good address and holds on to a bad one.
+    let other = |cx: &mut gpui::VisualTestContext| {
+        let row = page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(ids[1]).unwrap()).unwrap());
+        cx.simulate_click(point(row.left() + px(400.), row.center().y), Modifiers::none());
+        cx.run_until_parked();
+    };
+    for (value, want) in [("c.example", "see [Docs](https://c.example) end"), ("bad one", "see [Docs](https://c.example) end")] {
+        put_caret(&page, ids[0], 6, cx);
+        page.update_in(cx, |p, window, cx| assert!(p.edit_capsule_with_f2(window, cx)));
+        set(value, cx);
+        other(cx);
+        assert_eq!(text(cx), want);
+        assert_eq!(open(&page, cx), value == "bad one");
+    }
+}
+
+#[gpui::test]
+fn a_page_link_goes_to_another_page_and_keeps_words_of_its_own(cx: &mut TestAppContext) {
+    let (page, ids, cx) = typing_page(&["Alpha notes", "Beta spec", "", ""], cx);
+    let link = |label: &str, to: usize| format!("[{label}](flowie:{})", ids[to]);
+    page.update(cx, |p, cx| {
+        p.session.update(cx, |s, cx| {
+            s.ws.tree.set_text(ids[2], &link("Alpha notes", 0));
+            s.ws.tree.set_text(ids[3], &link("mine", 0));
+            s.commit_structure(None, None, None, false, false, cx);
+        })
+    });
+    for (row, want) in [(2, link("Beta spec", 1)), (3, link("mine", 1))] {
+        put_caret(&page, ids[row], 0, cx);
+        page.update_in(cx, |p, window, cx| assert!(p.edit_capsule_with_f2(window, cx)));
+        // Return before any search changes nothing.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.capsule_panel.is_none());
+            assert_ne!(p.edit_text(cx), want);
+            assert!(p.edit_capsule_with_f2(window, cx));
+            p.set_capsule_text("no such page", window, cx).unwrap();
+            assert!(p.try_commit_capsule_panel(false, window, cx).unwrap_err().contains("TargetNotFound"));
+            p.set_capsule_text("Beta", window, cx).unwrap();
+            let panel = p.capsule_panel.as_ref().unwrap();
+            assert_eq!((panel.selected, panel.matches[0].0), (Some(0), ids[1]));
+            p.try_commit_capsule_panel(false, window, cx).unwrap();
+            assert_eq!(p.edit_text(cx), want);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_date_opens_its_month_and_the_keyboard_can_pick_a_day(cx: &mut TestAppContext) {
+    use gpui::Modifiers;
+    let (page, ids, cx) = typing_page(&["due 2026-12-30 run", "other"], cx);
+    put_caret(&page, ids[0], 0, cx);
+    let on_date = glyph_at(&page, "due 2026".len(), cx);
+    cx.simulate_click(on_date, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(typed(&page, cx), "due 2026|-12-30 run");
+    let day = cx.debug_bounds("capsule-day-2026-12-15").expect("the month");
+    cx.simulate_click(day.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(typed(&page, cx), "due 2026-12-15| run");
+    assert!(cx.debug_bounds("capsule-calendar").is_none());
+
+    // Clicked, the arrows stay in the text; from F2 they walk the days.
+    cx.simulate_click(on_date, Modifiers::none());
+    keys(&page, "right", cx);
+    assert_eq!(typed(&page, cx), "due 2026-|12-15 run");
+    page.read_with(cx, |p, _| assert!(p.capsule_card.is_some()));
+    page.update_in(cx, |p, window, cx| assert!(p.edit_capsule_with_f2(window, cx)));
+    cx.simulate_keystrokes("down down right pageup enter");
+    cx.run_until_parked();
+    assert_eq!(typed(&page, cx), "due 2026-11-30| run");
+    page.update(cx, |p, cx| p.session.update(cx, |s, cx| s.undo(cx)));
+    page.read_with(cx, |p, cx| assert_eq!(p.session.read(cx).ws.tree.node(ids[0]).text, "due 2026-12-15 run"));
+
+    put_caret(&page, ids[0], 6, cx);
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.edit_capsule_with_f2(window, cx));
+        assert!(p.set_capsule_text("2026-02-30", window, cx).is_err());
+        assert!(p.close_capsule_overlays(window, cx));
+        assert!(p.capsule_card.is_none());
+        assert_eq!(p.edit.as_ref().unwrap().sel, 6..6);
     });
 }
 
 #[gpui::test]
-fn stale_capsule_panel_cannot_overwrite_another_edit_or_lose_a_draft(cx: &mut TestAppContext) {
-    use super::capsule::CapsuleAction;
-
-    let cfg = AppConfig::default();
-    let host = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host.as_ref(), cx);
-    });
-    // The old range is still valid, but the link at that address no longer belongs to this panel.
-    let old = "[Old](https://a.example)";
-    let new = "[New](https://b.example)";
-    let mut tree = Tree::new();
-    let rows: [NodeId; 5] = std::array::from_fn(|i| tree.create_at(ROOT, i, old));
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
-    let config = cx.new(|_| ConfigStore::new(cfg));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(gpui::size(gpui::px(1100.), gpui::px(720.)));
-    cx.run_until_parked();
-
-    let mut results = Vec::new();
-    for (row, action) in rows.into_iter().zip(["scroll", "enter", "outside", "unlink", "other field"]) {
-        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 2, window, cx));
+fn right_click_menus_offer_what_fits_and_act_on_what_was_clicked(cx: &mut TestAppContext) {
+    use super::capsule::{CapsuleAction, CapsuleField, CapsuleKind};
+    use gpui::{Modifiers, MouseButton};
+    let raw = "==重点== `ls` [Docs](https://a.example) @sam";
+    let (page, ids, cx) = typing_page(&[raw, "ping @sam"], cx);
+    let menu_at = |needle: &str, cx: &mut gpui::VisualTestContext| {
+        let at = raw.find(needle).unwrap() + 1;
+        put_caret(&page, ids[0], raw.len(), cx);
+        let point = glyph_at(&page, at, cx);
+        cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(point, MouseButton::Right, Modifiers::none());
         cx.run_until_parked();
-        cx.simulate_keystrokes("f2");
-        cx.run_until_parked();
-        let label = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
-        if action != "scroll" {
-            label.update(cx, |f, cx| f.set_text("草稿", false, cx));
-        }
-        session.update(cx, |s, cx| {
-            if action == "other field" {
-                s.ws.tree.set_note(row, "新备注");
-            } else {
-                s.ws.tree.set_text(row, new);
-            }
-            s.commit_structure(None, None, None, false, false, cx);
-        });
-        cx.run_until_parked();
-        match action {
-            "scroll" => page.update_in(cx, |p, window, cx| p.commit_capsule_panel_on_scroll(window, cx)),
-            "outside" => page.update_in(cx, |p, window, cx| {
-                p.try_dismiss_capsule_panel(window, cx);
-            }),
-            "unlink" => page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::Unlink, window, cx)),
-            _ => {
-                cx.simulate_keystrokes("enter");
-            }
-        }
-        cx.run_until_parked();
+        page.read_with(cx, |p, _| p.capsule_menu.as_ref().expect("a menu").capsule.kind.clone())
+    };
+    for (needle, action, want) in [
+        ("重点", CapsuleAction::RemoveHighlight, raw.replace("==", "")),
+        ("ls", CapsuleAction::Unwrap, raw.replace('`', "")),
+        ("Docs", CapsuleAction::Unlink, raw.replace("[Docs](https://a.example)", "Docs")),
+    ] {
+        menu_at(needle, cx);
         page.update_in(cx, |p, window, cx| {
-            let live = session.read(cx).ws.tree.node(row);
-            if action == "other field" {
-                assert_eq!(live.text, "[草稿](https://a.example)");
-                assert_eq!(live.note, "新备注");
-                assert!(p.capsule_panel.is_none());
+            p.pick_capsule_menu(action, window, cx);
+            assert_eq!(p.edit_text(cx), want);
+            p.session.update(cx, |s, cx| s.undo(cx));
+            assert_eq!(p.session.read(cx).ws.tree.node(ids[0]).text, raw);
+        });
+    }
+    // A mention is renamed everywhere, and a press elsewhere drops the rename.
+    for (kept, want) in [(false, "ping @sam"), (true, "ping @alex")] {
+        assert_eq!(menu_at("sam", cx), CapsuleKind::Mention("@sam".into()));
+        page.update_in(cx, |p, window, cx| {
+            p.pick_capsule_menu(CapsuleAction::Edit(CapsuleField::Mention), window, cx);
+            assert_eq!(p.capsule_panel.as_ref().unwrap().uses, 2);
+            p.set_capsule_text("alex", window, cx).unwrap();
+            if kept {
+                p.commit_capsule_panel(false, window, cx);
             } else {
-                let kept = action == "scroll" || p.capsule_panel.as_ref().is_some_and(|q| q.fields[0].1.read(cx).text() == "草稿");
-                results.push((action, live.text.clone(), kept));
-                p.close_capsule_overlays(window, cx);
+                assert!(p.try_dismiss_capsule_panel(window, cx));
             }
+            assert_eq!(p.session.read(cx).ws.tree.node(ids[1]).text, want);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_card_never_writes_over_text_that_changed_under_it(cx: &mut TestAppContext) {
+    let (old, new) = ("[Old](https://a.example)", "[New](https://b.example)");
+    let (page, ids, cx) = typing_page(&[old, old, old, old], cx);
+    let change = |row: usize, note: bool, cx: &mut gpui::VisualTestContext| {
+        page.update(cx, |p, cx| {
+            p.session.update(cx, |s, cx| {
+                if note {
+                    s.ws.tree.set_note(ids[row], "新备注");
+                } else {
+                    s.ws.tree.set_text(ids[row], new);
+                }
+                s.commit_structure(None, None, None, false, false, cx);
+            })
         });
         cx.run_until_parked();
+    };
+    let text =
+        |row: usize, cx: &gpui::VisualTestContext| page.read_with(cx, |p, cx| p.session.read(cx).ws.tree.node(ids[row]).text.clone());
+    for (row, draft, enter) in [(0, true, true), (1, true, false), (2, false, true)] {
+        put_caret(&page, ids[row], 2, cx);
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.edit_capsule_with_f2(window, cx));
+            if draft {
+                p.set_capsule_text("draft.example", window, cx).unwrap();
+            }
+        });
+        change(row, false, cx);
+        page.update_in(cx, |p, window, cx| {
+            if enter {
+                p.commit_capsule_panel(false, window, cx);
+            } else {
+                p.try_dismiss_capsule_panel(window, cx);
+            }
+            // The draft can still be copied. Without one there is nothing to keep.
+            assert_eq!(
+                p.capsule_panel.as_ref().map(|q| (q.stale, q.input.read(cx).text().to_string())),
+                draft.then(|| (true, "draft.example".into()))
+            );
+            p.close_capsule_overlays(window, cx);
+        });
+        assert_eq!(text(row, cx), new);
     }
-    assert!(results.iter().all(|(_, text, kept)| text == new && *kept), "{results:?}");
+    // A change beside the link's text doesn't matter.
+    put_caret(&page, ids[3], 2, cx);
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.edit_capsule_with_f2(window, cx));
+        p.set_capsule_text("c.example", window, cx).unwrap();
+    });
+    change(3, true, cx);
+    page.update_in(cx, |p, window, cx| p.commit_capsule_panel(false, window, cx));
+    assert_eq!(text(3, cx), "[Old](https://c.example)");
 }
 
 #[gpui::test]
@@ -8323,8 +8441,7 @@ fn stale_capsule_panel_checks_mirror_source_and_escape_before_sync_arrives(cx: &
             h.page.update(cx, |p, cx| {
                 p.start_edit(Target::Note(mirror), 5, window, cx);
                 assert!(p.edit_capsule_with_f2(window, cx));
-                let label = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
-                label.update(cx, |f, cx| f.set_text("草稿", false, cx));
+                p.set_capsule_text("draft.example", window, cx).unwrap();
 
                 // The note bytes, occurrence id and raw range match, but the source changed.
                 h.session.update(cx, |s, _| {
@@ -8336,234 +8453,22 @@ fn stale_capsule_panel_checks_mirror_source_and_escape_before_sync_arrives(cx: &
                 p.commit_capsule_panel(false, window, cx);
                 assert_eq!(p.edit_text(cx), old);
                 assert_eq!(h.session.read(cx).ws.tree.node(h.a).note, old);
-                assert_eq!(p.capsule_panel.as_ref().unwrap().fields[0].1.read(cx).text(), "草稿");
+                assert_eq!(p.capsule_panel.as_ref().unwrap().input.read(cx).text(), "draft.example");
 
-                // Escape runs before the event clamps byte 3, now inside the emoji.
+                // Escape runs before the event moves the caret off byte 5, now inside a character.
                 h.session.update(cx, |s, _| s.ws.tree.set_note(h.b, "😀新"));
                 p.escape(window, cx);
                 assert!(p.capsule_panel.is_none());
                 assert_eq!(p.edit_text(cx), "😀新");
-                assert_eq!(p.edit.as_ref().unwrap().sel, 0.."😀新".len());
+                assert_eq!(p.edit.as_ref().unwrap().sel, 4..4);
             });
         })
         .unwrap();
 }
 
 #[gpui::test]
-fn paper_capsule_editing_covers_links_mentions_tags_highlights_ime_and_undo(cx: &mut TestAppContext) {
-    use super::capsule::{CapsuleAction, CapsuleError, CapsuleField, CapsuleKind, CapsuleSuggestionItem};
-    use gpui::{point, px, size, EntityInputHandler, Modifiers, MouseButton};
-
-    let cfg = AppConfig::default();
-    let host_plat = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
-    });
-
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let (page_a, page_b, row, other_mention, subtag_row) = session.update(cx, |s, cx| {
-        let page_a = s.ws.tree.create_at(ROOT, 0, "Alpha Notes");
-        let page_b = s.ws.tree.create_at(ROOT, 1, "Beta Spec");
-        let row =
-            s.ws.tree.create_at(ROOT, 2, &format!("check [Alpha Notes](flowie:{page_a}) with @sam #项目/设计 ==重要结论== 2026-12-20"));
-        let other_mention = s.ws.tree.create_at(ROOT, 3, "ping @alex and @sam");
-        let subtag_row = s.ws.tree.create_at(ROOT, 4, "also #项目/设计/细节 and #项目");
-        s.commit_structure(None, None, None, false, false, cx);
-        (page_a, page_b, row, other_mention, subtag_row)
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(size(px(960.), px(700.)));
-    cx.run_until_parked();
-
-    let point_at = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_ix: usize| {
-        page.read_with(cx, |p, app| {
-            let e = p.edit.as_ref().expect("editing row");
-            let (pt, lh) = e.layout.as_ref().unwrap().position_for_raw(raw_ix, &p.edit_map(app)).expect("glyph position");
-            point(pt.x + px(1.), pt.y + lh * 0.5)
-        })
-    };
-    let click = |cx: &mut gpui::VisualTestContext, at| {
-        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-    };
-
-    let right_click = |cx: &mut gpui::VisualTestContext, at| {
-        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
-    };
-
-    // 1. Clicking ==highlight== while editing only places the caret; a right-click opens its popover.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
-    cx.run_until_parked();
-    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
-    let hl_pt = point_at(&page, cx, hl_ix);
-    click(cx, hl_pt);
-    page.read_with(cx, |p, _| {
-        assert!(p.capsule_panel.is_none());
-        assert!(p.edit.as_ref().unwrap().sel.is_empty());
-    });
-    right_click(cx, hl_pt);
-    page.read_with(cx, |p, cx| {
-        let panel = p.capsule_panel.as_ref().expect("highlight popover");
-        assert_eq!(panel.capsule.kind, CapsuleKind::Highlight("重要结论".into()));
-        // While open, == markers stay folded in edit_map (capsule stays rendered!).
-        let map = p.edit_map(cx);
-        let raw = p.edit_text(cx);
-        assert!(map.display_len() < raw.len());
-    });
-
-    // Test Chinese IME composition inside the highlight field: Esc/Enter during composition must not close/commit.
-    let hl_field = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
-    hl_field.update_in(cx, |f, window, cx| {
-        f.set_text("", false, cx);
-        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
-        assert!(f.is_composing());
-    });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| assert!(p.capsule_panel.is_some(), "Enter during IME must not close popover"));
-    hl_field.update_in(cx, |f, window, cx| {
-        f.replace_text_in_range(None, "最终方案", window, cx);
-        assert!(!f.is_composing());
-    });
-    // Commit via Enter (and verify 1 undo step + focus & caret after capsule).
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.capsule_panel.is_none());
-        assert!(p.focus.is_focused(window));
-        let txt = p.edit_text(cx);
-        assert!(txt.contains("==最终方案=="));
-        let expected_caret = txt.find("==最终方案==").unwrap() + "==最终方案==".len();
-        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
-    });
-    // Undo restores ==重要结论== in one step.
-    session.update(cx, |s, cx| s.undo(cx));
-    session.read_with(cx, |s, _| assert!(s.ws.tree.node(row).text.contains("==重要结论==")));
-
-    // Remove highlight unwraps ==重要结论== into plain text in one undo step.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
-    cx.run_until_parked();
-    let hl_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("重要结论").unwrap() + 1);
-    let hl_pt = point_at(&page, cx, hl_ix);
-    right_click(cx, hl_pt);
-    page.update_in(cx, |p, window, cx| p.run_capsule_action(CapsuleAction::RemoveHighlight, window, cx));
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        let t = &s.ws.tree.node(row).text;
-        assert!(t.contains(" 重要结论 ") && !t.contains("==重要结论=="));
-    });
-    session.update(cx, |s, cx| s.undo(cx));
-
-    // 2. Mention popover: lists existing @mentions and replaces ONLY the clicked mention in place.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
-    cx.run_until_parked();
-    let m_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("@sam").unwrap() + 2);
-    let m_pt = point_at(&page, cx, m_ix);
-    click(cx, m_pt);
-    let alex_ix = page.read_with(cx, |p, _| {
-        let panel = p.capsule_panel.as_ref().expect("mention popover");
-        assert_eq!(panel.capsule.kind, CapsuleKind::Mention("@sam".into()));
-        panel
-            .suggestions
-            .iter()
-            .position(|s| matches!(s, CapsuleSuggestionItem::Mention { name, .. } if name == "@alex"))
-            .expect("@alex suggestion")
-    });
-    page.update_in(cx, |p, window, cx| {
-        p.apply_capsule_suggestion(alex_ix, true, window, cx);
-    });
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert!(s.ws.tree.node(row).text.contains("@alex"));
-        // The other row's @sam must remain untouched!
-        assert_eq!(s.ws.tree.node(other_mention).text, "ping @alex and @sam");
-    });
-
-    // 3. Internal link: change target page via page search + custom label, 1 undo step.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
-    cx.run_until_parked();
-    let l_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("[Alpha Notes]").unwrap() + 2);
-    let l_pt = point_at(&page, cx, l_ix);
-    click(cx, l_pt);
-    page.update_in(cx, |p, window, cx| {
-        let panel = p.capsule_panel.as_ref().unwrap();
-        let target_field = panel.fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
-        target_field.update(cx, |f, cx| {
-            f.focus(window, cx);
-            f.set_text("Beta", false, cx);
-        });
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        let panel = p.capsule_panel.as_ref().unwrap();
-        assert!(panel.suggestions.iter().any(|s| matches!(s, CapsuleSuggestionItem::Page { id, .. } if *id == page_b)));
-        p.apply_capsule_suggestion(0, false, window, cx);
-        p.commit_capsule_panel(false, window, cx);
-    });
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert!(s.ws.tree.node(row).text.contains(&format!("[Beta Spec](flowie:{page_b})")));
-    });
-
-    // 4. Hierarchical #父/子 tag rename shows affected count and updates child tags too.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
-    cx.run_until_parked();
-    let tag_ix = page.read_with(cx, |p, cx| p.edit_text(cx).find("#项目/设计").unwrap() + 2);
-    let tag_pt = point_at(&page, cx, tag_ix);
-    click(cx, tag_pt);
-    page.read_with(cx, |p, _| {
-        let panel = p.capsule_panel.as_ref().expect("tag popover");
-        assert_eq!(panel.tag_usage, Some((2, 2)));
-    });
-    // Esc cancels without changes and places caret right after the capsule!
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        assert!(p.capsule_panel.is_none());
-        let txt = p.edit_text(cx);
-        let expected_caret = txt.find("#项目/设计").unwrap() + "#项目/设计".len();
-        assert_eq!(p.edit.as_ref().unwrap().sel, expected_caret..expected_caret);
-    });
-    // Reopen via Enter when caret is strictly inside #项目/设计, then rename!
-    page.update_in(cx, |p, window, cx| {
-        let caret = p.edit_text(cx).find("#项目/设计").unwrap() + 2;
-        if let Some(e) = p.edit.as_mut() {
-            e.sel = caret..caret;
-        }
-        p.newline(window, cx);
-        let field = p.capsule_panel.as_ref().expect("Enter inside tag opens popover").fields[0].1.clone();
-        field.update(cx, |f, cx| f.set_text("#产品/视觉", false, cx));
-        p.commit_capsule_panel(false, window, cx);
-    });
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert!(s.ws.tree.node(row).text.contains("#产品/视觉"));
-        assert_eq!(s.ws.tree.node(subtag_row).text, "also #产品/视觉/细节 and #项目");
-    });
-
-    // Enter at the END of a line after #tag still creates a new bullet instead of opening popover.
-    let end_caret = session.read_with(cx, |s, _| s.ws.tree.node(subtag_row).text.len());
-    page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(subtag_row), end_caret, window, cx);
-        p.newline(window, cx);
-    });
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        assert!(p.capsule_panel.is_none());
-        assert_ne!(p.editing_node(), Some(subtag_row));
-    });
-    let _ = (CapsuleError::TargetNotFound, page_a);
-}
-
-#[gpui::test]
 fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppContext) {
-    use super::capsule::{CapsuleError, CapsuleField};
+    use super::capsule::CapsuleError;
 
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
     let (a, b) = session.update(cx, |s, cx| {
@@ -8581,17 +8486,15 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
     page.update_in(cx, |p, window, cx| {
         p.start_edit(Target::Text(a), tag_start + 2, window, cx);
         let cap = p.capsule_at_caret(cx).expect("caret is in the tag");
-        p.open_capsule_panel(cap, gpui::point(gpui::px(10.), gpui::px(10.)), window, cx);
-        let panel = p.capsule_panel.as_ref().unwrap();
-        assert_eq!(panel.tag_usage, Some((3, 2)));
-        let field = panel.fields[0].1.clone();
+        p.edit_capsule(cap, window, cx);
+        assert_eq!(p.capsule_panel.as_ref().unwrap().uses, 3);
 
-        // A tag with a space is refused and the panel stays open on it.
-        field.update(cx, |f, cx| f.set_text("two words", false, cx));
+        // A tag with a space is refused and the card stays open on it.
+        p.set_capsule_text("two words", window, cx).unwrap();
         p.commit_capsule_panel(false, window, cx);
-        assert_eq!(p.capsule_panel.as_ref().unwrap().error, Some((CapsuleField::Tag, CapsuleError::InvalidTag)));
+        assert_eq!(p.capsule_panel.as_ref().unwrap().error, Some(CapsuleError::InvalidTag));
 
-        field.update(cx, |f, cx| f.set_text("job", false, cx));
+        p.set_capsule_text("job", window, cx).unwrap();
         p.commit_capsule_panel(false, window, cx);
         assert!(p.capsule_panel.is_none());
         let caret = tag_start + "#job".len();
@@ -8607,57 +8510,6 @@ fn capsule_panel_renames_a_tag_everywhere_in_one_undo_step(cx: &mut TestAppConte
     session.read_with(cx, |s, _| {
         assert_eq!(s.ws.tree.node(a).text, "plan #work and #Work/sub, not #workday");
         assert_eq!(s.ws.tree.node(b).text, "later #WORK");
-    });
-}
-
-#[gpui::test]
-fn capsule_panel_edits_dates_code_and_image_captions(cx: &mut TestAppContext) {
-    use super::capsule::CapsuleAction;
-
-    let mut tree = Tree::new();
-    let row = tree.create_at(ROOT, 0, "due 2026-12-10 run `ls -l`");
-    let pic = tree.create_at(ROOT, 1, "old caption");
-    {
-        let mut n = tree.node(pic).clone();
-        n.kind = flowie_core::BlockKind::Image;
-        n.image = "abc.png".into();
-        tree.put(n);
-    }
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(tree), None, &[], None));
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.run_until_parked();
-    let at = gpui::point(gpui::px(10.), gpui::px(10.));
-
-    page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(row), "due 20".len(), window, cx);
-        let cap = p.capsule_at_caret(cx).unwrap();
-        p.open_capsule_panel(cap, at, window, cx);
-        let panel = p.capsule_panel.as_ref().unwrap();
-        assert_eq!(panel.month, Some((2026, 12)));
-        let field = panel.fields[0].1.clone();
-        field.update(cx, |f, cx| f.set_text("2027-01-05", false, cx));
-        p.commit_capsule_panel(false, window, cx);
-        assert_eq!(p.edit_text(cx), "due 2027-01-05 run `ls -l`");
-
-        // Unwrapping inline code keeps its content.
-        let code_at = p.edit_text(cx).find('`').unwrap() + 1;
-        let cap = p.capsule_for_raw(Target::Text(row), code_at, cx).unwrap();
-        p.open_capsule_panel(cap, at, window, cx);
-        p.run_capsule_action(CapsuleAction::Unwrap, window, cx);
-        assert_eq!(p.edit_text(cx), "due 2027-01-05 run ls -l");
-
-        let cap = p.image_capsule(pic, cx).expect("image bullet");
-        p.open_capsule_panel(cap, at, window, cx);
-        let field = p.capsule_panel.as_ref().unwrap().fields[0].1.clone();
-        field.update(cx, |f, cx| f.set_text("new caption", false, cx));
-        p.commit_capsule_panel(false, window, cx);
-    });
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.node(pic).text, "new caption");
-        assert_eq!(s.ws.tree.node(pic).image, "abc.png");
     });
 }
 
@@ -8726,7 +8578,7 @@ fn displayed_mixed_text_dispatches_hits_across_math_and_uses_current_child_bound
         page.read_with(cx, |p, _| assert_eq!(p.edit.as_ref().unwrap().sel, start..start + link.len()));
         display(cx);
         click(cx, tag, MouseButton::Right, Modifiers::none());
-        page.read_with(cx, |p, _| assert_eq!(p.capsule_panel.as_ref().unwrap().capsule.kind, CapsuleKind::Tag("#标签".into())));
+        page.read_with(cx, |p, _| assert_eq!(p.capsule_menu.as_ref().unwrap().capsule.kind, CapsuleKind::Tag("#标签".into())));
         page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
     }
 }
@@ -8977,351 +8829,48 @@ fn outline_rows_preserve_fold_indent_todo_note_mirror_ime_undo_save_across_light
 }
 
 #[gpui::test]
-fn capsule_panel_survives_zero_displacement_boundary_and_short_page_scrolls(cx: &mut TestAppContext) {
-    use super::capsule::CapsuleField;
-    use gpui::{point, px, size, ScrollDelta, ScrollEvent};
-
-    let cfg = AppConfig::default();
-    let host_plat = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
+fn scrolling_keeps_a_card_its_draft_and_its_keyboard(cx: &mut TestAppContext) {
+    use gpui::{point, px, EntityInputHandler as _, ScrollDelta, ScrollEvent};
+    let rows: Vec<String> =
+        std::iter::once("visit [Alpha](https://alpha.example)".into()).chain((1..80).map(|i| format!("row {i}"))).collect();
+    let (page, ids, cx) = typing_page(&rows.iter().map(String::as_str).collect::<Vec<_>>(), cx);
+    put_caret(&page, ids[0], "visit [A".len(), cx);
+    page.update_in(cx, |p, window, cx| {
+        assert!(p.edit_capsule_with_f2(window, cx));
+        p.set_capsule_text("not a url", window, cx).unwrap();
     });
-
-    let open_link_with_draft =
-        |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, node: NodeId, field_kind: CapsuleField, draft: &str| {
-            page.update_in(cx, |p, window, cx| {
-                let link_start = p
-                    .session
-                    .read(cx)
-                    .ws
-                    .tree
-                    .content(node)
-                    .text
-                    .find("[Alpha]")
-                    .or_else(|| p.session.read(cx).ws.tree.content(node).text.find("[Omega]"))
-                    .unwrap();
-                p.start_edit(Target::Text(node), link_start + 2, window, cx);
-                let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
-                p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
-                let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
-                field.update(cx, |f, cx| {
-                    f.set_text(draft, false, cx);
-                    f.focus(window, cx);
-                });
-                field
-            })
-        };
-
-    // 1. Short page: zero displacement outward (both up and down, Pixels and Lines) keeps panel, focus, and draft.
-    let short_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let short_row = short_session.update(cx, |s, cx| {
-        let r = s.ws.tree.create_at(ROOT, 0, "see [Alpha](https://alpha.example)");
-        s.ws.tree.create_at(ROOT, 1, "second short row");
-        s.commit_structure(None, None, None, false, false, cx);
-        r
-    });
-    let short_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (short_page, cx) = cx.add_window_view(|_, cx| NodePage::new(short_session, short_cfg, ROOT, Default::default(), cx));
-    cx.simulate_resize(size(px(800.), px(600.)));
     cx.run_until_parked();
-
-    let field = open_link_with_draft(&short_page, cx, short_row, CapsuleField::Label, "DraftLabel");
-    cx.run_until_parked();
-    for delta in [
-        ScrollDelta::Pixels(point(px(0.), px(24.))),
-        ScrollDelta::Pixels(point(px(0.), px(-24.))),
-        ScrollDelta::Lines(point(0., 2.)),
-        ScrollDelta::Lines(point(0., -2.)),
-    ] {
-        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
+    let input = page.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().input.clone());
+    let scroll = |delta: ScrollDelta, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_event(ScrollEvent { position: point(px(700.), px(400.)), delta, ..Default::default() });
         cx.run_until_parked();
-        short_page.update_in(cx, |p, window, cx| {
-            assert_eq!(p.scroll_px(cx), 0.0, "short page must stay at 0px on {delta:?}");
-            assert!(p.capsule_panel.is_some(), "short page no-op scroll {delta:?} must keep capsule panel open");
-            assert!(field.read(cx).is_focused(window), "short page no-op scroll {delta:?} must keep field focus");
-            assert_eq!(field.read(cx).text(), "DraftLabel");
-        });
-    }
-    cx.simulate_keystrokes("x");
-    cx.run_until_parked();
-    field.read_with(cx, |f, _| assert_eq!(f.text(), "DraftLabelx", "continuing keystrokes must edit capsule field"));
-
-    // 2. Long page top and bottom boundaries: outward Pixels and Lines keep panel, focus, and draft.
-    let long_session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let (first_row, last_row) = long_session.update(cx, |s, cx| {
-        let first = s.ws.tree.create_at(ROOT, 0, "top [Alpha](https://alpha.example)");
-        for i in 1..79 {
-            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
-        }
-        let last = s.ws.tree.create_at(ROOT, 79, "bottom [Omega](https://omega.example)");
-        s.commit_structure(None, None, None, false, false, cx);
-        (first, last)
-    });
-    let long_cfg = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (long_page, cx) = cx.add_window_view(|_, cx| NodePage::new(long_session, long_cfg, ROOT, Default::default(), cx));
-    cx.simulate_resize(size(px(800.), px(600.)));
-    cx.run_until_parked();
-
-    let top_field = open_link_with_draft(&long_page, cx, first_row, CapsuleField::Label, "TopDraft");
-    cx.run_until_parked();
-    for delta in [ScrollDelta::Pixels(point(px(0.), px(24.))), ScrollDelta::Lines(point(0., 2.))] {
-        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
-        cx.run_until_parked();
-        long_page.update_in(cx, |p, window, cx| {
-            assert_eq!(p.scroll_px(cx), 0.0);
-            assert!(p.capsule_panel.is_some(), "top outward scroll {delta:?} must keep capsule panel open");
-            assert!(top_field.read(cx).is_focused(window), "top outward scroll {delta:?} must keep field focus");
-            assert_eq!(top_field.read(cx).text(), "TopDraft");
-        });
-    }
-    cx.simulate_keystrokes("1");
-    cx.run_until_parked();
-    top_field.read_with(cx, |f, _| assert_eq!(f.text(), "TopDraft1"));
-
-    // Bottom boundary.
-    long_page.update(cx, |p, cx| {
-        p.capsule_panel = None;
-        p.scroll_to_bottom(cx);
-    });
-    cx.run_until_parked();
-    let bottom_px = long_page.read_with(cx, |p, cx| p.scroll_px(cx));
-    assert!(bottom_px > 200.0);
-    let bottom_field = open_link_with_draft(&long_page, cx, last_row, CapsuleField::Url, "https://omega-draft.example");
-    cx.run_until_parked();
-    for delta in [ScrollDelta::Pixels(point(px(0.), px(-24.))), ScrollDelta::Lines(point(0., -2.))] {
-        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
-        cx.run_until_parked();
-        long_page.update_in(cx, |p, window, cx| {
-            assert!((p.scroll_px(cx) - bottom_px).abs() < 0.5, "bottom must not move outward on {delta:?}");
-            assert!(p.capsule_panel.is_some(), "bottom outward scroll {delta:?} must keep capsule panel open");
-            assert!(bottom_field.read(cx).is_focused(window), "bottom outward scroll {delta:?} must keep field focus");
-            assert_eq!(bottom_field.read(cx).text(), "https://omega-draft.example");
-        });
-    }
-    cx.simulate_keystrokes("a");
-    cx.run_until_parked();
-    bottom_field.read_with(cx, |f, _| assert_eq!(f.text(), "https://omega-draft.examplea"));
-}
-
-#[gpui::test]
-fn capsule_panel_real_scroll_and_on_scroll_preserve_drafts_focus_and_ime_composition(cx: &mut TestAppContext) {
-    use super::capsule::{CapsuleError, CapsuleField};
-    use gpui::{point, px, size, EntityInputHandler as _, ScrollDelta, ScrollEvent};
-
-    let cfg = AppConfig::default();
-    let host_plat = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
-    });
-
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let row0 = session.update(cx, |s, cx| {
-        let r0 = s.ws.tree.create_at(ROOT, 0, "visit [Alpha](https://alpha.example)");
-        for i in 1..80 {
-            s.ws.tree.create_at(ROOT, i, &format!("filler row {i}"));
-        }
-        s.commit_structure(None, None, None, false, false, cx);
-        r0
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx));
-    cx.simulate_resize(size(px(800.), px(600.)));
-    cx.run_until_parked();
-
-    let open_capsule = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, field_kind: CapsuleField| {
-        page.update_in(cx, |p, window, cx| {
-            p.scroll_to_top(cx);
-            let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
-            p.start_edit(Target::Text(row0), link_start + 2, window, cx);
-            let cap = p.capsule_at_caret(cx).expect("caret inside link capsule");
-            p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
-            let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == field_kind).unwrap().1.clone();
-            field.update(cx, |f, cx| f.focus(window, cx));
-            field
-        })
     };
-
-    // 1. Real scroll with a valid draft commits safely and restores focus to the outline editor.
-    let label_field = open_capsule(&page, cx, CapsuleField::Label);
-    label_field.update(cx, |f, cx| f.set_text("Docs", false, cx));
-    cx.run_until_parked();
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.scroll_px(cx) > 20.0);
-        assert!(p.capsule_panel.is_none());
-        assert!(p.focus.is_focused(window), "valid commit on scroll must return focus to page editor");
-        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [Docs](https://alpha.example)");
-    });
-    cx.simulate_keystrokes("!");
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.content(row0).text, "visit [Docs](https://alpha.example)!");
-    });
-
-    // 2. Real scroll (Pixels and Lines) with an invalid URL draft keeps panel, error, draft, and field focus.
-    let url_field = open_capsule(&page, cx, CapsuleField::Url);
-    url_field.update(cx, |f, cx| f.set_text("not a url", false, cx));
-    cx.run_until_parked();
-    for delta in [ScrollDelta::Pixels(point(px(0.), px(-40.))), ScrollDelta::Lines(point(0., -1.))] {
-        cx.simulate_event(ScrollEvent { position: point(px(700.), px(500.)), delta, ..Default::default() });
-        cx.run_until_parked();
+    let resting = cx.debug_bounds("capsule-card").unwrap();
+    // The end of the page, a short way, and far enough for the row to be gone; then without a
+    // height map, and while a word is being composed.
+    for (step, delta) in [24., -40., -900., -40., -40.].into_iter().enumerate() {
+        match step {
+            3 => page.update(cx, |p, _| p.heights.invalidate()),
+            4 => input.update_in(cx, |f, window, cx| f.replace_and_mark_text_in_range(None, "zhong", None, window, cx)),
+            _ => {}
+        }
+        let before = input.read_with(cx, |f, _| (f.text().to_string(), f.is_composing()));
+        scroll(ScrollDelta::Pixels(point(px(0.), px(delta))), cx);
         page.update_in(cx, |p, window, cx| {
-            assert!(p.scroll_px(cx) > 20.0);
-            let panel = p.capsule_panel.as_ref().expect("invalid draft must keep capsule panel open on scroll");
-            assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
-            assert!(url_field.read(cx).is_focused(window), "invalid draft must keep focus in URL field");
-            assert_eq!(url_field.read(cx).text(), "not a url");
-            assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("not a url"));
+            assert!(p.capsule_panel.is_some(), "step {step}");
+            assert!(input.read(cx).is_focused(window), "step {step}");
+            assert_eq!((input.read(cx).text().to_string(), input.read(cx).is_composing()), before, "step {step}");
+            assert_eq!(p.session.read(cx).ws.tree.content(ids[0]).text, rows[0], "scrolling never writes");
         });
+        let card = cx.debug_bounds("capsule-card").expect("a card being edited stays in sight");
+        let pane = page.read_with(cx, |p, _| p.list.viewport_bounds());
+        assert!(card.top() >= pane.top() && card.bottom() <= pane.bottom(), "step {step}");
+        match step {
+            0 => assert_eq!(card, resting),
+            1 => assert_eq!(card.top(), resting.top() - px(40.), "it follows its line"),
+            _ => {}
+        }
     }
-    cx.simulate_keystrokes(".org");
-    cx.run_until_parked();
-    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "not a url.org"));
-
-    // 3. Real scroll during active IME composition must not force-write preedit text or drop focus.
-    page.update(cx, |p, _| p.capsule_panel = None);
-    let label_field = open_capsule(&page, cx, CapsuleField::Label);
-    label_field.update_in(cx, |f, window, cx| {
-        f.set_text("", false, cx);
-        f.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
-        assert!(f.is_composing());
-    });
-    cx.run_until_parked();
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.scroll_px(cx) > 20.0);
-        assert!(p.capsule_panel.is_some(), "IME composition must keep capsule panel open on scroll");
-        assert!(label_field.read(cx).is_composing(), "IME composition must not be cleared on scroll");
-        assert!(label_field.read(cx).is_focused(window), "IME composition must keep field focus");
-        assert!(!p.session.read(cx).ws.tree.content(row0).text.contains("zhong"));
-    });
-    label_field.update_in(cx, |f, window, cx| {
-        f.replace_text_in_range(None, "中文", window, cx);
-        assert!(!f.is_composing());
-    });
-    cx.simulate_keystrokes("A");
-    cx.run_until_parked();
-    label_field.read_with(cx, |f, _| assert_eq!(f.text(), "中文A"));
-
-    // 4. `on_scroll` fallback path (when `heights.current_map` is unavailable) also preserves drafts, focus, and IME.
-    page.update(cx, |p, _| p.capsule_panel = None);
-    let url_field = open_capsule(&page, cx, CapsuleField::Url);
-    url_field.update(cx, |f, cx| f.set_text("bad url", false, cx));
-    cx.run_until_parked();
-    page.update(cx, |p, _| p.heights.invalidate());
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        let panel = p.capsule_panel.as_ref().expect("on_scroll must keep invalid draft panel open");
-        assert_eq!(panel.error, Some((CapsuleField::Url, CapsuleError::InvalidUrl)));
-        assert!(url_field.read(cx).is_focused(window));
-        assert_eq!(url_field.read(cx).text(), "bad url");
-    });
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
-    url_field.read_with(cx, |f, _| assert_eq!(f.text(), "bad url2"));
-
-    // Valid draft through `on_scroll` fallback commits and returns focus to the bullet editor.
-    page.update(cx, |p, _| p.capsule_panel = None);
-    let label_field = open_capsule(&page, cx, CapsuleField::Label);
-    label_field.update(cx, |f, cx| f.set_text("HomeLink", false, cx));
-    cx.run_until_parked();
-    page.update(cx, |p, _| p.heights.invalidate());
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.capsule_panel.is_none());
-        assert!(p.focus.is_focused(window));
-        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)!");
-    });
-    cx.simulate_keystrokes("?");
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| {
-        assert_eq!(s.ws.tree.content(row0).text, "visit [HomeLink](https://alpha.example)?!");
-    });
-
-    // `on_scroll` fallback during IME composition also preserves composing state and focus.
-    let label_field = open_capsule(&page, cx, CapsuleField::Label);
-    label_field.update_in(cx, |f, window, cx| {
-        f.set_text("", false, cx);
-        f.replace_and_mark_text_in_range(None, "ce", None, window, cx);
-        assert!(f.is_composing());
-    });
-    cx.run_until_parked();
-    page.update(cx, |p, _| p.heights.invalidate());
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.capsule_panel.is_some(), "on_scroll during IME must keep capsule panel open");
-        assert!(label_field.read(cx).is_composing());
-        assert!(label_field.read(cx).is_focused(window));
-    });
-
-    // 5. Internal link with unmatched Target search draft keeps panel, error, draft, and focus on scroll.
-    let target_page = session.update(cx, |s, cx| {
-        let t = s.ws.tree.create_at(ROOT, 80, "Target Page");
-        s.ws.tree.set_text(row0, &format!("link [Target Page](flowie:{t})"));
-        s.commit_structure(None, None, None, false, false, cx);
-        t
-    });
-    cx.run_until_parked();
-    let target_field = page.update_in(cx, |p, window, cx| {
-        p.capsule_panel = None;
-        p.scroll_to_top(cx);
-        let link_start = p.session.read(cx).ws.tree.content(row0).text.find('[').unwrap();
-        p.start_edit(Target::Text(row0), link_start + 2, window, cx);
-        let cap = p.capsule_at_caret(cx).expect("caret inside internal link capsule");
-        p.open_capsule_panel(cap, point(px(20.), px(20.)), window, cx);
-        let field = p.capsule_panel.as_ref().unwrap().fields.iter().find(|(f, _)| *f == CapsuleField::Target).unwrap().1.clone();
-        field.update(cx, |f, cx| {
-            f.set_text("", false, cx);
-            f.focus(window, cx);
-        });
-        field
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("n o s u c h p a g e");
-    cx.run_until_parked();
-    cx.simulate_event(ScrollEvent {
-        position: point(px(700.), px(500.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        let panel = p.capsule_panel.as_ref().expect("unmatched internal-link target draft must keep panel open");
-        assert_eq!(panel.error, Some((CapsuleField::Target, CapsuleError::TargetNotFound)));
-        assert!(target_field.read(cx).is_focused(window));
-        assert_eq!(target_field.read(cx).text(), "nosuchpage");
-        assert_eq!(p.session.read(cx).ws.tree.content(row0).text, format!("link [Target Page](flowie:{target_page})"));
-    });
-    cx.simulate_keystrokes("!");
-    cx.run_until_parked();
-    target_field.read_with(cx, |f, _| assert_eq!(f.text(), "nosuchpage!"));
 }
 
 #[gpui::test]
@@ -9441,7 +8990,7 @@ fn rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx
     run(&page, cx, "edit.undo");
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
 
-    // 4. `link_or_edit_capsule` on plain text inserts `[label](https://)` and opens CapsulePanel on the URL field.
+    // 4. `link_or_edit_capsule` on plain text inserts `[label](https://)` and edits its address.
     page.update_in(cx, |p, window, cx| {
         p.start_edit(Target::Text(row), 0, window, cx);
         if let Some(e) = p.edit.as_mut() {
@@ -9451,8 +9000,8 @@ fn rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx
     });
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
-        let panel = p.capsule_panel.as_ref().expect("link capsule panel opened");
-        assert!(panel.fields.iter().any(|(f, _)| *f == CapsuleField::Url));
+        let panel = p.capsule_panel.as_ref().expect("link card opened");
+        assert_eq!((panel.field, panel.input.read(cx).text()), (CapsuleField::Url, "https://"));
         assert!(p.edit_text(cx).starts_with("[see](https://) **bold**"));
     });
     page.update_in(cx, |p, window, cx| p.close_capsule_overlays(window, cx));
@@ -11105,7 +10654,7 @@ fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_c
 
 #[gpui::test]
 fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut TestAppContext) {
-    use super::math::MathMenuAction;
+    use super::capsule::CapsuleAction;
     use flowie_core::tree::Remote;
     use gpui::{point, px, size, Modifiers, MouseButton};
 
@@ -11143,7 +10692,7 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
         cx.simulate_mouse_up(pos, MouseButton::Right, Modifiers::none());
         cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
-            let cap = p.math_menu.as_ref().unwrap().capsule.clone();
+            let cap = p.capsule_menu.as_ref().unwrap().capsule.clone();
             assert_eq!(cap.target, target);
 
             // The formula, byte range and occurrence still match, but not the source.
@@ -11154,8 +10703,8 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
                 s.ws.tree.apply_remote([Remote::Put(changed)]);
                 assert_eq!(s.ws.tree.source(mirror), other);
             });
-            p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
-            assert!(p.math_menu.is_none());
+            p.pick_capsule_menu(CapsuleAction::Unwrap, window, cx);
+            assert!(p.capsule_menu.is_none());
             for id in [a, b] {
                 let node = session.read(cx).ws.tree.node(id);
                 assert_eq!(node.text, raw, "do not unwrap another source's text");
@@ -11169,13 +10718,13 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
     // A fresh menu may still edit its own note after the title changes.
     page.update_in(cx, |p, window, cx| {
         let cap = p.capsule_for_raw(Target::Note(mirror), 3, cx).unwrap();
-        p.open_math_context_menu(cap, point(px(40.), px(40.)), cx);
+        p.open_capsule_menu(cap, point(px(40.), px(40.)), cx);
         session.update(cx, |s, _| {
             let mut changed = s.ws.tree.node(a).clone();
             changed.text = "new title".into();
             s.ws.tree.apply_remote([Remote::Put(changed)]);
         });
-        p.run_math_menu_action(MathMenuAction::Unwrap, window, cx);
+        p.pick_capsule_menu(CapsuleAction::Unwrap, window, cx);
         assert_eq!(p.edit_text(cx), "ab x");
     });
     session.update(cx, |s, cx| s.undo(cx));

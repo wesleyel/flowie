@@ -32,8 +32,8 @@
       - Click [Quick start: zooming](flowie:@zoom) from view mode to jump there — this bullet appears at the bottom of that page under Backlinks
       - Open a flowie://node/ link on desktop to jump to a bullet. Add ?expand=all for the whole branch or ?expand=none for direct children. Your saved folds stay the same.
       - Type `[[` (or /link) to link to any bullet
-        - Inline capsules (links, #tags, @mentions and dates) stay styled while editing — click one (or press F2 / Enter inside it) to edit it in the popover below ({{mod:alt}}-click selects it instead)
-        - Renaming a #tag in the popover renames it everywhere (including nested #parent/child subtags)
+        - While editing, links, #tags, @mentions and dates can be typed in like any other text. Click a link to see its address below, or a date to open the calendar. Click the address or press F2 to change it ({{mod:alt}}-click selects the whole link)
+        - Press F2 inside a #tag or @mention to rename it everywhere (including nested #parent/child subtags)
         - Group tags into hierarchies with `/` (such as #work/design): clicking or searching #work matches all of its subtags too
       - Live mirrors (/mirror) show the same bullet in multiple places — try editing either line below:
         - I'm the original — edit me and watch the copy update  [id:mirror]

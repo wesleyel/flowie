@@ -978,21 +978,14 @@
   },
   "capsule": {
     "copied": "Copied",
-    "reset_title": "Use page title",
     "search_page": "Search pages…",
     "field": {
-      "label": "Text",
-      "target": "Target",
-      "url": "URL",
+      "label": "Text to show",
+      "url": "Web address",
       "tag": "Name",
-      "mention": "Mention",
-      "date": "Date",
-      "highlight": "Highlight",
-      "code": "Code",
-      "caption": "Caption"
+      "mention": "Name"
     },
     "action": {
-      "apply": "Apply",
       "open_page": "Open page",
       "open_url": "Open link",
       "open_journal": "Open journal",
@@ -1003,38 +996,43 @@
       "copy_latex": "Copy LaTeX",
       "copy_formula": "Copy with $",
       "copy_text": "Copy",
-      "unlink": "Unlink",
+      "unlink": "Remove link",
       "remove_highlight": "Remove highlight",
       "unwrap": "Plain text",
       "today": "Today",
       "replace_image": "Replace…",
       "copy_image": "Copy image",
       "save_image": "Save as…",
-      "more": "More…"
+      "more": "More…",
+      "find_day": "Find this day",
+      "edit_url": "Edit address…",
+      "edit_target": "Link to another page…",
+      "add_label": "Add text to show",
+      "edit_label": "Edit text…",
+      "rename": "Rename everywhere…",
+      "pick_date": "Pick a date…",
+      "edit_caption": "Edit caption",
+      "save": "Save"
     },
     "error": {
-      "url": "Enter a web address, e.g. example.com",
-      "tag": "Use letters, digits, - _ or / only, no spaces",
-      "mention": "Use letters, digits, - or _ only, no spaces",
-      "date": "Enter a real date as YYYY-MM-DD",
+      "url": "Enter an address like example.com",
+      "tag": "No spaces or symbols except - _ /",
+      "mention": "No spaces or symbols except - _",
       "target_not_found": "No matching page",
-      "backtick": "Inline code can't contain a backtick",
-      "stale": "Content changed. Copy your draft, press Esc and reopen the editor.",
-      "formula_empty": "Enter a LaTeX formula",
-      "formula_inline_delim": "Inline math can't contain unescaped $ or end with \\",
-      "formula_display_delim": "Display math can't contain $$ or end with $"
-    },
-    "tag_uses": {
-      "one": "Only used here",
-      "other": "Renames all {count} uses in the outline"
+      "stale": "This text changed. Press Esc and try again."
     },
     "tag_renamed": {
       "one": "Renamed in {count} bullet",
       "other": "Renamed in {count} bullets"
     },
-    "code_empty": "Leave empty to keep only the text",
     "target_deleted": "The linked page was deleted",
-    "image_file": "Image"
+    "image_file": "Image",
+    "rename_uses": {
+      "one": "Rename {count} use",
+      "other": "Rename {count} uses"
+    },
+    "prev_month": "Previous month",
+    "next_month": "Next month"
   },
   "templates": {
     "title": "Templates",

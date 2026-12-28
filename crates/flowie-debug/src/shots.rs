@@ -368,11 +368,6 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
                 None => None,
                 Some(v) => Some(v.as_str().ok_or("`text` must be a string")?),
             };
-            let field = match p.get("field") {
-                None => 0,
-                Some(_) if text.is_none() => return Err("`field` requires `text`".into()),
-                Some(v) => v.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or("`field` must be a non-negative integer")?,
-            };
             if close && (open || text.is_some() || confirm) {
                 return Err("`close` cannot be combined with opening, editing or confirming a capsule".into());
             }
@@ -396,11 +391,10 @@ pub fn handle_shot(shell: &mut AppShell, method: &str, p: &Value, cx: &mut Conte
                         }
                         if open {
                             let cap = np.capsule_at_caret(cx).ok_or("no capsule at caret")?;
-                            let fallback = np.edit.as_ref().and_then(|e| e.bounds.map(|b| b.origin)).unwrap_or_default();
-                            np.open_capsule_panel(cap, fallback, window, cx);
+                            np.edit_capsule(cap, window, cx);
                         }
                         if let Some(text) = text {
-                            np.set_capsule_field_text(field, text, window, cx)?;
+                            np.set_capsule_text(text, window, cx)?;
                         }
                         if confirm {
                             np.try_commit_capsule_panel(open_after, window, cx)?;

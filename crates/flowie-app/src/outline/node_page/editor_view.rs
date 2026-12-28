@@ -239,7 +239,9 @@ impl NodePage {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         if let Ok(d) = right_layout.index_for_position(ev.position) {
                             let Some(raw_hit) = rich::glyph_to_raw(&right_map, d) else { return };
-                            if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
+                            if !this.try_dismiss_capsule_panel(window, cx)
+                                || this.open_capsule_menu_at_raw(target, raw_hit, ev.position, cx)
+                            {
                                 cx.stop_propagation();
                             }
                         }
@@ -313,21 +315,9 @@ impl NodePage {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let Some(layout) = right.borrow().clone() else { return };
-                    if let Some(math) = layout.pressed_math(ev.position) {
-                        if !this.try_dismiss_capsule_panel(window, cx) {
-                            cx.stop_propagation();
-                            return;
-                        }
-                        let cap = this.capsule_for_raw(target, math, cx);
-                        if let Some(cap) = cap.filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
-                            this.open_math_context_menu(cap, ev.position, cx);
-                            cx.stop_propagation();
-                        }
-                        return;
-                    }
-                    let glyph = layout.display_index_at_point(ev.position);
-                    let Some(raw_hit) = glyph.and_then(|d| rich::glyph_to_raw(&right_glyphs, d)) else { return };
-                    if this.try_open_capsule_panel_at_raw(target, raw_hit, ev.position, window, cx) {
+                    let glyph = || layout.display_index_at_point(ev.position).and_then(|d| rich::glyph_to_raw(&right_glyphs, d));
+                    let Some(raw_hit) = layout.pressed_math(ev.position).or_else(glyph) else { return };
+                    if !this.try_dismiss_capsule_panel(window, cx) || this.open_capsule_menu_at_raw(target, raw_hit, ev.position, cx) {
                         cx.stop_propagation();
                     }
                 }),
@@ -483,42 +473,40 @@ impl NodePage {
                         cx.stop_propagation();
                         return;
                     }
-                    let cap = this.capsule_at_edit_point(ev.position, cx);
-                    // Highlights, code and formulas are plain text to a click; Option-click still selects them whole.
-                    let as_text = |c: &super::capsule::CapsuleSpan| {
-                        c.kind.is_styled_text() || matches!(c.kind, super::capsule::CapsuleKind::Math { .. })
-                    };
-                    if let Some(cap) = cap.filter(|c| !ev.modifiers.shift && (ev.modifiers.alt || !as_text(c))) {
-                        if ev.modifiers.alt {
-                            this.commit_composition(cx);
-                            this.popover_hover_at(None, ev.position, cx);
-                            this.capsule_panel = None;
-                            if ev.click_count >= 2 {
-                                this.open_capsule_panel(cap, ev.position, window, cx);
-                            } else if let Some(e) = this.edit.as_mut() {
-                                let atomic = matches!(
-                                    cap.kind,
-                                    super::capsule::CapsuleKind::InternalLink { .. } | super::capsule::CapsuleKind::Math { .. }
-                                );
-                                e.sel = cap.raw_range.clone();
-                                e.reversed = false;
-                                e.marked = None;
-                                e.selecting_with_mouse = true;
-                                e.mouse_dragged = false;
-                                e.mouse_anchor = Some(cap.raw_range.start);
-                                e.selected_atom_on_press = atomic.then_some(cap.raw_range);
-                            }
-                            this.close_inline();
-                            this.reveal_input_caret = true;
-                            cx.stop_propagation();
-                            cx.notify();
-                            return;
-                        }
-                        this.commit_composition(cx);
-                        this.popover_hover_at(None, ev.position, cx);
-                        this.open_capsule_panel(cap, ev.position, window, cx);
+                    let mut cap = this.capsule_at_edit_point(ev.position, cx).filter(|_| !ev.modifiers.shift);
+                    if let Some(cap) = cap.take_if(|c| ev.modifiers.secondary(cx) && this.can_activate_capsule(c)) {
+                        this.activate_capsule(&cap, window, cx);
                         cx.stop_propagation();
                         return;
+                    }
+                    if let Some(cap) = cap.take_if(|_| ev.modifiers.alt) {
+                        this.commit_composition(cx);
+                        this.popover_hover_at(None, ev.position, cx);
+                        this.capsule_card = None;
+                        if ev.click_count >= 2 {
+                            this.edit_capsule(cap, window, cx);
+                        } else if let Some(e) = this.edit.as_mut() {
+                            let atomic = matches!(
+                                cap.kind,
+                                super::capsule::CapsuleKind::InternalLink { .. } | super::capsule::CapsuleKind::Math { .. }
+                            );
+                            e.sel = cap.raw_range.clone();
+                            e.reversed = false;
+                            e.marked = None;
+                            e.selecting_with_mouse = true;
+                            e.mouse_dragged = false;
+                            e.mouse_anchor = Some(cap.raw_range.start);
+                            e.pressed_capsule = None;
+                            e.selected_atom_on_press = atomic.then_some(cap.raw_range);
+                        }
+                        this.close_inline();
+                        this.reveal_input_caret = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if cap.is_some() {
+                        this.popover_hover_at(None, ev.position, cx);
                     }
                     if let Some(ix) = this.index_for_point(ev.position, cx) {
                         this.commit_composition(cx);
@@ -548,8 +536,8 @@ impl NodePage {
                             e.mouse_dragged = false;
                             e.mouse_anchor = Some(ix);
                             e.selected_atom_on_press = None;
+                            e.pressed_capsule = cap.filter(|_| ev.click_count == 1);
                         }
-                        this.capsule_panel = None;
                         this.close_inline();
                         this.reveal_input_caret = true;
                     }
@@ -562,34 +550,14 @@ impl NodePage {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     this.popover.close();
-                    if let Some(cap) =
-                        this.capsule_at_edit_point(ev.position, cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
-                    {
-                        // A selection inside the source keeps its own menu.
-                        let selecting = this.edit.as_ref().is_some_and(|e| !e.sel.is_empty() && e.sel != cap.raw_range);
-                        if !selecting && this.try_dismiss_capsule_panel(window, cx) {
-                            this.open_math_context_menu(cap, ev.position, cx);
-                        }
-                        if !selecting {
-                            return;
-                        }
-                    }
-                    if this.capsule_panel.is_some() && !this.try_dismiss_capsule_panel(window, cx) {
-                        return;
-                    }
                     if !this.try_dismiss_capsule_panel(window, cx) {
                         return;
                     }
                     if let Some(cap) = this.capsule_at_edit_point(ev.position, cx) {
-                        let allow_panel = this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range);
-                        if allow_panel {
+                        // A selection keeps its own menu, unless it is just this link or formula.
+                        if this.edit.as_ref().is_none_or(|e| e.sel.is_empty() || e.sel == cap.raw_range) {
                             this.commit_composition(cx);
-                            if let Some(e) = this.edit.as_mut() {
-                                e.sel = cap.raw_range.clone();
-                                e.reversed = false;
-                                e.marked = None;
-                            }
-                            this.open_capsule_panel(cap, ev.position, window, cx);
+                            this.open_capsule_menu(cap, ev.position, cx);
                             return;
                         }
                     }
@@ -611,7 +579,7 @@ impl NodePage {
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 let selecting = this.edit.as_ref().is_some_and(|e| e.selecting_with_mouse);
                 if !selecting {
-                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() {
+                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() && this.capsule_card.is_none() {
                         match this.capsule_at_edit_point(ev.position, cx) {
                             Some(super::capsule::CapsuleSpan {
                                 kind: super::capsule::CapsuleKind::InternalLink { target, .. }, ..
@@ -681,11 +649,9 @@ impl NodePage {
         };
         let styled = PilledText::new(shown, runs, pills, theme.radius.sm);
         let layout = styled.layout().clone();
-        let panel_open_here = self
-            .capsule_panel
-            .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
-        let sel = if panel_open_here { 0..0 } else { map.to_display(edit.sel.start)..map.to_display(edit.sel.end) };
+        // The card has the keyboard; its link or tag stays marked, only fainter.
+        let sel_color = if self.capsule_panel.is_some() { sel_color.opacity(0.45) } else { sel_color };
+        let sel = map.to_display(edit.sel.start)..map.to_display(edit.sel.end);
         let caret = map.to_display(edit.caret());
         let caret_foot = self.caret_foot(cx);
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
@@ -720,7 +686,7 @@ impl NodePage {
                         e.bounds = Some(bounds);
                         refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
-                    (reveal, refresh_toolbar | this.math_preview_moved(cx))
+                    (reveal, refresh_toolbar | this.math_preview_moved(cx) | this.capsule_card_moved(cx))
                 });
                 if refresh_toolbar {
                     let target = entity.clone();
@@ -761,11 +727,8 @@ impl NodePage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(edit) = self.edit.as_ref() else { return div().into_any_element() };
-        let panel_open_here = self
-            .capsule_panel
-            .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
-        let sel_raw = if panel_open_here { 0..0 } else { edit.sel.clone() };
+        let sel_raw = edit.sel.clone();
+        let sel_color = if self.capsule_panel.is_some() { sel_color.opacity(0.45) } else { sel_color };
         let marked_raw = edit.marked.clone();
         let caret_raw = edit.caret();
         let entity = cx.entity();
@@ -807,7 +770,7 @@ impl NodePage {
                         e.bounds = Some(bounds);
                         refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
-                    (reveal, refresh_toolbar | this.math_preview_moved(cx))
+                    (reveal, refresh_toolbar | this.math_preview_moved(cx) | this.capsule_card_moved(cx))
                 });
                 if refresh_toolbar {
                     let target = entity.clone();

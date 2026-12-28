@@ -527,7 +527,7 @@ fn node_link_wins_at_startup_but_never_discards_an_open_draft(cx: &mut gpui::Tes
     cx.update(|w, cx| outline.update(cx, |p, cx| p.start_edit(Target::Text(row), raw.len(), w, cx)));
     cx.simulate_keystrokes("f2");
     cx.run_until_parked();
-    let label = outline.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().fields[0].1.clone());
+    let label = outline.read_with(cx, |p, _| p.capsule_panel.as_ref().unwrap().input.clone());
     label.update(cx, |field, cx| field.set_text("未提交", false, cx));
     shell.update_in(cx, |s, w, cx| assert!(!s.open_node_link(other, Keep, w, cx)));
     outline.read_with(cx, |p, cx| {

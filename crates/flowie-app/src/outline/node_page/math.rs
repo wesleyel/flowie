@@ -159,6 +159,11 @@ impl NodePage {
     /// After a paint moved the edited text, the preview has to follow. True when it does.
     pub(super) fn math_preview_moved(&mut self, cx: &App) -> bool {
         let Some((math, _)) = self.math_preview.as_ref().and_then(|_| self.math_at_caret(cx)) else { return false };
+        // Display results move with the row. Tracking an overlay here would redraw the page
+        // on every adjustment to the estimated heights above it.
+        if math.display || self.inline.is_some() {
+            return false;
+        }
         let anchor = self.line_anchor(math.source.start, cx);
         let Some(preview) = self.math_preview.as_mut() else { return false };
         std::mem::replace(&mut preview.anchor, anchor) != anchor

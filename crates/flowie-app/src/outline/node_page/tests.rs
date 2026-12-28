@@ -5219,6 +5219,24 @@ fn large_outline_block_selection_and_search_never_reenter_list_state_or_dangle(c
 }
 
 #[gpui::test]
+fn display_math_does_not_request_an_overlay_redraw_when_the_row_moves(cx: &mut TestAppContext) {
+    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+    let id = session.update(cx, |s, _| s.ws.tree.create_at(ROOT, 0, "$$a = b$$"));
+    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx));
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(id), 3, window, cx));
+    cx.run_until_parked();
+    page.update(cx, |p, cx| {
+        assert!(p.math_preview.is_some());
+        assert!(p.math_at_caret(cx).unwrap().0.display);
+        let bounds = p.edit.as_mut().unwrap().bounds.as_mut().unwrap();
+        bounds.origin.y += gpui::px(5.);
+        assert!(!p.math_preview_moved(cx));
+    });
+}
+
+#[gpui::test]
 fn invalid_multiline_display_math_blur_renders_without_panicking(cx: &mut TestAppContext) {
     use gpui::{px, size};
 

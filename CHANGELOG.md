@@ -37,6 +37,9 @@ Homebrew cask follows the newest version, including candidates.
 
 ### Fixed
 
+- **Performance**
+  - **Faster formula editing**: In long outlines, editing a display formula starts more quickly and its preview appears sooner.
+
 - **Outline**
   - **Accurate to-do progress**: The number of finished to-dos beside a bullet no longer comes up short after you move bullets that contain a mirror of their own parent.
 

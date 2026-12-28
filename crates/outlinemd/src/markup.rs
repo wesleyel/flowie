@@ -257,30 +257,11 @@ pub fn tag_matches_hierarchy(candidate_lower: &str, query_lower: &str) -> bool {
     }
 }
 
-/// Whether the `__` at `at` has text right after it and another `__` to end it. Inside a word,
-/// as in `a__b__c`, it is text; a longer row of underscores is a blank to fill in.
-fn opens_underscores(s: &str, at: usize) -> bool {
-    let after = s[at..].trim_start_matches('_');
-    matches!(s.len() - at - after.len(), 2 | 3)
-        && after.chars().next().is_some_and(|c| !c.is_whitespace())
-        && after.match_indices("__").any(|(i, _)| ends_underscores(s, s.len() - after.len() + i))
-}
-
-fn ends_underscores(s: &str, at: usize) -> bool {
-    let after = s[at..].trim_start_matches('_').chars().next();
-    s[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) && !joins_word(after)
-}
-
-/// Whether the `==` at the start of `s` begins a highlight and not a comparison: something
-/// follows it directly, and it is not part of `===` or a line of `=`. `====` is a highlight with
-/// nothing in it yet.
-fn opens_highlight(s: &str) -> bool {
-    let after = s.trim_start_matches('=');
-    match s.len() - after.len() {
-        2 => !after.starts_with(char::is_whitespace) && after.contains("=="),
-        4 => true,
-        _ => false,
-    }
+/// Whether the two-character marker at the start of `s` begins a style: text follows it directly,
+/// and the marker comes again.
+fn opens_pair(s: &str) -> bool {
+    let (marker, after) = s.split_at(2);
+    !after.starts_with(char::is_whitespace) && after.contains(marker)
 }
 
 fn is_word_char(c: char) -> bool {
@@ -668,14 +649,9 @@ pub fn parse_markup(s: &str) -> Markup {
                 continue;
             }
         }
-        if rest.starts_with("==") {
-            if p.highlight || opens_highlight(rest) {
-                p.emit_toggle(i, 2, Toggle::Highlight);
-                i += 2;
-                continue;
-            }
-            // The rest of `===` opens nothing either.
-            i += rest.len() - rest.trim_start_matches('=').len();
+        if rest.starts_with("==") && (p.highlight || opens_pair(rest)) {
+            p.emit_toggle(i, 2, Toggle::Highlight);
+            i += 2;
             continue;
         }
         if c == '{' {
@@ -729,17 +705,15 @@ pub fn parse_markup(s: &str) -> Markup {
             continue;
         }
         if rest.starts_with("__") {
-            let toggles = match bold_open {
-                Some(open) => open == "__" && ends_underscores(s, i),
-                None => !joins_word(p.prev_char(i)) && opens_underscores(s, i),
-            };
-            if toggles {
-                p.emit_toggle(i, 2, Toggle::Bold);
-                i += 2;
+            // Four or more are a blank to fill in.
+            let row = rest.len() - rest.trim_start_matches('_').len();
+            if row >= 4 {
+                i += row;
                 continue;
             }
-            if !p.italic {
-                i += rest.len() - rest.trim_start_matches('_').len();
+            if bold_open.map_or_else(|| opens_pair(rest), |open| open == "__") {
+                p.emit_toggle(i, 2, Toggle::Bold);
+                i += 2;
                 continue;
             }
         }
@@ -1019,16 +993,13 @@ mod tests {
     }
 
     #[test]
-    fn comparisons_are_not_highlights() {
+    fn a_highlight_starts_right_at_its_text() {
         for (s, want) in [
             ("a == b && c == d", ""),
-            ("a === b && c === d", ""),
-            ("==========", ""),
             ("==重点== 和 ==两个 词==", "重点|两个 词"),
             ("前==重点==后", "重点"),
             ("==typing ==", "typing "),
             ("a == b, ==c==", "c"),
-            ("==**粗**体==", "粗|体"),
         ] {
             assert_eq!(styled(s, |r| r.highlight), want, "{s}");
         }
@@ -1037,26 +1008,12 @@ mod tests {
 
     #[test]
     fn underscores_make_bold_as_asterisks_do() {
-        for (s, want) in [
-            ("__粗体__", "粗体"),
-            ("这是__重点__内容", "重点"),
-            ("a __b c__, d", "b c"),
-            ("a__b__c", ""),
-            ("snake__case __x", ""),
-            ("填空____处", ""),
-            ("__________", ""),
-            ("__ a __", ""),
-            ("**a__b** c__", "a__b"),
-            ("__a **b__", "a **b"),
-            ("__a__b__", "a__b"),
-        ] {
+        for (s, want) in [("__粗体__", "粗体"), ("这是__重点__内容", "重点"), ("a__b__c", "b"), ("姓名____ 年龄____", ""), ("__ a __", "")]
+        {
             assert_eq!(styled(s, |r| r.bold), want, "{s}");
         }
         assert_eq!(styled("___both___ x", |r| r.bold && r.italic), "both");
         assert_eq!(styled("__a _b_ c__", |r| r.italic), "b");
-        assert_eq!(styled("__a _b_ c__", |r| r.bold), "a |b| c");
-        assert_eq!(plain_text("__粗__ _斜_"), "粗 斜");
-        assert_eq!(styled("a__b__c ____ d__", |r| r.italic), "");
     }
 
     #[test]

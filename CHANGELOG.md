@@ -21,7 +21,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Right-click menus**: Right-click a link, tag, date, highlight, code, formula or picture to see what you can do with it.
 
 - **Markdown**
-  - **Comparisons are no longer highlights**: `a == b && c == d`, `===` and rows of equal signs stay as typed; `==` highlights only when text follows it directly. Bold, italic and highlight also work when the selection includes a space at either end.
+  - **Comparisons are no longer highlights**: `a == b && c == d` stays as typed; `==` highlights only when text follows it directly. Bold, italic and highlight also work when the selection includes a space at either end.
   - **`__bold__` is bold**: It works just like `**bold**`, so notes pasted from other apps no longer turn italic with stray underscores.
   - **Addresses with parentheses work**: Links such as `https://en.wikipedia.org/wiki/Rust_(programming_language)` are recognized and open in full.
 

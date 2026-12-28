@@ -748,6 +748,17 @@ impl NavTab {
             haystack.push(' ');
             haystack.push_str(text);
         }
+        // Index the actual bindings and only offer the wheel gesture where it works.
+        if self.id == SettingsTabId::Appearance {
+            let wheel = keymap::supports_outline_ctrl_wheel(cx.platform_info());
+            haystack.push(' ');
+            let os = platform::host(cx).capabilities().os;
+            haystack.push_str(&appearance::outline_size_hint(page.config.read(cx).config(), os, wheel));
+            if wheel {
+                haystack.push(' ');
+                haystack.push_str(i18n::english_text("outline.resize_with_wheel"));
+            }
+        }
         let haystack = haystack.to_lowercase();
         if words.iter().all(|w| haystack.contains(w.as_str())) {
             return true;
@@ -1522,5 +1533,19 @@ mod tests {
             p.search_field.update(cx, |f, cx| f.set_text("software update", false, cx));
             assert_eq!(p.matching_tabs(cx), vec![SettingsTabId::About]);
         });
+
+        use gpui::{OperatingSystem, PlatformInfo, PlatformTarget};
+        for (os, target, wheel) in [
+            (OperatingSystem::Linux, PlatformTarget::Native, true),
+            (OperatingSystem::Windows, PlatformTarget::Native, true),
+            (OperatingSystem::Mac, PlatformTarget::Native, false),
+            (OperatingSystem::Linux, PlatformTarget::Web, false),
+        ] {
+            vcx.set_platform_info(PlatformInfo { os, target });
+            page.update(vcx, |p, cx| {
+                p.search_field.update(cx, |f, cx| f.set_text("mouse wheel", false, cx));
+                assert_eq!(p.matching_tabs(cx).contains(&SettingsTabId::Appearance), wheel);
+            });
+        }
     }
 }

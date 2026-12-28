@@ -684,7 +684,7 @@ impl NodePage {
 
     fn wheel_text_size_action(&self, event: &ScrollEvent, window: &Window, cx: &App) -> Option<crate::actions::ActionId> {
         use crate::actions::ActionId;
-        use gpui::{Modifiers, OperatingSystem, PlatformInfo, PlatformTarget, ScrollDelta, ScrollSource, TouchPhase};
+        use gpui::{Modifiers, ScrollDelta, ScrollSource, TouchPhase};
 
         // A wheel notch can span several lines on Windows, Wayland and X11.
         // Resize once per whole-line event. Keep fractional and pixel input for scrolling.
@@ -695,10 +695,7 @@ impl NodePage {
             || lines.y.fract() != 0.
             || event.source != ScrollSource::Pointer
             || event.touch_phase != TouchPhase::Moved
-            || !matches!(
-                cx.platform_info(),
-                PlatformInfo { os: OperatingSystem::Windows | OperatingSystem::Linux, target: PlatformTarget::Native }
-            )
+            || !crate::actions::keymap::supports_outline_ctrl_wheel(cx.platform_info())
             || !self.focus.is_focused(window)
             || self.compact_capture
             || self.is_transient_popup_open()

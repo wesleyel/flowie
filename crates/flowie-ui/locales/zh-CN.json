@@ -17,6 +17,7 @@
     "show_more": "展开全部",
     "show_less": "收起",
     "reading_mode_badge": "阅读模式",
+    "resize_with_wheel": "按住 Ctrl 在大纲上滚动鼠标滚轮即可调整字号。",
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",
     "template_badge": "模板",
@@ -375,7 +376,12 @@
         },
         "content": {
           "label": "大纲字号",
-          "hint": "正文字号，标题和备注随之缩放。"
+          "hint": "标题和备注随正文一起缩放。",
+          "keys": "在大纲中按 {keys}。",
+          "increase": "{key} 放大",
+          "decrease": "{key} 缩小",
+          "reset": "{key} 重置",
+          "separator": "，"
         }
       },
       "group": {

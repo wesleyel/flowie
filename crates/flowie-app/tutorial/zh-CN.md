@@ -78,7 +78,7 @@
     - ## 常用速查  [collapsed]
       - 导航与专注：{{key:page-back}} / {{key:page-forward}} 历史后退/前进，{{key:home-page}} 回主页，{{key:scroll-top}} / {{key:scroll-bottom}} 滚到顶部/末尾，{{key:typewriter-mode}} 打字机模式，{{key:reading-mode}} 阅读模式
       - 编辑与整理：{{key:move-up}} / {{key:move-down}} 上下移动条目，Esc 后 Shift-↑/↓ 多选，{{key:move-to}} 移动到页面，{{key:duplicate}} 复制子树，{{key:copy-plain}} 复制纯文本，{{key:redo}} 重做，{{key:delete-bullet}} 移入废纸篓（保留 30 天）
-      - 大纲字号：使用 {{key:outline-text-increase}}、{{key:outline-text-decrease}}、{{key:outline-text-reset}}，不用离开正在编辑的条目。
+      - 编辑时，用 {{key:outline-text-increase}}、{{key:outline-text-decrease}}、{{key:outline-text-reset}} 调整大纲字号。在「设置 → 外观 → 大纲字号」下可查看当前快捷键。
       - 在 Windows 和 Linux 客户端，点一下条目正文，按住 {{mod:ctrl}} 在大纲上滚动鼠标滚轮，看看文字和圆点如何一起变大或变小。
       - 快捷录入、主题与设置：桌面端任意位置按 {{global-capture}} 呼出快捷录入；{{key:toggle-theme}} 切换浅色/深色模式；{{key:settings}} 打开设置（语言、主题、字体、侧栏插画、栏宽、快捷键、同步与 MCP）
       - 窄屏下可通过设置顶部的分类选择器切换；搜索设置时，用 ↑ / ↓ 浏览匹配项，回车打开。

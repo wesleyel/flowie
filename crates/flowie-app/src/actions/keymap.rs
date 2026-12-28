@@ -19,6 +19,12 @@ pub fn rows() -> Vec<&'static ActionSpec> {
     actions::shortcut_actions().collect()
 }
 
+/// Keep the gesture in the outline and its Settings hint on the same hosts.
+pub(crate) fn supports_outline_ctrl_wheel(platform: gpui::PlatformInfo) -> bool {
+    use gpui::{OperatingSystem, PlatformTarget};
+    platform.target == PlatformTarget::Native && matches!(platform.os, OperatingSystem::Windows | OperatingSystem::Linux)
+}
+
 pub fn keys_for(shortcut_id: &str, config: &AppConfig) -> Vec<String> {
     keys_on(platform::OS, shortcut_id, config)
 }

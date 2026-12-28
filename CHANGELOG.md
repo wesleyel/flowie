@@ -14,6 +14,8 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Linux**
   - **Resize outline text**: Hold Ctrl and turn the mouse wheel over the active outline to make the text and bullets larger or smaller. Menus and the sidebar stay the same size.
+- **Settings**
+  - **Outline size shortcuts**: Settings → Appearance shows your current shortcuts for making text larger, smaller or resetting it. On Windows and Linux, it also explains how to use the mouse wheel.
 
 ## [1.3.0-rc.2] - 2026-12-28
 

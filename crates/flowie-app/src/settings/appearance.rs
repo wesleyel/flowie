@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, Context, SharedString, Window};
 
+use crate::actions::keymap;
+use crate::config::AppConfig;
 use crate::settings::SettingsPage;
 use flowie_ui::components::settings::{
     font_picker_id, next_font_index, theme_mode_id, AppearanceTabIntent, AppearanceTabProps, CustomThemesRowProps, FontPickerProps,
@@ -27,6 +29,29 @@ fn font_label(family: &str) -> SharedString {
     } else {
         family.to_string().into()
     }
+}
+
+pub(super) fn outline_size_hint(cfg: &AppConfig, os: platform::Os, wheel: bool) -> String {
+    let mut hint = t!("settings.appearance.size.content.hint").to_owned();
+    let shortcut = |id| keymap::shortcut_text_on(os, id, cfg);
+    let keys = [
+        shortcut("outline-text-increase").map(|key| t!("settings.appearance.size.content.increase", key = key)),
+        shortcut("outline-text-decrease").map(|key| t!("settings.appearance.size.content.decrease", key = key)),
+        shortcut("outline-text-reset").map(|key| t!("settings.appearance.size.content.reset", key = key)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if !keys.is_empty() {
+        hint.push('\n');
+        let keys = keys.join(t!("settings.appearance.size.content.separator"));
+        hint.push_str(&t!("settings.appearance.size.content.keys", keys = keys));
+    }
+    if wheel {
+        hint.push('\n');
+        hint.push_str(t!("outline.resize_with_wheel"));
+    }
+    hint
 }
 
 impl SettingsPage {
@@ -124,7 +149,7 @@ impl SettingsPage {
             content_font,
             content_size: SizeStepperProps {
                 label: t!("settings.appearance.size.content.label").into(),
-                hint: t!("settings.appearance.size.content.hint").into(),
+                hint: outline_size_hint(&cfg, caps.os, keymap::supports_outline_ctrl_wheel(cx.platform_info())).into(),
                 shown: content_size_shown,
                 changed: cfg.fonts.content_size != 0,
                 range: CONTENT_SIZES,
@@ -356,5 +381,37 @@ impl SettingsPage {
                 Rc::new(names.into_iter().map(SharedString::from).collect())
             })
             .clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform::Os;
+
+    #[test]
+    fn outline_size_hint_shows_platform_keys_and_keeps_only_bound_actions() {
+        let mut cfg = AppConfig::default();
+        let wheel = t!("outline.resize_with_wheel");
+        let mac = outline_size_hint(&cfg, Os::Mac, false);
+        assert!(mac.contains("⌘=") && mac.contains("⌘-") && mac.contains("⌘0"));
+        assert!(!mac.contains(wheel));
+        for os in [Os::Linux, Os::Windows] {
+            let hint = outline_size_hint(&cfg, os, true);
+            assert!(hint.contains("Ctrl+=") && hint.contains("Ctrl+-") && hint.contains("Ctrl+0"));
+            assert!(hint.contains(wheel));
+        }
+
+        cfg.set_shortcut_override("outline-text-increase", vec!["cmd-shift-up".into()]);
+        cfg.set_shortcut_override("outline-text-decrease", vec![]);
+        let custom = outline_size_hint(&cfg, Os::Mac, false);
+        assert!(custom.contains("⌘⇧↑") && custom.contains("⌘0"));
+        assert!(!custom.contains("⌘=") && !custom.contains("⌘-"));
+
+        cfg.set_shortcut_override("outline-text-increase", vec![]);
+        cfg.set_shortcut_override("outline-text-reset", vec![]);
+        let plain = t!("settings.appearance.size.content.hint");
+        assert_eq!(outline_size_hint(&cfg, Os::Mac, false), plain);
+        assert_eq!(outline_size_hint(&cfg, Os::Linux, true), format!("{plain}\n{wheel}"));
     }
 }

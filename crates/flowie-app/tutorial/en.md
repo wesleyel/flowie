@@ -78,7 +78,7 @@
     - ## Quick reference  [collapsed]
       - Navigation & focus: {{key:page-back}} / {{key:page-forward}} history back/forward, {{key:home-page}} go Home, {{key:scroll-top}} / {{key:scroll-bottom}} top/bottom, {{key:typewriter-mode}} Typewriter mode, {{key:reading-mode}} Reading mode
       - Editing & organizing: {{key:move-up}} / {{key:move-down}} move bullets, Esc then Shift-↑/↓ multi-select, {{key:move-to}} move to page, {{key:duplicate}} duplicate subtree, {{key:copy-plain}} copy plain text, {{key:redo}} redo, {{key:delete-bullet}} Trash (kept 30 days in File → Trash)
-      - Outline text: use {{key:outline-text-increase}}, {{key:outline-text-decrease}}, or {{key:outline-text-reset}} without leaving the bullet you are editing.
+      - Use {{key:outline-text-increase}}, {{key:outline-text-decrease}}, or {{key:outline-text-reset}} to resize text while editing. Find your current shortcuts under Settings → Appearance → Outline size.
       - In the Windows and Linux apps, click a bullet's text, then hold {{mod:ctrl}} and turn the mouse wheel over the outline. Watch the text and bullets change size together.
       - Quick Capture, Theme & Settings: {{global-capture}} opens Quick Capture anywhere on desktop; {{key:toggle-theme}} toggles light/dark mode; {{key:settings}} opens Settings (language, themes, fonts, sidebar illustration, width, shortcuts, sync, MCP)
       - In Settings, open the section picker on narrow screens. In settings search, use ↑ / ↓ to browse matches and Enter to open a section.

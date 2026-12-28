@@ -17,6 +17,7 @@
     "show_more": "Show more",
     "show_less": "Show less",
     "reading_mode_badge": "Reading mode",
+    "resize_with_wheel": "Hold Ctrl and turn the mouse wheel over the outline to resize text.",
     "no_match": "No bullets match “{query}”",
     "link_count": "Linked from · {count}",
     "template_badge": "Template",
@@ -411,7 +412,12 @@
         },
         "content": {
           "label": "Outline size",
-          "hint": "Body text; headings and notes scale with it."
+          "hint": "Headings and notes scale with the body text.",
+          "keys": "In the outline, press {keys}.",
+          "increase": "{key} for larger text",
+          "decrease": "{key} for smaller text",
+          "reset": "{key} to reset",
+          "separator": ", "
         }
       },
       "group": {

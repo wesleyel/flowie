@@ -9,8 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `markup::can_start_tag`: whether a `#tag` or `@mention` can start after a character.
 - `markup::Span::is_revealed_by`: whether an editor with its caret at a place shows a span as typed.
 - `outlinemd::markup`: domain-free inline markup parser (`parse`, `parse_markup`, `Markup`, `Run`, `Kind`, `Span`, `SpanKind`, `COLORS`, `is_tag_char`, `internal_link_id`, `date_len`, `plain_text`, `plain_text_cow`, `plain_text_range`) and case-insensitive substring highlight matcher (`find_highlights`), extracted from `flowie-core`.
+
+### Changed
+
+- `markup`: bare URLs end at Chinese punctuation; URLs and dates are recognized right after Chinese, Japanese and Korean characters, and tags after Chinese punctuation.
+- `strip_inline_markup` uses the `markup` parser, so exported text matches what is shown.
 
 ## [0.1.0] - 2026-12-08
 

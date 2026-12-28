@@ -295,7 +295,13 @@ pub fn detect_inline_trigger(text: &str, caret_utf16: u32) -> Option<InlineTrigg
             query: query.to_string(),
         });
     }
-    let token_start = before.char_indices().rev().find(|&(_, ch)| ch.is_whitespace()).map_or(0, |(i, ch)| i + ch.len_utf8());
+    let word_start = before.char_indices().rev().find(|&(_, ch)| ch.is_whitespace()).map_or(0, |(i, ch)| i + ch.len_utf8());
+    // A tag can also start inside the word: after Chinese punctuation or an opening bracket.
+    let token_start = before[word_start..]
+        .rmatch_indices(['#', '@'])
+        .map(|(i, _)| word_start + i)
+        .find(|&i| markup::can_start_tag(before[..i].chars().next_back()))
+        .unwrap_or(word_start);
     let token = &before[token_start..];
     let trigger = token.chars().next()?;
     let kind = match trigger {

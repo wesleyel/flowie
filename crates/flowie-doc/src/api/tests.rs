@@ -1075,6 +1075,12 @@ fn detect_inline_trigger_recognizes_links_slash_tags_and_mentions_in_utf16() {
     assert_eq!(detect_inline_trigger("苹果、", 3), None);
     assert_eq!(detect_inline_trigger("https://example.com/path#frag", 29), None);
     assert_eq!(detect_inline_trigger("mail@example.com", 16), None);
+    assert_eq!(detect_inline_trigger("看#项", 3), None);
+    for (text, start) in [("完成。#项", 3), ("（@项", 1), ("a (#项", 3)] {
+        let at = text.encode_utf16().count() as u32;
+        let found = detect_inline_trigger(text, at).unwrap();
+        assert_eq!((found.start, found.end, found.query.as_str()), (start, at, "项"), "{text}");
+    }
     assert_eq!(
         detect_inline_trigger("😀 #work", 8),
         Some(InlineTrigger { kind: InlineTriggerKind::Tag, start: 3, end: 8, query: "work".into() })

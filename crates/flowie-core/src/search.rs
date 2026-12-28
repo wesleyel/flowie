@@ -854,7 +854,7 @@ fn has_tag(haystack: &str, tag: &str) -> bool {
     while let Some(pos) = haystack[start..].find(tag) {
         let begin = start + pos;
         let end = begin + tag.len();
-        let before_ok = haystack[..begin].chars().next_back().is_none_or(|c| !crate::markup::is_tag_char(c));
+        let before_ok = crate::markup::can_start_tag(haystack[..begin].chars().next_back());
         let after_ok = if trailing_slash {
             haystack[end..].chars().next().is_some_and(|c| crate::markup::is_tag_char(c) && c != '/')
         } else {
@@ -880,6 +880,17 @@ mod tests {
     use super::*;
     use crate::tree::{NodeId, NodeIdHasher};
     use std::hash::{Hash, Hasher};
+
+    #[test]
+    fn a_tag_is_found_where_the_page_shows_one() {
+        for text in ["#项目", "完成了。#项目", "（#项目）", "a #项目/官网", "看#项目", "a,#项目", "x#项目 #项目二"]
+        {
+            let shown = crate::markup::parse(text)
+                .iter()
+                .any(|r| r.kind == crate::markup::Kind::Tag && crate::markup::tag_matches_hierarchy(&text[r.range.clone()], "#项目"));
+            assert_eq!(has_tag(text, "#项目"), shown, "{text}");
+        }
+    }
 
     #[test]
     fn unicode_case_classification_invariants_hold_for_every_scalar() {

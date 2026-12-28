@@ -83,6 +83,19 @@ pub fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-' || c == '/'
 }
 
+/// Whether a `#tag` or `@mention` can start after `prev`: at the start, or after whitespace, an
+/// opening bracket or quote, or Chinese punctuation. Directly after a word it is text.
+///
+/// ```
+/// use outlinemd::markup::can_start_tag;
+///
+/// assert!(can_start_tag(None) && can_start_tag(Some(' ')) && can_start_tag(Some('。')));
+/// assert!(!can_start_tag(Some('a')) && !can_start_tag(Some('看')) && !can_start_tag(Some('.')));
+/// ```
+pub fn can_start_tag(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c) || is_cjk_punct(c))
+}
+
 /// Whether `body` (the text after `#` or `@`) is a well-formed tag name.
 ///
 /// Allows `/` as a hierarchy separator (e.g. `work/backend` or `父/子`),
@@ -246,6 +259,29 @@ pub fn tag_matches_hierarchy(candidate_lower: &str, query_lower: &str) -> bool {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
+}
+
+/// Whether a URL or date right after `prev` is part of its word. Chinese puts no spaces between
+/// words, so its characters don't count.
+fn joins_word(prev: Option<char>) -> bool {
+    prev.is_some_and(|c| is_word_char(c) && !is_cjk_or_fullwidth_punct(c))
+}
+
+/// Punctuation of Chinese and Japanese text, quotes and dashes included.
+fn is_cjk_punct(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2014}'
+            | '\u{2018}'..='\u{201F}'
+            | '\u{2026}'
+            | '\u{3001}'..='\u{3003}'
+            | '\u{3008}'..='\u{3011}'
+            | '\u{3014}'..='\u{301F}'
+            | '\u{FF01}'..='\u{FF0F}'
+            | '\u{FF1A}'..='\u{FF20}'
+            | '\u{FF3B}'..='\u{FF40}'
+            | '\u{FF5B}'..='\u{FF65}'
+    )
 }
 
 /// Extract the opaque node identifier from an internal `flowie:<id>` link URL.
@@ -582,9 +618,8 @@ pub fn parse_markup(s: &str) -> Markup {
                 continue;
             }
         }
-        if (rest.starts_with("http://") || rest.starts_with("https://")) && p.prev_char(i).is_none_or(|c| !is_word_char(c)) {
-            let len = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c)).unwrap_or(rest.len());
-            let mut len = len;
+        if (rest.starts_with("http://") || rest.starts_with("https://")) && !joins_word(p.prev_char(i)) {
+            let mut len = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c) || is_cjk_punct(c)).unwrap_or(rest.len());
             while len > 0 && ".,;:!?)".contains(rest[..len].chars().next_back().unwrap()) {
                 len -= 1;
             }
@@ -593,7 +628,7 @@ pub fn parse_markup(s: &str) -> Markup {
             i += len;
             continue;
         }
-        if (c == '#' || c == '@') && p.prev_char(i).is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c)) {
+        if (c == '#' || c == '@') && can_start_tag(p.prev_char(i)) {
             let body = rest[1..].find(|c: char| !is_tag_char(c)).unwrap_or(rest.len() - 1);
             if body > 0 {
                 let kind = if c == '#' { Kind::Tag } else { Kind::Mention };
@@ -631,7 +666,7 @@ pub fn parse_markup(s: &str) -> Markup {
                 }
             }
         }
-        if c.is_ascii_digit() && p.prev_char(i).is_none_or(|ch| !ch.is_alphanumeric()) {
+        if c.is_ascii_digit() && !joins_word(p.prev_char(i)) {
             if let Some(len) = date_len(rest) {
                 p.emit(i, i..i + len, Kind::Date);
                 i += len;
@@ -904,6 +939,31 @@ mod tests {
         assert!(parsed.spans.iter().any(|s| matches!(s.kind, SpanKind::Link { internal: false, .. })));
         assert!(parsed.spans.iter().any(|s| matches!(s.kind, SpanKind::Math { display: false, .. })));
         assert_eq!(plain_text(&raw), "see bold page web $x^2$");
+    }
+
+    /// The tokens of `s` that stand for something.
+    fn tokens(s: &str) -> Vec<&str> {
+        parse(s).into_iter().filter(|r| !matches!(r.kind, Kind::Text | Kind::Marker)).map(|r| &s[r.range]).collect()
+    }
+
+    #[test]
+    fn urls_dates_and_tags_stand_out_in_chinese_text() {
+        for (s, want) in [
+            ("见 https://flowie.org。下一句", &["https://flowie.org"][..]),
+            ("（https://a.org/x，https://b.org）", &["https://a.org/x", "https://b.org"]),
+            ("“https://a.org”和《https://b.org》", &["https://a.org", "https://b.org"]),
+            ("官网https://flowie.org", &["https://flowie.org"]),
+            ("https://zh.wikipedia.org/wiki/大纲 很长", &["https://zh.wikipedia.org/wiki/大纲"]),
+            ("xhttps://a.org 3https://a.org", &[]),
+            ("截止2026-12-28前", &["2026-12-28"]),
+            ("（2026-12-28）", &["2026-12-28"]),
+            ("abc2026-12-28 12026-12-28", &[]),
+            ("完成了。#项目，@小林", &["#项目", "@小林"]),
+            ("（#项目）“#标签”——@小林", &["#项目", "#标签", "@小林"]),
+            ("看#项目 a#b 邮箱a@b.c x.#y", &[]),
+        ] {
+            assert_eq!(tokens(s), want, "{s}");
+        }
     }
 
     #[test]

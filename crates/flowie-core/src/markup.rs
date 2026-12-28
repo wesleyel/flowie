@@ -10,9 +10,9 @@
 use std::ops::Range;
 
 pub use outlinemd::markup::{
-    date_len, internal_link_id, is_tag_char, is_valid_tag_body, parse, parse_markup, plain_text, plain_text_cow, plain_text_range,
-    tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind, Markup, Run, Span, SpanKind,
-    COLORS,
+    can_start_tag, date_len, internal_link_id, is_tag_char, is_valid_tag_body, parse, parse_markup, plain_text, plain_text_cow,
+    plain_text_range, tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind, Markup, Run,
+    Span, SpanKind, COLORS,
 };
 
 /// The color after `current` when cycling: red, orange, …, gray, then none.

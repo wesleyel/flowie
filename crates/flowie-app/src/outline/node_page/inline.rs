@@ -793,12 +793,12 @@ impl NodePage {
         if inserted_chars != 1 {
             return;
         }
-        let at_word_start = |pos: usize| pos == 0 || text[..pos].ends_with(char::is_whitespace);
+        let can_start_tag = |pos: usize| flowie_core::markup::can_start_tag(text[..pos].chars().next_back());
         let kind = if let Some((c, start)) = slash_trigger(&text, caret) {
             Some((InlineKind::Slash(c), start))
-        } else if before.ends_with('#') && at_word_start(caret - 1) {
+        } else if before.ends_with('#') && can_start_tag(caret - 1) {
             Some((InlineKind::Tag('#'), caret - 1))
-        } else if before.ends_with('@') && at_word_start(caret - 1) {
+        } else if before.ends_with('@') && can_start_tag(caret - 1) {
             Some((InlineKind::Tag('@'), caret - 1))
         } else {
             None

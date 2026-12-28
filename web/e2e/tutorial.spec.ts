@@ -334,13 +334,13 @@ test.describe("CJK composition", () => {
     await page.waitForFunction(() => window.__flowieInspect && JSON.parse(window.__flowieInspect()).rows.length > 1);
     const home = await inspect(page);
     await open(page, byPrefix(home.rows, "快速上手"));
-    const raw = "**提示收藏**";
+    // Keep the caret one character beyond the bold span. At its boundary the
+    // editor reveals both pairs of asterisks, shifting the ink being compared.
+    const raw = "**提示收藏**后";
     await page.keyboard.press(home.macLike ? "Meta+a" : "Control+a");
     await page.keyboard.insertText(raw);
     await expect.poll(async () => (await inspect(page)).editText).toBe(raw);
 
-    // Measure the four displayed cells, not the raw Markdown or the first dark
-    // pixel. A glyph's side bearing is not its insertion point.
     const caret = async (key?: string) => {
       if (key) await page.keyboard.press(key);
       await paint(page);
@@ -350,17 +350,12 @@ test.describe("CJK composition", () => {
       });
     };
     const first = await caret("Home");
-    const edges = [first.left];
-    for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "End"]) {
-      const pos = await caret(key);
-      expect(pos.top).toBe(first.top);
-      expect(pos.left).toBeGreaterThan(edges.at(-1)!);
-      edges.push(pos.left);
-    }
-    // The end of the row is inside the bold, where the caret has a foot. Step out of the bold, so
-    // that the composed text is plain and the foot stays out of the ink comparison.
-    await page.keyboard.press(home.macLike ? "Meta+b" : "Control+b");
-    const boundary = edges[4];
+    const last = await caret("End");
+    expect(last.top).toBe(first.top);
+    const boundary = last.left;
+    // The five full-width CJK glyphs occupy equal cells. Walking through the
+    // prefix with arrow keys would reveal the Markdown and change its width.
+    const edges = Array.from({ length: 5 }, (_, i) => first.left + Math.round(i * (boundary - first.left) / 5));
     const clip = { x: first.left, y: first.top, width: 2 * (boundary - first.left), height: first.height };
     const capture = async (stage: string) => {
       await paint(page);
@@ -371,7 +366,7 @@ test.describe("CJK composition", () => {
     const before = await capture("before");
     // The 2px caret starts half a CSS pixel to the left of its insertion
     // point. Keep that one raster column out of the ink comparison only.
-    const prefix = [...edges.slice(0, -1), boundary - 1];
+    const prefix = [...edges, boundary - 1];
     const original = await measureCells(page, before, prefix);
     expect(Math.min(...original.map((cell) => cell.ink))).toBeGreaterThan(5);
     expect(new Set(original.map((cell) => cell.ink)).size).toBeGreaterThan(1);

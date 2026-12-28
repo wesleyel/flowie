@@ -143,7 +143,7 @@ test("system Select All replaces a command pasted with a custom shortcut", async
 test.describe("Paper link editor", () => {
   test.use({ viewport: { width: 390, height: 844 }, locale: "en-US", colorScheme: "dark" });
 
-  test("F2 keeps Tab and Shift+Tab in the fields without indenting the bullet", async ({ page, browserName }) => {
+  test("F2 selects the address and keeps Tab and Shift+Tab from indenting the bullet", async ({ page, browserName }) => {
     await page.addInitScript(() => {
       localStorage.setItem("flowie.config", JSON.stringify({ theme: "dark", language: "en", fonts: { ui_size: 18 } }));
     });
@@ -170,21 +170,25 @@ test.describe("Paper link editor", () => {
 
     await page.keyboard.press("End");
     await page.keyboard.press("F2");
-    await expect.poll(() => mirror(page)).toEqual(["A", 0, 1]);
-    await page.keyboard.press("Tab");
     await expect.poll(() => mirror(page)).toEqual([url, 0, url.length]);
     expect((await inspect(page)).rows).toEqual(before.rows);
 
-    // Blank URL is invalid. Blank label would instead rewrite the link as a bare URL.
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await page.keyboard.press(key);
+      await expect.poll(() => mirror(page)).toEqual([url, 0, url.length]);
+      expect((await inspect(page)).rows).toEqual(before.rows);
+    }
+
+    // A blank address cannot replace the link.
     await page.keyboard.insertText(" ");
     await expect.poll(() => mirror(page)).toEqual([" ", 1, 1]);
     await page.keyboard.press("Enter");
     await expect.poll(() => mirror(page)).toEqual([" ", 1, 1]);
-    await page.keyboard.press("Shift+Tab");
-    await expect.poll(() => mirror(page)).toEqual(["A", 0, 1]);
+
     expect((await inspect(page)).rows).toEqual(before.rows);
 
     if (browserName === "chromium") {
+      await page.keyboard.press(home.macLike ? "Meta+a" : "Control+a");
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Input.imeSetComposition", { text: "字", selectionStart: 1, selectionEnd: 1 });
       await page.evaluate(() => {
@@ -195,7 +199,7 @@ test.describe("Paper link editor", () => {
       await expect.poll(() => mirror(page)).toEqual(["字", 1, 1]);
     }
     await page.keyboard.press("Escape");
-    await expect.poll(() => mirror(page)).toEqual([link, 0, link.length]);
+    await expect.poll(() => mirror(page)).toEqual([link, link.length, link.length]);
     const after = await inspect(page);
     expect(after.nodeCount).toBe(before.nodeCount);
     expect(after.rows).toEqual(before.rows);
@@ -208,16 +212,14 @@ test.describe("Paper link editor", () => {
         expect(state.rows).toEqual(before.rows); // Includes IDs, raw text and depth.
       };
       await page.keyboard.press("F2");
-      await expect.poll(() => mirror(page)).toEqual(["A", 0, 1]);
-      await page.keyboard.press("Tab");
       await expect.poll(() => mirror(page)).toEqual([url, 0, url.length]);
       // Unlike insertText, Space bubbles through the page. Check before Enter
-      // can rewrite the bullet from the original fields and mask the damage.
+      // can rewrite the bullet from the original address and mask the damage.
       await page.keyboard.press("Space");
       await checkOutline();
       await expect.poll(() => mirror(page)).toEqual([" ", 1, 1]);
       await page.keyboard.press("Escape");
-      await expect.poll(() => mirror(page)).toEqual([link, 0, link.length]);
+      await expect.poll(() => mirror(page)).toEqual([link, link.length, link.length]);
       await checkOutline();
     });
 
@@ -231,14 +233,12 @@ test.describe("Paper link editor", () => {
         expect(state.rows).toEqual(before.rows); // IDs, depths and full text, not just the row count.
       };
       await page.keyboard.press("F2");
-      await expect.poll(() => mirror(page)).toEqual(["A", 0, 1]);
-      await page.keyboard.press("Tab");
       await expect.poll(() => mirror(page)).toEqual([url, 0, url.length]);
       await page.keyboard.press("Shift+Enter");
       await checkSelection();
       await expect.poll(() => mirror(page)).toEqual([url, 0, url.length]);
       await page.keyboard.press("Escape");
-      await expect.poll(() => mirror(page)).toEqual([link, 0, link.length]);
+      await expect.poll(() => mirror(page)).toEqual([link, link.length, link.length]);
       await checkSelection();
     });
   });

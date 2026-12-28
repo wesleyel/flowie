@@ -646,7 +646,12 @@ pub fn parse_markup(s: &str) -> Markup {
         }
         if (rest.starts_with("http://") || rest.starts_with("https://")) && !joins_word(p.prev_char(i)) {
             let mut len = rest.find(|c: char| c.is_whitespace() || "<>\"".contains(c) || is_cjk_punct(c)).unwrap_or(rest.len());
-            while len > 0 && ".,;:!?)".contains(rest[..len].chars().next_back().unwrap()) {
+            while let Some(last) = rest[..len].chars().next_back() {
+                // A `)` stays when its `(` is part of the address.
+                let ends_sentence = ".,;:!?".contains(last) || last == ')' && unmatched_paren(&rest[..len]).is_some();
+                if !ends_sentence {
+                    break;
+                }
                 len -= 1;
             }
             let url = rest[..len].to_string();
@@ -854,13 +859,30 @@ fn find_inline_math_end(s: &str, open: usize) -> Option<usize> {
     None
 }
 
+/// The first `)` in the first word of `s` that no `(` before it opens.
+fn unmatched_paren(s: &str) -> Option<usize> {
+    let mut open = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => open += 1,
+            ')' if open == 0 => return Some(i),
+            ')' => open -= 1,
+            c if c.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// For `[label](url)` at the start of `s`: (index of `]`, index of `)`).
 fn find_link(s: &str) -> Option<(usize, usize)> {
     let close = s.find(']')?;
     if close < 2 || !s[close..].starts_with("](") {
         return None;
     }
-    let url_end = close + 2 + s[close + 2..].find(')')?;
+    let target = &s[close + 2..];
+    // Parentheses inside the address come in pairs; without that, the first `)` ends it.
+    let url_end = close + 2 + unmatched_paren(target).or_else(|| target.find(')'))?;
     if url_end == close + 2 || s[close + 2..url_end].contains(char::is_whitespace) {
         return None;
     }
@@ -1035,6 +1057,24 @@ mod tests {
         assert_eq!(styled("__a _b_ c__", |r| r.bold), "a |b| c");
         assert_eq!(plain_text("__粗__ _斜_"), "粗 斜");
         assert_eq!(styled("a__b__c ____ d__", |r| r.italic), "");
+    }
+
+    #[test]
+    fn addresses_keep_their_own_parentheses() {
+        for (s, want) in [
+            ("[Rust](https://w.org/Rust_(lang)) 好", "https://w.org/Rust_(lang)"),
+            ("([a](https://a.org/x))", "https://a.org/x"),
+            ("[a](https://a.org/f(g(x))/y)", "https://a.org/f(g(x))/y"),
+            ("[a](https://a.org/(x) b)", "https://a.org/(x"),
+            ("[a](https://a.org/(x)", "https://a.org/(x"),
+            ("https://w.org/Rust_(lang)", "https://w.org/Rust_(lang)"),
+            ("(见 https://w.org/Rust_(lang)).", "https://w.org/Rust_(lang)"),
+            ("(https://a.org/x).", "https://a.org/x"),
+        ] {
+            let urls: Vec<_> =
+                parse(s).into_iter().filter_map(|r| if let Kind::Link { url } = r.kind { Some(url) } else { None }).collect();
+            assert_eq!(urls, [want], "{s}");
+        }
     }
 
     /// The tokens of `s` that stand for something.

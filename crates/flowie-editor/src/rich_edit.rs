@@ -425,14 +425,17 @@ fn strip_matching_spans(s: &str, open: &str, close: &str) -> String {
     out
 }
 
-fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
-    let open_matches = if open == "*" && close == "*" { matches!(&raw[sp.open.clone()], "*" | "_") } else { &raw[sp.open.clone()] == open };
-    let close_matches = match &sp.close {
-        Some(c) if open == "*" && close == "*" => matches!(&raw[c.clone()], "*" | "_"),
-        Some(c) => &raw[c.clone()] == close,
-        None => false,
-    };
-    open_matches && close_matches
+/// The marker the editor writes for the style `marker` stands for: `_` is `*`, `__` is `**`.
+fn usual_marker(marker: &str) -> &str {
+    match marker {
+        "_" => "*",
+        "__" => "**",
+        other => other,
+    }
+}
+
+pub(crate) fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
+    usual_marker(&raw[sp.open.clone()]) == open && sp.close.as_ref().is_some_and(|c| usual_marker(&raw[c.clone()]) == close)
 }
 
 fn noop_edit(sel: Range<usize>) -> TextEdit {
@@ -457,29 +460,25 @@ fn toggle_inside_matching_style(raw: &str, sp: &Span, s: usize, e: usize) -> Tex
     let close_m = &raw[close.clone()];
     let mid_left = s > inner.start && raw[..s].chars().next_back().is_some_and(char::is_alphanumeric);
     let mid_right = e < inner.end && raw[e..].chars().next().is_some_and(char::is_alphanumeric);
-    // Underscore italics fail to re-open/close mid-word in outlinemd; switch split halves to `*`.
-    let need_star = open_m == "_" && (mid_left || mid_right);
-    let left_open = if need_star { "*" } else { open_m };
-    let left_close = if need_star { "*" } else { close_m };
-    let right_open = if need_star { "*" } else { open_m };
-    let right_close = if need_star { "*" } else { close_m };
+    // Underscores don't open or close in the middle of a word: switch the split halves to `*`.
+    let (open_m, close_m) = if mid_left || mid_right { (usual_marker(open_m), usual_marker(close_m)) } else { (open_m, close_m) };
 
-    let mut out = String::with_capacity(raw.len() + left_close.len() + right_open.len());
+    let mut out = String::with_capacity(raw.len() + close_m.len() + open_m.len());
     let (sel_start, sel_end) = if s == inner.start {
         out.push_str(&raw[..sp.open.start]);
         let start = out.len();
         out.push_str(&raw[s..e]);
         let end = out.len();
-        out.push_str(right_open);
+        out.push_str(open_m);
         out.push_str(&raw[e..close.start]);
-        out.push_str(right_close);
+        out.push_str(close_m);
         out.push_str(&raw[close.end..]);
         (start, end)
     } else if e == inner.end {
         out.push_str(&raw[..sp.open.start]);
-        out.push_str(left_open);
+        out.push_str(open_m);
         out.push_str(&raw[sp.open.end..s]);
-        out.push_str(left_close);
+        out.push_str(close_m);
         let start = out.len();
         out.push_str(&raw[s..e]);
         let end = out.len();
@@ -487,15 +486,15 @@ fn toggle_inside_matching_style(raw: &str, sp: &Span, s: usize, e: usize) -> Tex
         (start, end)
     } else {
         out.push_str(&raw[..sp.open.start]);
-        out.push_str(left_open);
+        out.push_str(open_m);
         out.push_str(&raw[sp.open.end..s]);
-        out.push_str(left_close);
+        out.push_str(close_m);
         let start = out.len();
         out.push_str(&raw[s..e]);
         let end = out.len();
-        out.push_str(right_open);
+        out.push_str(open_m);
         out.push_str(&raw[e..close.start]);
-        out.push_str(right_close);
+        out.push_str(close_m);
         out.push_str(&raw[close.end..]);
         (start, end)
     };
@@ -565,7 +564,7 @@ pub fn styles_at_caret(raw: &str, pos: usize) -> (Vec<StyleMarkers>, Option<u8>)
         .iter()
         .filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape)
         .filter(|sp| inner_range(sp).start <= pos && pos <= inner_range(sp).end)
-        .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] })
+        .map(|sp| usual_marker(&raw[sp.open.clone()]))
         .collect();
     let color = (0..markup::COLORS.len() as u8).find(|&c| color_marker(c).is_some_and(|m| around.contains(&m.as_str())));
     (CARET_STYLES.into_iter().filter(|style| around.contains(&style.0)).collect(), color)
@@ -578,12 +577,12 @@ fn restyle_at_caret(raw: &str, pos: usize, change: impl FnOnce(&mut Vec<String>)
     let pos = raw.floor_char_boundary(pos.min(raw.len()));
     let parsed = markup::parse_markup(raw);
     let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_folded_rich_span(sp) && sp.kind != SpanKind::Escape).collect();
-    // The opening markers around an offset, `_` counted as `*`.
+    // The opening markers around an offset.
     let around = |at: usize| -> Vec<String> {
         let mut open: Vec<String> = spans
             .iter()
             .filter(|sp| inner_range(sp).start <= at && at <= inner_range(sp).end)
-            .map(|sp| if &raw[sp.open.clone()] == "_" { "*" } else { &raw[sp.open.clone()] }.to_string())
+            .map(|sp| usual_marker(&raw[sp.open.clone()]).to_string())
             .collect();
         open.sort_unstable();
         open
@@ -675,7 +674,7 @@ pub fn clear_styles(raw: &str, sel: Range<usize>) -> (String, Range<usize>) {
 }
 
 fn span_matches(raw: &str, span: &Span, open: &str) -> bool {
-    span.close.is_some() && (&raw[span.open.clone()] == open || (open == "*" && &raw[span.open.clone()] == "_"))
+    span.close.is_some() && usual_marker(&raw[span.open.clone()]) == open
 }
 
 /// The offset just past the style that ends where the formatted text `sel` ends.
@@ -895,13 +894,14 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
             let left_adj = folded_spans.iter().copied().find(|sp| {
                 sp.kind == SpanKind::Style
                     && span_matches_delims(raw, sp, open, close)
-                    && sp.close.as_ref().is_some_and(|c| c.end == s)
+                    && sp.close.as_ref().is_some_and(|c| c.end == s && &raw[c.clone()] == close)
                     && !(open == "**" && raw[..sp.close.as_ref().unwrap().start].ends_with('*'))
             });
             let right_adj = folded_spans.iter().copied().find(|sp| {
                 sp.kind == SpanKind::Style
                     && span_matches_delims(raw, sp, open, close)
                     && sp.open.start == e
+                    && &raw[sp.open.clone()] == open
                     && !(open == "**" && raw[sp.open.end..].starts_with('*'))
             });
             if left_adj.is_some() || right_adj.is_some() {
@@ -1120,6 +1120,21 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underscore_bold_toggles_like_asterisks() {
+        for (raw, sel, want) in [
+            ("a __bold__ b", 4..8, "a bold b"),
+            ("a __bold__ b", 2..10, "a bold b"),
+            ("a __bold__ b", 6..8, "a **bo**ld b"),
+            ("a __x y z__ b", 6..7, "a __x __y__ z__ b"),
+            ("__a__，b", 8..9, "__a__，**b**"),
+        ] {
+            assert_eq!(rich_toggle_wrap(raw, sel, "**", "**").apply(raw), want, "{raw}");
+        }
+        assert_eq!(styles_at_caret("a __bold__", 6).0, [("**", "**")]);
+        assert_eq!(toggle_at_caret("a __bold__ b", 8, ("**", "**")), CaretToggle::Step(10));
+    }
 
     #[test]
     fn spaces_picked_with_words_stay_outside_the_markers() {

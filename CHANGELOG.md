@@ -22,6 +22,7 @@ Homebrew cask follows the newest version, including candidates.
 
 - **Markdown**
   - **Comparisons are no longer highlights**: `a == b && c == d`, `===` and rows of equal signs stay as typed; `==` highlights only when text follows it directly. Bold, italic and highlight also work when the selection includes a space at either end.
+  - **`__bold__` is bold**: It works just like `**bold**`, so notes pasted from other apps no longer turn italic with stray underscores.
 
 - **Chinese text**
   - **Links, dates and tags beside Chinese**: Web addresses and dates are recognized right after Chinese characters, and tags and @names right after Chinese punctuation. An address followed by a Chinese full stop, comma or bracket no longer swallows the rest of the sentence.

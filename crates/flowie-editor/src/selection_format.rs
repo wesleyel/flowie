@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use flowie_core::markup::{self, Kind, Markup, Span, SpanKind};
 
-use crate::rich_edit::is_folded_rich_span;
+use crate::rich_edit::{is_folded_rich_span, span_matches_delims};
 
 /// Active and enabled state of a single inline formatting action over the current selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,16 +41,6 @@ fn inner_range(span: &Span) -> Range<usize> {
 
 fn is_atomic_non_nesting_span(span: &Span) -> bool {
     matches!(span.kind, SpanKind::Code | SpanKind::Math { .. } | SpanKind::Link { .. })
-}
-
-fn span_matches_delims(raw: &str, sp: &Span, open: &str, close: &str) -> bool {
-    let open_matches = if open == "*" && close == "*" { matches!(&raw[sp.open.clone()], "*" | "_") } else { &raw[sp.open.clone()] == open };
-    let close_matches = match &sp.close {
-        Some(c) if open == "*" && close == "*" => matches!(&raw[c.clone()], "*" | "_"),
-        Some(c) => &raw[c.clone()] == close,
-        None => false,
-    };
-    open_matches && close_matches
 }
 
 fn inside_math_with_parsed(raw: &str, sel: &Range<usize>, parsed: &Markup) -> bool {

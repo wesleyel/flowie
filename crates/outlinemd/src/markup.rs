@@ -257,6 +257,20 @@ pub fn tag_matches_hierarchy(candidate_lower: &str, query_lower: &str) -> bool {
     }
 }
 
+/// Whether the `__` at `at` has text right after it and another `__` to end it. Inside a word,
+/// as in `a__b__c`, it is text; a longer row of underscores is a blank to fill in.
+fn opens_underscores(s: &str, at: usize) -> bool {
+    let after = s[at..].trim_start_matches('_');
+    matches!(s.len() - at - after.len(), 2 | 3)
+        && after.chars().next().is_some_and(|c| !c.is_whitespace())
+        && after.match_indices("__").any(|(i, _)| ends_underscores(s, s.len() - after.len() + i))
+}
+
+fn ends_underscores(s: &str, at: usize) -> bool {
+    let after = s[at..].trim_start_matches('_').chars().next();
+    s[..at].chars().next_back().is_some_and(|c| !c.is_whitespace()) && !joins_word(after)
+}
+
 /// Whether the `==` at the start of `s` begins a highlight and not a comparison: something
 /// follows it directly, and it is not part of `===` or a line of `=`. `====` is a highlight with
 /// nothing in it yet.
@@ -692,7 +706,7 @@ pub fn parse_markup(s: &str) -> Markup {
         }
         if p.bold
             && p.italic
-            && rest.starts_with("***")
+            && (rest.starts_with("***") || rest.starts_with("___"))
             && p.opened[Toggle::Italic as usize]
                 .as_ref()
                 .zip(p.opened[Toggle::Bold as usize].as_ref())
@@ -702,10 +716,27 @@ pub fn parse_markup(s: &str) -> Markup {
             i += 1;
             continue;
         }
-        if rest.starts_with("**") && (p.bold || rest[2..].contains("**")) {
+        // Bold ends with the marker it began with.
+        let bold_open = p.opened[Toggle::Bold as usize].clone().filter(|_| p.bold).map(|open| &s[open]);
+        if rest.starts_with("**") && bold_open.map_or_else(|| rest[2..].contains("**"), |open| open == "**") {
             p.emit_toggle(i, 2, Toggle::Bold);
             i += 2;
             continue;
+        }
+        if rest.starts_with("__") {
+            let toggles = match bold_open {
+                Some(open) => open == "__" && ends_underscores(s, i),
+                None => !joins_word(p.prev_char(i)) && opens_underscores(s, i),
+            };
+            if toggles {
+                p.emit_toggle(i, 2, Toggle::Bold);
+                i += 2;
+                continue;
+            }
+            if !p.italic {
+                i += rest.len() - rest.trim_start_matches('_').len();
+                continue;
+            }
         }
         if rest.starts_with("~~") && (p.strike || rest[2..].contains("~~")) {
             p.emit_toggle(i, 2, Toggle::Strike);
@@ -980,6 +1011,30 @@ mod tests {
             assert_eq!(styled(s, |r| r.highlight), want, "{s}");
         }
         assert!(parse_markup("a====b").spans[0].is_empty());
+    }
+
+    #[test]
+    fn underscores_make_bold_as_asterisks_do() {
+        for (s, want) in [
+            ("__粗体__", "粗体"),
+            ("这是__重点__内容", "重点"),
+            ("a __b c__, d", "b c"),
+            ("a__b__c", ""),
+            ("snake__case __x", ""),
+            ("填空____处", ""),
+            ("__________", ""),
+            ("__ a __", ""),
+            ("**a__b** c__", "a__b"),
+            ("__a **b__", "a **b"),
+            ("__a__b__", "a__b"),
+        ] {
+            assert_eq!(styled(s, |r| r.bold), want, "{s}");
+        }
+        assert_eq!(styled("___both___ x", |r| r.bold && r.italic), "both");
+        assert_eq!(styled("__a _b_ c__", |r| r.italic), "b");
+        assert_eq!(styled("__a _b_ c__", |r| r.bold), "a |b| c");
+        assert_eq!(plain_text("__粗__ _斜_"), "粗 斜");
+        assert_eq!(styled("a__b__c ____ d__", |r| r.italic), "");
     }
 
     /// The tokens of `s` that stand for something.

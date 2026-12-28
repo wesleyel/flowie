@@ -898,7 +898,8 @@ fn unmatched_paren(s: &str) -> Option<usize> {
 
 /// Where the `)` of `url "title")` is, when `s` starts with that.
 fn titled_end(s: &str) -> Option<usize> {
-    let space = s.find(char::is_whitespace).filter(|&i| i > 0)?;
+    // An address that ends before the space leaves the title to a later link.
+    let space = s.find(char::is_whitespace).filter(|&i| i > 0 && unmatched_paren(&s[..i]).is_none())?;
     let quoted = s[space..].trim_start_matches(' ');
     let quote = quoted.chars().next().filter(|c| "\"'".contains(*c))?;
     let after = &quoted[1 + quoted[1..].find(quote)? + 1..];
@@ -1111,6 +1112,7 @@ mod tests {
             assert_eq!(parse(s)[1].kind, Kind::Link { url: "https://a.org".into() }, "{s}");
         }
         assert_eq!(plain_text(r#"看[a](https://a.org "说明")。"#), "看a。");
+        assert_eq!(plain_text(r#"[a](https://a.org)、[b](https://b.org "说明")"#), "a、b");
         assert!(parse_markup("[a](b c)").spans.is_empty());
     }
 

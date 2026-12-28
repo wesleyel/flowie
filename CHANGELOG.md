@@ -26,6 +26,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Addresses with parentheses work**: Links such as `https://en.wikipedia.org/wiki/Rust_(programming_language)` are recognized and open in full.
   - **Links with a title**: `[text](address "title")` is a link too, and changing the address keeps the title.
   - **Backslashes before any symbol**: `1\.`, `\-`, `\(` and the like hide the backslash and show just the symbol.
+  - **Formatting inside links**: Bold, italic, highlight and color in `[**text**](address)` show on the link.
 
 - **Chinese text**
   - **Links, dates and tags beside Chinese**: Web addresses and dates are recognized right after Chinese characters, and tags and @names right after Chinese punctuation. An address followed by a Chinese full stop, comma or bracket no longer swallows the rest of the sentence.

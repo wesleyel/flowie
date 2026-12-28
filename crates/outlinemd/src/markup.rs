@@ -78,6 +78,13 @@ pub struct Run {
     pub color: Option<u8>,
 }
 
+impl Run {
+    fn looks_like(&self, other: &Run) -> bool {
+        let look = |r: &Run| (r.bold, r.italic, r.strike, r.highlight, r.color);
+        self.kind == other.kind && look(self) == look(other)
+    }
+}
+
 /// Whether `c` is allowed in the body of a `#tag` or `@mention`.
 pub fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-' || c == '/'
@@ -457,6 +464,43 @@ impl<'a> Parser<'a> {
         self.text_start = end;
     }
 
+    /// The words of a web link, with the styles inside them. Anything else in there is part of
+    /// the link.
+    fn emit_label(&mut self, label: Range<usize>, url: &str) {
+        let at = label.start;
+        self.flush(at);
+        let inner = parse_markup(&self.s[label.clone()]);
+        for run in inner.runs {
+            let range = at + run.range.start..at + run.range.end;
+            let kind = if run.kind == Kind::Marker { Kind::Marker } else { Kind::Link { url: url.to_string() } };
+            let run = Run {
+                range,
+                kind,
+                bold: self.bold || run.bold,
+                italic: self.italic || run.italic,
+                strike: self.strike || run.strike,
+                highlight: self.highlight || run.highlight,
+                color: run.color.or(self.color),
+            };
+            match self.runs.last_mut() {
+                Some(last) if run.kind != Kind::Marker && last.range.end == run.range.start && last.looks_like(&run) => {
+                    last.range.end = run.range.end;
+                }
+                _ => self.runs.push(run),
+            }
+        }
+        let shift = |r: Range<usize>| at + r.start..at + r.end;
+        self.spans.extend(
+            inner.spans.into_iter().filter(|sp| matches!(sp.kind, SpanKind::Style | SpanKind::Code | SpanKind::Escape)).map(|sp| Span {
+                range: shift(sp.range),
+                open: shift(sp.open),
+                close: sp.close.map(shift),
+                kind: sp.kind,
+            }),
+        );
+        self.text_start = label.end;
+    }
+
     fn flag(&mut self, t: Toggle) -> &mut bool {
         match t {
             Toggle::Bold => &mut self.bold,
@@ -611,10 +655,13 @@ pub fn parse_markup(s: &str) -> Markup {
         if c == '[' {
             if let Some((label_end, url_end)) = find_link(rest) {
                 let target = &rest[label_end + 2..url_end];
-                let url = target.split(char::is_whitespace).next().unwrap_or(target).to_string();
-                let internal = internal_link_id(&url).is_some();
+                let url = target.split(char::is_whitespace).next().unwrap_or(target);
+                let internal = internal_link_id(url).is_some();
                 p.emit(i, i..i + 1, Kind::Marker);
-                p.emit(i + 1, i + 1..i + label_end, Kind::Link { url });
+                match internal {
+                    true => p.emit(i + 1, i + 1..i + label_end, Kind::Link { url: url.to_string() }),
+                    false => p.emit_label(i + 1..i + label_end, url),
+                }
                 p.emit(i + label_end, i + label_end..i + url_end + 1, Kind::Marker);
                 p.spans.push(Span {
                     range: i..i + url_end + 1,
@@ -858,18 +905,18 @@ fn titled_end(s: &str) -> Option<usize> {
     after.starts_with(')').then_some(s.len() - after.len())
 }
 
-/// The title in the closing syntax of a link, `](url "title")`, with the space before it; empty
-/// without one. Whoever writes a new address keeps it.
+/// The address in the closing syntax of a link, `](url "title")`, and the title with the space
+/// before it, empty without one. Whoever writes a new address keeps the title.
 ///
 /// ```
-/// use outlinemd::markup::link_title;
+/// use outlinemd::markup::link_target;
 ///
-/// assert_eq!(link_title(r#"](https://a.org "Home")"#), r#" "Home""#);
-/// assert_eq!(link_title("](https://a.org)"), "");
+/// assert_eq!(link_target(r#"](https://a.org "Home")"#), ("https://a.org", r#" "Home""#));
+/// assert_eq!(link_target("](https://a.org)"), ("https://a.org", ""));
 /// ```
-pub fn link_title(close: &str) -> &str {
-    let end = close.len().saturating_sub(1);
-    close.find(char::is_whitespace).map_or("", |start| &close[start..end])
+pub fn link_target(close: &str) -> (&str, &str) {
+    let target = close.strip_prefix("](").and_then(|s| s.strip_suffix(')')).unwrap_or_default();
+    target.split_at(target.find(char::is_whitespace).unwrap_or(target.len()))
 }
 
 /// For `[label](url)` or `[label](url "title")` at the start of `s`: (index of `]`, index of `)`).
@@ -1070,6 +1117,15 @@ mod tests {
     #[test]
     fn a_backslash_hides_before_any_punctuation() {
         assert_eq!(plain_text(r"1\. a\-b \(c\) \==d\== \中 e\f \"), r"1. a-b (c) ==d== \中 e\f \");
+    }
+
+    #[test]
+    fn words_of_a_web_link_take_styles() {
+        let s = "看 [**粗** `x` #a](https://a.org) **[b](https://b.org)**";
+        assert_eq!(plain_text(s), "看 粗 x #a b");
+        assert_eq!(styled(s, |r| r.bold && matches!(r.kind, Kind::Link { .. })), "粗|b");
+        let page = "[**a**](flowie:c239e043175d4aa28788a118eaf4eb92)";
+        assert_eq!(plain_text(page), "**a**", "a page link shows the title it was given");
     }
 
     /// The tokens of `s` that stand for something.

@@ -10,9 +10,9 @@
 use std::ops::Range;
 
 pub use outlinemd::markup::{
-    can_start_tag, date_len, internal_link_id, is_tag_char, is_valid_tag_body, link_title, parse, parse_markup, plain_text, plain_text_cow,
-    plain_text_range, tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind, Markup, Run,
-    Span, SpanKind, COLORS,
+    can_start_tag, date_len, internal_link_id, is_tag_char, is_valid_tag_body, link_target, parse, parse_markup, plain_text,
+    plain_text_cow, plain_text_range, tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind,
+    Markup, Run, Span, SpanKind, COLORS,
 };
 
 /// The color after `current` when cycling: red, orange, …, gray, then none.
@@ -276,33 +276,23 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
     if !s.contains("](") {
         return s.to_string();
     }
-    let runs = parse(s);
     let mut out = String::with_capacity(s.len());
     let mut copied = 0;
-    for (k, run) in runs.iter().enumerate() {
-        let Kind::Link { url } = &run.kind else { continue };
-        // `[` marker, the label, then the `](url)` marker.
-        let open = run.range.start.checked_sub(1).filter(|&o| k > 0 && runs[k - 1].range == (o..run.range.start));
-        let close =
-            runs.get(k + 1).filter(|r| r.kind == Kind::Marker && r.range.start == run.range.end && s[r.range.clone()].starts_with("]("));
-        let (Some(open), Some(close)) = (open, close) else { continue };
+    for span in parse_markup(s).spans {
+        let (SpanKind::Link { label, .. }, Some(close)) = (span.kind, span.close) else { continue };
+        let (url, title) = link_target(&s[close.clone()]);
         match f(url) {
             LinkEdit::Keep => continue,
             LinkEdit::Unlink => {
-                out.push_str(&s[copied..open]);
-                out.push_str(&s[run.range.clone()]);
+                out.push_str(&s[copied..span.range.start]);
+                out.push_str(&s[label]);
             }
             LinkEdit::Url(new) => {
-                out.push_str(&s[copied..open]);
-                out.push('[');
-                out.push_str(&s[run.range.clone()]);
-                out.push_str("](");
-                out.push_str(&new);
-                out.push_str(link_title(&s[close.range.clone()]));
-                out.push(')');
+                out.push_str(&s[copied..close.start]);
+                out.push_str(&format!("]({new}{title})"));
             }
         }
-        copied = close.range.end;
+        copied = close.end;
     }
     out.push_str(&s[copied..]);
     out

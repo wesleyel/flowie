@@ -1122,6 +1122,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deleting_in_a_styled_link_label_keeps_the_rest() {
+        let raw = "看 [a**粗b**c](https://a.org) 后";
+        let shown: Vec<Range<usize>> = markup::parse(raw)
+            .into_iter()
+            .filter(|r| r.kind != markup::Kind::Marker)
+            .flat_map(|r| raw[r.range.clone()].char_indices().map(move |(i, c)| r.range.start + i..r.range.start + i + c.len_utf8()))
+            .collect();
+        for from in 0..shown.len() {
+            for to in from..shown.len() {
+                let text = apply_rich_edit(raw, shown[from].start..shown[to].end, "", false).text;
+                let want: String = shown.iter().enumerate().filter(|(i, _)| *i < from || *i > to).map(|(_, r)| &raw[r.clone()]).collect();
+                assert_eq!(markup::plain_text(&text), want, "{from}..={to}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn underscore_bold_toggles_like_asterisks() {
         for (raw, sel, want) in [
             ("a __bold__ b", 4..8, "a bold b"),

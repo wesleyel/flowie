@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `markup`: `==` opens a highlight only when text follows it directly, so `a == b` stays text.
 - `markup`: `__bold__` is bold.
 - `markup`: URLs may contain balanced parentheses, both bare and in `[label](url)`.
-- `markup`: `[label](url "title")` is a link; `markup::link_title` reads the title.
+- `markup`: `[label](url "title")` is a link; `markup::link_target` reads the address and title.
+- `markup`: styles inside the label of a web link apply to it, so such a label can be several `Kind::Link` runs.
 - `\` escapes any ASCII punctuation, as in CommonMark.
 - `strip_inline_markup` uses the `markup` parser, so exported text matches what is shown.
 

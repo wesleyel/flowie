@@ -75,21 +75,19 @@ pub fn capsule_at_raw(raw: &str, target: Target, raw_ix: usize, code_block: bool
         return None;
     }
     let parsed = markup::parse_markup(raw);
-    for sp in &parsed.spans {
+    // From the outside in: what is inside a link belongs to it.
+    for sp in parsed.spans.iter().rev() {
         if !sp.range.contains(&raw_ix) {
             continue;
         }
         match &sp.kind {
             markup::SpanKind::Link { label, internal } => {
-                let url = parsed.runs.iter().find_map(|r| match &r.kind {
-                    markup::Kind::Link { url } if r.range == *label => Some(url.clone()),
-                    _ => None,
-                })?;
+                let (url, title) = markup::link_target(&raw[sp.close.clone()?]);
+                let (url, title) = (url.to_string(), title.to_string());
                 let kind = if *internal {
                     let id = url.strip_prefix("flowie:").and_then(|s| s.parse::<NodeId>().ok())?;
                     CapsuleKind::InternalLink { target: id, label: raw[label.clone()].to_string() }
                 } else {
-                    let title = sp.close.clone().map_or("", |close| markup::link_title(&raw[close])).to_string();
                     CapsuleKind::ExternalLink { url, label: raw[label.clone()].to_string(), bare: false, title }
                 };
                 return Some(CapsuleSpan { target, raw_range: sp.range.clone(), kind });

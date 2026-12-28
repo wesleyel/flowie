@@ -10,12 +10,51 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-28
+
 ### Added
 
-- **Linux**
-  - **Resize outline text**: Hold Ctrl and turn the mouse wheel over the active outline to make the text and bullets larger or smaller. Menus and the sidebar stay the same size.
-- **Settings**
-  - **Outline size shortcuts**: Settings → Appearance shows your current shortcuts for making text larger, smaller or resetting it. On Windows and Linux, it also explains how to use the mouse wheel.
+- **Outline**
+  - **Resize outline text** with `⌘=`, `⌘-` and `⌘0` on macOS to enlarge, shrink or reset it. On Windows and Linux, use `Ctrl+=`, `Ctrl+-` and `Ctrl+0`, or hold Ctrl and turn the mouse wheel over the active outline. Bullets and checkboxes scale with the text. Menus and the sidebar stay the same size. See your current shortcuts in Settings → Appearance → Outline size.
+  - **Track progress** on the first two levels of a page. Expanded bullets show completed to-dos and folded bullets show how many children they contain. Click the count to unfold them, or show one more or one fewer level across the page.
+  - **Jump to the original** by clicking a mirror’s source path. You can also open a bullet from another app with a `flowie://node/` link.
+- **Search**
+  - **Nested tags** let you group related notes under tags like `#work/design`. Click `#work` to find the whole branch, or rename the branch in one go.
+  - **Star a search** in Search & Jump to run it again from the sidebar. Results now show the matching line, even in long, multiline bullets.
+- **Editor**
+  - **Format a selection** from the floating bar, or press `⌘/` and then 1–7 to pick a color. Use `⌘⇧B` to highlight and `⌘⇧X` to strike through. On Windows and Linux, use Ctrl in place of ⌘.
+- **Agent**
+  - **Connect an HTTP client** and set your own instructions in Settings → Agent. Assistants can read images, add pictures and edit several parts of the outline in a single undoable step.
+- **Windows**
+  - **Install without administrator access** to open Flowie from Start and import `.flowie` packages by double-clicking. A portable download is still available.
+
+### Changed
+
+- **Editor**
+  - **Edit in place** as formatting marks appear around the text you’re editing and tuck away when you leave. Type LaTeX directly in a bullet to see a preview and spot errors below it.
+  - **Edit a link** by clicking its text. Press F2 to change the address, or ⌘-click (Ctrl-click on Windows and Linux) to open it. Edit one tag or @name in place, use F2 to rename it everywhere, or click a date to pick a day from the calendar.
+  - **Markdown** now recognizes `__bold__`, link titles, formatting inside links and addresses with parentheses. Comparisons such as `a == b && c == d` stay as typed.
+- **Appearance**
+  - **Paper themes** bring new colors, fonts and a sidebar with Search & Jump at the top. Hide the landscape in Settings → Appearance or switch between light and dark with `⌘⇧L` (`Ctrl+Shift+L` on Windows and Linux).
+- **Agent**
+  - **MCP clients need a refresh** after upgrading. The tool list now has six entries. Refresh it and update saved prompts to use `read` for searches and favorites and `write` for grouped edits.
+- **macOS**
+  - **Separate disk images** are available for Apple silicon and Intel Macs. In-app updates select the right download for your Mac.
+- **iOS preview**
+  - **Inline editing** brings the desktop’s formatting marks, formula previews and link editing to touch. Fold counts, to-do progress and Paper colors carry over too.
+
+### Fixed
+
+- **Editor**
+  - **Completion menus** for `/`, `#` and `@` reopen when you backspace from a typo to a matching query.
+  - **Chinese input** handles canceled composition and punctuation around links, tags and dates more reliably. Delayed pastes no longer replace newer edits.
+- **Outline**
+  - **Scrolling and selection** stay steadier on long pages with formulas and Chinese text. Indenting multiple rows keeps them selected, and moving branches with mirrors preserves to-do counts.
+  - **Deleting a mirror** on iOS or in the browser keeps the original bullet and its children intact.
+- **Sync**
+  - **Large syncs** keep the window responsive and leave your reading position in place as remote edits arrive.
+- **macOS**
+  - **Quit with ⌘Q** from either the main window or Quick Capture. Flowie still prompts you if it cannot save.
 
 ## [1.3.0-rc.2] - 2026-12-28
 

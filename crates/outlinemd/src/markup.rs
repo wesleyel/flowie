@@ -610,7 +610,8 @@ pub fn parse_markup(s: &str) -> Markup {
         }
         if c == '[' {
             if let Some((label_end, url_end)) = find_link(rest) {
-                let url = rest[label_end + 2..url_end].to_string();
+                let target = &rest[label_end + 2..url_end];
+                let url = target.split(char::is_whitespace).next().unwrap_or(target).to_string();
                 let internal = internal_link_id(&url).is_some();
                 p.emit(i, i..i + 1, Kind::Marker);
                 p.emit(i + 1, i + 1..i + label_end, Kind::Link { url });
@@ -848,7 +849,30 @@ fn unmatched_paren(s: &str) -> Option<usize> {
     None
 }
 
-/// For `[label](url)` at the start of `s`: (index of `]`, index of `)`).
+/// Where the `)` of `url "title")` is, when `s` starts with that.
+fn titled_end(s: &str) -> Option<usize> {
+    let space = s.find(char::is_whitespace).filter(|&i| i > 0)?;
+    let quoted = s[space..].trim_start_matches(' ');
+    let quote = quoted.chars().next().filter(|c| "\"'".contains(*c))?;
+    let after = &quoted[1 + quoted[1..].find(quote)? + 1..];
+    after.starts_with(')').then_some(s.len() - after.len())
+}
+
+/// The title in the closing syntax of a link, `](url "title")`, with the space before it; empty
+/// without one. Whoever writes a new address keeps it.
+///
+/// ```
+/// use outlinemd::markup::link_title;
+///
+/// assert_eq!(link_title(r#"](https://a.org "Home")"#), r#" "Home""#);
+/// assert_eq!(link_title("](https://a.org)"), "");
+/// ```
+pub fn link_title(close: &str) -> &str {
+    let end = close.len().saturating_sub(1);
+    close.find(char::is_whitespace).map_or("", |start| &close[start..end])
+}
+
+/// For `[label](url)` or `[label](url "title")` at the start of `s`: (index of `]`, index of `)`).
 fn find_link(s: &str) -> Option<(usize, usize)> {
     let close = s.find(']')?;
     if close < 2 || !s[close..].starts_with("](") {
@@ -856,8 +880,8 @@ fn find_link(s: &str) -> Option<(usize, usize)> {
     }
     let target = &s[close + 2..];
     // Parentheses inside the address come in pairs; without that, the first `)` ends it.
-    let url_end = close + 2 + unmatched_paren(target).or_else(|| target.find(')'))?;
-    if url_end == close + 2 || s[close + 2..url_end].contains(char::is_whitespace) {
+    let url_end = close + 2 + titled_end(target).or_else(|| unmatched_paren(target)).or_else(|| target.find(')'))?;
+    if url_end == close + 2 || titled_end(target).is_none() && s[close + 2..url_end].contains(char::is_whitespace) {
         return None;
     }
     Some((close, url_end))
@@ -1032,6 +1056,15 @@ mod tests {
                 parse(s).into_iter().filter_map(|r| if let Kind::Link { url } = r.kind { Some(url) } else { None }).collect();
             assert_eq!(urls, [want], "{s}");
         }
+    }
+
+    #[test]
+    fn links_may_have_a_title() {
+        for s in [r#"[a](https://a.org "说明 (一)") b"#, "[a](https://a.org 'x')"] {
+            assert_eq!(parse(s)[1].kind, Kind::Link { url: "https://a.org".into() }, "{s}");
+        }
+        assert_eq!(plain_text(r#"看[a](https://a.org "说明")。"#), "看a。");
+        assert!(parse_markup("[a](b c)").spans.is_empty());
     }
 
     /// The tokens of `s` that stand for something.

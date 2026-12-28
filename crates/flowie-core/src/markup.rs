@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 pub use outlinemd::markup::{
-    can_start_tag, date_len, internal_link_id, is_tag_char, is_valid_tag_body, parse, parse_markup, plain_text, plain_text_cow,
+    can_start_tag, date_len, internal_link_id, is_tag_char, is_valid_tag_body, link_title, parse, parse_markup, plain_text, plain_text_cow,
     plain_text_range, tag_ancestors, tag_depth, tag_matches_hierarchy, tag_parent, tag_segments, tag_split_hierarchy, Kind, Markup, Run,
     Span, SpanKind, COLORS,
 };
@@ -298,6 +298,7 @@ pub fn rewrite_links(s: &str, mut f: impl FnMut(&str) -> LinkEdit) -> String {
                 out.push_str(&s[run.range.clone()]);
                 out.push_str("](");
                 out.push_str(&new);
+                out.push_str(link_title(&s[close.range.clone()]));
                 out.push(')');
             }
         }

@@ -24,6 +24,7 @@ Homebrew cask follows the newest version, including candidates.
   - **Comparisons are no longer highlights**: `a == b && c == d` stays as typed; `==` highlights only when text follows it directly. Bold, italic and highlight also work when the selection includes a space at either end.
   - **`__bold__` is bold**: It works just like `**bold**`, so notes pasted from other apps no longer turn italic with stray underscores.
   - **Addresses with parentheses work**: Links such as `https://en.wikipedia.org/wiki/Rust_(programming_language)` are recognized and open in full.
+  - **Links with a title**: `[text](address "title")` is a link too, and changing the address keeps the title.
 
 - **Chinese text**
   - **Links, dates and tags beside Chinese**: Web addresses and dates are recognized right after Chinese characters, and tags and @names right after Chinese punctuation. An address followed by a Chinese full stop, comma or bracket no longer swallows the rest of the sentence.

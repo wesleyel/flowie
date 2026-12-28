@@ -18,6 +18,8 @@ pub enum CapsuleKind {
         url: String,
         label: String,
         bare: bool,
+        /// ` "title"` as written after the address, or empty.
+        title: String,
     },
     Tag(String),
     Mention(String),
@@ -87,7 +89,8 @@ pub fn capsule_at_raw(raw: &str, target: Target, raw_ix: usize, code_block: bool
                     let id = url.strip_prefix("flowie:").and_then(|s| s.parse::<NodeId>().ok())?;
                     CapsuleKind::InternalLink { target: id, label: raw[label.clone()].to_string() }
                 } else {
-                    CapsuleKind::ExternalLink { url, label: raw[label.clone()].to_string(), bare: false }
+                    let title = sp.close.clone().map_or("", |close| markup::link_title(&raw[close])).to_string();
+                    CapsuleKind::ExternalLink { url, label: raw[label.clone()].to_string(), bare: false, title }
                 };
                 return Some(CapsuleSpan { target, raw_range: sp.range.clone(), kind });
             }
@@ -117,7 +120,12 @@ pub fn capsule_at_raw(raw: &str, target: Target, raw_ix: usize, code_block: bool
                 return Some(CapsuleSpan {
                     target,
                     raw_range: run.range.clone(),
-                    kind: CapsuleKind::ExternalLink { url: url.clone(), label: raw[run.range.clone()].to_string(), bare: true },
+                    kind: CapsuleKind::ExternalLink {
+                        url: url.clone(),
+                        label: raw[run.range.clone()].to_string(),
+                        bare: true,
+                        title: String::new(),
+                    },
                 });
             }
             markup::Kind::Tag => {
@@ -308,16 +316,16 @@ impl CapsuleKind {
                     .unwrap_or_else(|| target.to_string());
                 Ok(CapsuleWrite::Replace(format!("[{label}](flowie:{target})")))
             }
-            (Self::ExternalLink { url, bare, .. }, CapsuleField::Label) => {
+            (Self::ExternalLink { url, bare, title, .. }, CapsuleField::Label) => {
                 let label = sanitize_alias_label(entered);
                 Ok(CapsuleWrite::Replace(match label.is_empty() {
                     true if *bare => url.clone(),
-                    true => format!("[{}]({url})", sanitize_alias_label(url)),
-                    false => format!("[{label}]({})", escape_url(url)),
+                    true => format!("[{}]({url}{title})", sanitize_alias_label(url)),
+                    false => format!("[{label}]({}{title})", escape_url(url)),
                 }))
             }
-            (Self::ExternalLink { label, .. }, CapsuleField::Url) => {
-                Ok(CapsuleWrite::Replace(format!("[{label}]({})", normalize_url(entered)?)))
+            (Self::ExternalLink { label, title, .. }, CapsuleField::Url) => {
+                Ok(CapsuleWrite::Replace(format!("[{label}]({}{title})", normalize_url(entered)?)))
             }
             (Self::Tag(old), CapsuleField::Tag) => {
                 let entered = entered.trim();
@@ -393,7 +401,7 @@ mod tests {
 
     #[test]
     fn links_write_their_address_and_their_words() {
-        let link = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "A **b**".into(), bare: false };
+        let link = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "A **b**".into(), bare: false, title: String::new() };
         assert_eq!(link.field(), Some(CapsuleField::Url));
         assert_eq!(link.value(CapsuleField::Url), "https://a.com");
         let url = |entered| link.apply(CapsuleField::Url, entered, None);
@@ -404,7 +412,8 @@ mod tests {
         }
 
         // The address of a bare link is text already, so its card gives it words.
-        let bare = CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "https://a.com".into(), bare: true };
+        let bare =
+            CapsuleKind::ExternalLink { url: "https://a.com".into(), label: "https://a.com".into(), bare: true, title: String::new() };
         assert_eq!(bare.field(), Some(CapsuleField::Label));
         assert_eq!(bare.value(CapsuleField::Label), "");
         assert_eq!(bare.apply(CapsuleField::Label, "A [1]", None), replaced("[A 1](https://a.com)"));

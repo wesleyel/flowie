@@ -143,6 +143,7 @@ fn keys_and_taps_in_the_edited_text() {
     assert_eq!(inline_item_at(text, 0), None);
     assert_eq!(set_link_address("粗 [a](u.org) b", 3, "v.org").unwrap().text, "粗 [a](https://v.org) b");
     assert_eq!(set_link_address("粗 [a](u.org) b", 3, "no address"), None);
+    assert_eq!(set_link_address("[a](u.org '说明')", 1, "v.org").unwrap().text, "[a](https://v.org '说明')");
     let kept = remove_link("粗 [a](u.org) b", 3).unwrap();
     assert_eq!((kept.text.as_str(), kept.start), ("粗 a b", 3));
     assert_eq!((renamed_tag("#b", "x").as_deref(), renamed_tag("@c", "@d").as_deref()), (Some("#x"), Some("@d")));

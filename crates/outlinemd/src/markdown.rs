@@ -80,7 +80,7 @@ fn has_unclosed_display_math(s: &str) -> bool {
         let c = rest.chars().next().unwrap();
         if c == '\\' {
             if let Some(n) = rest[1..].chars().next() {
-                if "$*_`[]#@~\\={".contains(n) {
+                if n.is_ascii_punctuation() {
                     i += 1 + n.len_utf8();
                     continue;
                 }

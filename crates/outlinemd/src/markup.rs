@@ -546,7 +546,7 @@ pub fn parse_markup(s: &str) -> Markup {
         // Escapes: hide the backslash, keep the next char literal.
         if c == '\\' {
             if let Some(n) = rest[1..].chars().next() {
-                if "$*_`[]#@~\\={".contains(n) {
+                if n.is_ascii_punctuation() {
                     p.emit(i, i..i + 1, Kind::Marker);
                     let end = i + 1 + n.len_utf8();
                     p.spans.push(Span { range: i..end, open: i..i + 1, close: None, kind: SpanKind::Escape });
@@ -1065,6 +1065,11 @@ mod tests {
         }
         assert_eq!(plain_text(r#"看[a](https://a.org "说明")。"#), "看a。");
         assert!(parse_markup("[a](b c)").spans.is_empty());
+    }
+
+    #[test]
+    fn a_backslash_hides_before_any_punctuation() {
+        assert_eq!(plain_text(r"1\. a\-b \(c\) \==d\== \中 e\f \"), r"1. a-b (c) ==d== \中 e\f \");
     }
 
     /// The tokens of `s` that stand for something.

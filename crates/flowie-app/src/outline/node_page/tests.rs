@@ -2516,6 +2516,11 @@ fn scroll_cooldown_uses_single_task_stops_refine_polling_and_skips_idle_refresh_
     cx.simulate_resize(size(px(800.), px(600.)));
     cx.run_until_parked();
 
+    // The first frame may exhaust its time budget before covering the next 160 px.
+    // Measure that area first so newly visible rows cannot count as off-screen work.
+    page.update_in(cx, |p, window, cx| {
+        p.refine_around_anchor(p.list.logical_scroll_top(), window, cx);
+    });
     let (ref_before, refine_before) = page.read_with(cx, |p, _| {
         assert!(p.heights.refined_count < p.model.display.len());
         assert!(p.refine_task.is_some());

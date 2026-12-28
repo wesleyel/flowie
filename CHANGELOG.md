@@ -20,6 +20,10 @@ Homebrew cask follows the newest version, including candidates.
   - **Dates open a calendar**: Pick a day and it is done, with nothing to confirm. After F2, choose a day with the arrow keys and press Return.
   - **Right-click menus**: Right-click a link, tag, date, highlight, code, formula or picture to see what you can do with it.
 
+- **iOS**
+  - **Edit the way the desktop does**: Symbols appear when the cursor enters bold, colored text or a formula and tuck away when it leaves. Tap a formula to edit it right in the bullet with its result floating below, and mistakes marked and explained. Text no longer shifts or rewraps when you start editing.
+  - **Tap a link, tag or date to change it**: While editing, tapping a link or date brings up one slim row below to open it, change its address, pick another day or remove the link, without leaving the text. Edit a tag in place, or choose Rename Everywhere from the edit menu, which first says how many places will change.
+
 ### Fixed
 
 - **Outline**

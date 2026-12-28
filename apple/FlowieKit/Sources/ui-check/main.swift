@@ -524,12 +524,25 @@ func checkExtendedBridge() throws {
 
     // Editing with the syntax hidden: "中**粗体**x", markers at 1..<3 and 5..<7.
     let rich = "中**粗体**x"
-    let hidden = HiddenMarkup(runs: markup(text: rich))
+    let hidden = HiddenMarkup(editedMarkup(text: rich, caret: 8))
     check(hidden.ranges == [1..<3, 5..<7], "hidden syntax")
     check(hidden.snapped(2) == 1 && hidden.snapped(4) == 4, "the caret stays out of hidden syntax")
     check(hidden.before(7, in: rich) == NSRange(location: 4, length: 1) && hidden.after(1, in: rich) == NSRange(location: 3, length: 1), "keys skip hidden syntax")
-    check(HiddenMarkup(runs: markup(text: "**粗**")).before(2, in: "**粗**") == nil, "Backspace at the start of what is shown")
-    check(replaceText(text: rich, start: 3, end: 5, new: "", code: false).text == "中x", "formatting goes with its text")
+    check(HiddenMarkup(editedMarkup(text: "**粗**", caret: nil)).before(2, in: "**粗**") == nil, "Backspace at the start of what is shown")
+    check(replaceText(text: rich, start: 3, end: 5, new: "", code: false, caret: nil).text == "中x", "formatting goes with its text")
+
+    // The syntax the caret is in shows, and a formula opens as its source.
+    let shown = HiddenMarkup(editedMarkup(text: rich, caret: 4))
+    check(shown.ranges.isEmpty && shown.shown == [1..<3, 5..<7], "syntax shows at the caret")
+    let sum = "和 $x^2$ 起"
+    check(HiddenMarkup(editedMarkup(text: sum, caret: 4)).openFormula(at: 4) != nil, "a formula opens at the caret")
+    check(HiddenMarkup(editedMarkup(text: sum, caret: 0)).openFormula(at: 0) == nil, "a formula stays laid out elsewhere")
+    check(formulaKey(text: sum, start: 6, end: 6, key: .tab, oneLine: false)?.start == 7, "Tab leaves a formula")
+
+    // What a card edits.
+    let linked = "看 [说明](https://a.org) #项目"
+    check(setLinkAddress(text: linked, at: 2, address: "b.org/x")?.text == "看 [说明](https://b.org/x) #项目", "a link's address")
+    check(removeLink(text: linked, at: 2)?.text == "看 说明 #项目", "a link goes, its words stay")
 
     // Formatting, color, inline triggers, and RaTeX math scene.
     let recolored = recolorText(text: "hello", start: 0, end: 5, color: 4)

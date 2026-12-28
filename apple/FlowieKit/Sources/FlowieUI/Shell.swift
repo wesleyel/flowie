@@ -1799,6 +1799,7 @@ public struct BulletPickerSheet: View {
         case moveTo(excluding: [String])
         case mirrorTo
         case pickMirrorSource(excluding: [String])
+        case pickLinkTarget(excluding: [String])
 
         var title: String {
             switch self {
@@ -1808,6 +1809,8 @@ public struct BulletPickerSheet: View {
                 return NSLocalizedString("Mirror To", comment: "Title of the Mirror To destination picker")
             case .pickMirrorSource:
                 return NSLocalizedString("Insert Mirror", comment: "Title of the picker choosing a bullet to mirror")
+            case .pickLinkTarget:
+                return NSLocalizedString("Link To", comment: "Title of the picker choosing the bullet a link goes to")
             }
         }
 
@@ -1815,14 +1818,14 @@ public struct BulletPickerSheet: View {
             switch self {
             case .moveTo, .mirrorTo:
                 return true
-            case .pickMirrorSource:
+            case .pickMirrorSource, .pickLinkTarget:
                 return false
             }
         }
 
         var excludedIDs: [String] {
             switch self {
-            case .moveTo(let ids), .pickMirrorSource(let ids):
+            case .moveTo(let ids), .pickMirrorSource(let ids), .pickLinkTarget(let ids):
                 return ids
             case .mirrorTo:
                 return []

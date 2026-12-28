@@ -2,7 +2,7 @@
 //! CoreGraphics. Coordinates are in `em` units (multiply by font size for points), with origin at
 //! top-left and baseline at `height`.
 
-use mathglyph::{Color, DisplayItem, PathCommand};
+use mathglyph::{Color, DisplayItem, PathCommand, RecoveryCode};
 
 /// A color on a math item. When `uses_foreground` is true (`r == 0 && g == 0 && b == 0`), the
 /// host renders with its current text color scaled by `a`; otherwise it uses `(r, g, b, a)`.
@@ -143,4 +143,84 @@ pub fn layout_math(source: String, display: bool) -> Option<MathScene> {
 #[uniffi::export]
 pub fn validate_math(source: String, display: bool) -> Option<String> {
     mathglyph::layout(&source, display).err()
+}
+
+/// What is wrong with part of a formula (`mathglyph::RecoveryCode`), for the app to put in words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MathFaultKind {
+    UnclosedBrace,
+    UnmatchedCloseBrace,
+    MissingArgument,
+    UnknownCommand,
+    WrongMode,
+    InvalidScript,
+    UnclosedDelimiter,
+    UnmatchedDelimiter,
+    UnclosedEnvironment,
+    TableStructure,
+    MisplacedModifier,
+    Unreadable,
+}
+
+/// A part of a formula's source (UTF-16 offsets) that can't be read as typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct MathFault {
+    pub start: u32,
+    pub end: u32,
+    pub kind: MathFaultKind,
+}
+
+/// What can't be read in a formula being typed; `layout_math` shows it in red.
+#[uniffi::export]
+pub fn math_faults(source: String, display: bool) -> Vec<MathFault> {
+    let len = source.encode_utf16().count() as u32;
+    let Ok(laid) = mathglyph::layout_tolerant(&source, display, MATH_ERROR_COLOR) else {
+        return vec![MathFault { start: 0, end: len, kind: MathFaultKind::Unreadable }];
+    };
+    let units = |byte: usize| source[..source.floor_char_boundary(byte)].encode_utf16().count() as u32;
+    laid.diagnostics
+        .iter()
+        .map(|d| (fault_span(&source, d.span.start, d.span.end), d))
+        .map(|(span, d)| MathFault {
+            start: units(span.start),
+            end: units(span.end),
+            kind: match d.code {
+                RecoveryCode::UnclosedBrace => MathFaultKind::UnclosedBrace,
+                RecoveryCode::UnmatchedCloseBrace => MathFaultKind::UnmatchedCloseBrace,
+                RecoveryCode::MissingCommandArg => MathFaultKind::MissingArgument,
+                RecoveryCode::UnknownCommand => MathFaultKind::UnknownCommand,
+                RecoveryCode::ModeIncompatible => MathFaultKind::WrongMode,
+                RecoveryCode::InvalidScript => MathFaultKind::InvalidScript,
+                RecoveryCode::UnclosedLeftDelim => MathFaultKind::UnclosedDelimiter,
+                RecoveryCode::UnmatchedRightDelim => MathFaultKind::UnmatchedDelimiter,
+                RecoveryCode::UnclosedEnvironment => MathFaultKind::UnclosedEnvironment,
+                RecoveryCode::TableStructure => MathFaultKind::TableStructure,
+                RecoveryCode::MisplacedModifier => MathFaultKind::MisplacedModifier,
+                RecoveryCode::SurgicalFallback => MathFaultKind::Unreadable,
+            },
+        })
+        .collect()
+}
+
+/// A missing piece has no text of its own: it is marked on the character before the gap.
+fn fault_span(source: &str, start: usize, end: usize) -> std::ops::Range<usize> {
+    if start < end {
+        return start..end;
+    }
+    let before = source[..source.floor_char_boundary(start)].trim_end();
+    before.char_indices().next_back().map_or(start..start, |(i, c)| i..i + c.len_utf8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn faults_point_at_the_source_in_utf16() {
+        assert_eq!(math_faults("x^2".into(), false), []);
+        let faults = math_faults("\\text{中😀} \\foo".into(), false);
+        assert_eq!(faults, [MathFault { start: 11, end: 15, kind: MathFaultKind::UnknownCommand }]);
+        let missing = math_faults("\\frac{a}{b ".into(), false);
+        assert_eq!(missing, [MathFault { start: 9, end: 10, kind: MathFaultKind::UnclosedBrace }]);
+    }
 }

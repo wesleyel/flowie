@@ -11,7 +11,7 @@
       -  [mirror:mirror]
     - Long-press any bullet (and its children) → Make Template, then type `/` on a blank row to insert a copy (supports `{{date}}`, `{{time}}`, and other date variables)
   - Formatting & math  [collapsed]
-    - Supports **bold**, *italic*, ~~strikethrough~~, `inline code`, ==highlight==, {blue}text colors{/}, and native LaTeX math like $e^{i\pi}+1=0$ — tap a row to edit its source
+    - Supports **bold**, *italic*, ~~strikethrough~~, `inline code`, ==highlight==, {blue}text colors{/}, and native LaTeX math like $e^{i\pi}+1=0$. Tap a formula to edit it in place with its result floating below; symbols show wherever the cursor is
   - Quick capture, search & sync  [collapsed]
     - Use the bottom pill for **Today**, **Up a Level**, and **Jump & Search** (type `>` to run commands; external keyboards on iPad support `⌘K`, `⌘⇧K`, and more)
     - Tap **+** on any page to jot to Today's Journal without leaving where you are, or capture from Shortcuts, Siri, Control Center, and the Share Sheet

@@ -97,6 +97,75 @@ fn format_commands_write_the_desktops_markup_in_utf16() {
 }
 
 #[test]
+fn the_edited_row_shows_the_syntax_at_the_caret() {
+    // "😀" is two UTF-16 units; the bold is at 3..9, the formula at 10..15, the link at 16..26.
+    let text = "😀 **粗体** $x^2$ [a](u.org)";
+    let at = |caret| {
+        let e = edited_markup(text, caret);
+        let list = |spans: &[TextSpan]| spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>();
+        (list(&e.hidden), list(&e.shown), e.formulas[0].is_open)
+    };
+    let link = [(16, 17), (18, 26)];
+    let rest = |more: &[(u32, u32)]| [more, &link[..]].concat();
+    assert_eq!(at(None), (rest(&[(3, 5), (7, 9)]), vec![], false));
+    assert_eq!(at(Some(0)), at(None));
+    for inside in [3, 4, 6, 9] {
+        assert_eq!(at(Some(inside)), (rest(&[]), vec![(3, 5), (7, 9)], false), "{inside}");
+    }
+    assert_eq!(at(Some(12)), (rest(&[(3, 5), (7, 9)]), vec![(10, 11), (14, 15)], true));
+    assert_eq!(at(Some(17)).0, rest(&[(3, 5), (7, 9)]), "an address stays out of sight");
+    let e = edited_markup("a $$ x $$", Some(9));
+    assert_eq!((e.formulas[0].source, e.formulas[0].display), (TextSpan { start: 4, end: 7 }, true));
+    assert!(edited_markup("$$ $$", Some(2)).formulas.is_empty(), "nothing to show yet");
+
+    // In sight, Backspace takes the character before the caret; a color goes whole.
+    let delete = |text: &str, start, end, caret| replace_text(text, start, end, "", false, Some(caret)).text;
+    assert_eq!(delete("**粗**", 4, 5, 5), "**粗*");
+    assert_eq!(delete("{red}粗{/}", 8, 9, 9), "粗");
+    assert_eq!(copy_text("a $x+y$", 3, 5, false, Some(5)), "x+");
+}
+
+#[test]
+fn keys_and_taps_in_the_edited_text() {
+    let key = |text: &str, at, key| formula_key(text, at, at, key, false).map(|t| (t.text, t.start, t.end));
+    assert_eq!(key("粗 $x+y$", 4, FormulaKey::Enter), Some(("粗 $x\n+y$".into(), 5, 5)));
+    assert_eq!(key("粗 $", 3, FormulaKey::Dollar), Some(("粗 $$$$".into(), 4, 4)));
+    assert_eq!(key("粗 $x$", 4, FormulaKey::Tab), Some(("粗 $x$".into(), 5, 5)));
+    assert_eq!(key("粗", 1, FormulaKey::Enter), None);
+
+    let text = "粗 [a](https://www.u.org/) #b @c 2026-12-30";
+    let item = |at| inline_item_at(text, at).unwrap();
+    let link = InlineItemKind::WebLink { url: "https://www.u.org/".into(), brief: "u.org".into(), bare: false };
+    assert_eq!(item(3), InlineItem { span: TextSpan { start: 2, end: 25 }, kind: link });
+    assert_eq!(item(26).kind, InlineItemKind::Tag { tag: "#b".into() });
+    assert_eq!(item(29).kind, InlineItemKind::Mention { tag: "@c".into() });
+    assert_eq!(item(33).kind, InlineItemKind::Date { day: "2026-12-30".into() });
+    assert_eq!(inline_item_at(text, 0), None);
+    assert_eq!(set_link_address("粗 [a](u.org) b", 3, "v.org").unwrap().text, "粗 [a](https://v.org) b");
+    assert_eq!(set_link_address("粗 [a](u.org) b", 3, "no address"), None);
+    let kept = remove_link("粗 [a](u.org) b", 3).unwrap();
+    assert_eq!((kept.text.as_str(), kept.start), ("粗 a b", 3));
+    assert_eq!((renamed_tag("#b", "x").as_deref(), renamed_tag("@c", "@d").as_deref()), (Some("#x"), Some("@d")));
+    assert_eq!(renamed_tag("#b", "x y"), None);
+
+    let mut outline = Outline::in_memory();
+    let (a, b) = (add(&mut outline, None, 0, "Old **name**"), add(&mut outline, None, 1, "New"));
+    let moved = |label: &str| outline.retarget_link(&format!("[{label}](flowie:{a})"), 1, &b).map(|t| t.text);
+    assert_eq!(moved("Old name"), Some(format!("[New](flowie:{b})")));
+    assert_eq!(moved("mine"), Some(format!("[mine](flowie:{b})")));
+    assert_eq!(outline.retarget_link("[a](u.org)", 1, &b), None);
+
+    let mut outline = Outline::in_memory();
+    add(&mut outline, None, 0, "one #b");
+    add(&mut outline, None, 1, "two #b/c #b");
+    assert_eq!(outline.tag_uses("#b"), 3);
+    outline.rename_tag("#b", "#x");
+    assert_eq!(texts(&mut outline).into_iter().map(|t| t.0).collect::<Vec<_>>(), ["one #x", "two #x/c #x"]);
+    outline.undo();
+    assert_eq!(outline.tag_uses("#b"), 3);
+}
+
+#[test]
 fn return_and_backspace_split_and_merge_rows() {
     let mut outline = Outline::in_memory();
     let a = add(&mut outline, None, 0, "hello world");
@@ -132,14 +201,14 @@ fn editing_with_hidden_markers_keeps_formatting_whole() {
     // "中**粗体**x": the markers are at 1..3 and 5..7.
     let text = "中**粗体**x";
     let replace = |start, end, new: &str| {
-        let out = replace_text(text, start, end, new, false);
+        let out = replace_text(text, start, end, new, false, None);
         (out.text, out.start, out.end)
     };
     assert_eq!(replace(4, 5, ""), ("中**粗**x".into(), 6, 6));
     assert_eq!(replace(3, 5, ""), ("中x".into(), 1, 1), "nothing left to format");
     assert_eq!(replace(4, 8, "y"), ("中**粗**y".into(), 6, 7), "cut in half: closed");
-    assert_eq!(copy_text(text, 4, 8, false), "**体**x");
-    assert_eq!(replace_text(text, 1, 3, "", true).text, "中粗体**x", "a code block shows its text as stored");
+    assert_eq!(copy_text(text, 4, 8, false, None), "**体**x");
+    assert_eq!(replace_text(text, 1, 3, "", true, None).text, "中粗体**x", "a code block shows its text as stored");
 
     let mut outline = Outline::in_memory();
     let id = add(&mut outline, None, 0, text);

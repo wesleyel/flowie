@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use flowie_doc::api::{
-    self, BacklinkView, BatchEditOutcome, BulletView, CalendarMarks, DropPlace, EditOutcome, ExportFormat, FormattedText, ImportOutcome,
-    IndexedPage, InlineTrigger, LinkCompletion, LostCopyView, MarkupRun, PackageInspection, RowView, TagCompletion, TemplateView,
-    TextFormat, TrashView,
+    self, BacklinkView, BatchEditOutcome, BulletView, CalendarMarks, DropPlace, EditOutcome, EditedMarkup, ExportFormat, FormattedText,
+    FormulaKey, ImportOutcome, IndexedPage, InlineItem, InlineTrigger, LinkCompletion, LostCopyView, MarkupRun, PackageInspection, RowView,
+    TagCompletion, TemplateView, TextFormat, TrashView,
 };
 use flowie_doc::{FileTaken, NativeSaved, NativeSync, SyncDriver, SyncPhase, Wire, WireFile};
 use flowie_sync::http::HttpBackend;
@@ -39,17 +39,53 @@ pub fn toggle_format(text: String, start: u32, end: u32, format: TextFormat) -> 
     api::toggle_format(&text, start, end, format)
 }
 
-/// Replace `start..end` (UTF-16) of `text` with `new` while its markers are hidden
+/// The markup of the row being edited, the caret at `caret` (`flowie_doc::api::edited_markup`).
+#[uniffi::export]
+pub fn edited_markup(text: String, caret: Option<u32>) -> EditedMarkup {
+    api::edited_markup(&text, caret)
+}
+
+/// What a key does inside a formula (`flowie_doc::api::formula_key`).
+#[uniffi::export]
+pub fn formula_key(text: String, start: u32, end: u32, key: FormulaKey, one_line: bool) -> Option<FormattedText> {
+    api::formula_key(&text, start, end, key, one_line)
+}
+
+/// The link, tag, mention or date at `at` (UTF-16) (`flowie_doc::api::inline_item_at`).
+#[uniffi::export]
+pub fn inline_item_at(text: String, at: u32) -> Option<InlineItem> {
+    api::inline_item_at(&text, at)
+}
+
+/// Give the link at `at` (UTF-16) another address (`flowie_doc::api::set_link_address`).
+#[uniffi::export]
+pub fn set_link_address(text: String, at: u32, address: String) -> Option<FormattedText> {
+    api::set_link_address(&text, at, &address)
+}
+
+/// Keep only the words of the link at `at` (UTF-16) (`flowie_doc::api::remove_link`).
+#[uniffi::export]
+pub fn remove_link(text: String, at: u32) -> Option<FormattedText> {
+    api::remove_link(&text, at)
+}
+
+/// `tag` with another name (`flowie_doc::api::renamed_tag`).
+#[uniffi::export]
+pub fn renamed_tag(tag: String, entered: String) -> Option<String> {
+    api::renamed_tag(&tag, &entered)
+}
+
+/// Replace `start..end` (UTF-16) of `text` with `new`, the caret at `caret`
 /// (`flowie_doc::api::replace_text`).
 #[uniffi::export]
-pub fn replace_text(text: String, start: u32, end: u32, new: String, code: bool) -> FormattedText {
-    api::replace_text(&text, start, end, &new, code)
+pub fn replace_text(text: String, start: u32, end: u32, new: String, code: bool, caret: Option<u32>) -> FormattedText {
+    api::replace_text(&text, start, end, &new, code, caret)
 }
 
 /// What copying `start..end` (UTF-16) of `text` gives (`flowie_doc::api::copy_text`).
 #[uniffi::export]
-pub fn copy_text(text: String, start: u32, end: u32, code: bool) -> String {
-    api::copy_text(&text, start, end, code)
+pub fn copy_text(text: String, start: u32, end: u32, code: bool, caret: Option<u32>) -> String {
+    api::copy_text(&text, start, end, code, caret)
 }
 
 /// Set or clear (`None`) the text color of `start..end` (UTF-16) in `text`
@@ -414,6 +450,18 @@ impl Outline {
 
     pub fn calendar_marks(&self) -> CalendarMarks {
         self.with(|o| o.calendar_marks())
+    }
+
+    pub fn retarget_link(&self, text: String, at: u32, id: String) -> Option<FormattedText> {
+        self.with(|o| o.retarget_link(&text, at, &id))
+    }
+
+    pub fn tag_uses(&self, tag: String) -> u32 {
+        self.with(|o| o.tag_uses(&tag))
+    }
+
+    pub fn rename_tag(&self, tag: String, new: String) -> EditOutcome {
+        self.with(|o| o.rename_tag(&tag, &new))
     }
 
     pub fn complete_tags(&self, sigil: String, query: String, limit: u32) -> Vec<TagCompletion> {

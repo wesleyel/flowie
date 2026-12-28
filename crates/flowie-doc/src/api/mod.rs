@@ -25,7 +25,10 @@ mod text;
 mod types;
 
 pub use rows::pack_rows;
-pub use text::{active_text_color, copy_text, detect_inline_trigger, markup, recolor_text, replace_text, toggle_format};
+pub use text::{
+    active_text_color, copy_text, detect_inline_trigger, edited_markup, formula_key, inline_item_at, markup, recolor_text, remove_link,
+    renamed_tag, replace_text, set_link_address, toggle_format,
+};
 pub use types::*;
 
 /// An open outline.
@@ -376,6 +379,29 @@ impl Outline {
         self.edit_row(id, |ws, id| {
             ws.tree.trash(id);
             ws.commit_with_imports(None, None, None);
+            None
+        })
+    }
+
+    /// Send the link to a bullet at `at` (UTF-16) of `text` to the bullet `id` instead: its words
+    /// change with it when they were the old bullet's.
+    pub fn retarget_link(&self, text: &str, at: u32, id: &str) -> Option<FormattedText> {
+        let page = self.existing(id).ok()?;
+        let title = |id| self.ws.tree.contains(id).then(|| flowie_core::markup::plain_text(&self.ws.tree.content(id).text));
+        text::retarget_link(text, at, page, &title(page)?, title)
+    }
+
+    /// How many times `tag` (`#tag` or `@mention`) appears in the outline, what is under it included.
+    pub fn tag_uses(&self, tag: &str) -> u32 {
+        self.ws.tree.tag_usage(tag).0 as u32
+    }
+
+    /// Rename `tag` to `new` (`text::renamed_tag`) in every bullet. An undo step.
+    pub fn rename_tag(&mut self, tag: &str, new: &str) -> EditOutcome {
+        self.tracked(false, |ws| {
+            if !ws.tree.rename_tag(tag, new).is_empty() {
+                ws.commit_with_imports(None, None, None);
+            }
             None
         })
     }

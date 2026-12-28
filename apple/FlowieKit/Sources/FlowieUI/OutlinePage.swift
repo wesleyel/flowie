@@ -231,12 +231,12 @@ struct RowMetrics: Equatable {
         }
     }
 
-    func textAttributes(kind: String = "bullet", completed: Bool, allowsTallLines: Bool = false) -> [NSAttributedString.Key: Any] {
+    func textAttributes(kind: String = "bullet", completed: Bool) -> [NSAttributedString.Key: Any] {
         let rowFont = font(for: kind)
         let rowLineHeight = lineHeight(for: kind)
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = rowLineHeight
-        paragraph.maximumLineHeight = allowsTallLines ? 0 : rowLineHeight
+        paragraph.maximumLineHeight = rowLineHeight
         let foreground: UIColor = completed
             ? FlowieTheme.faint
             : (kind == "quote" ? FlowieTheme.muted : FlowieTheme.text)
@@ -244,7 +244,7 @@ struct RowMetrics: Equatable {
             .font: rowFont,
             .paragraphStyle: paragraph,
             .foregroundColor: foreground,
-            .baselineOffset: allowsTallLines ? 0 : max(0, (rowLineHeight - rowFont.lineHeight) / 2),
+            .baselineOffset: max(0, (rowLineHeight - rowFont.lineHeight) / 2),
         ]
         if completed {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -379,6 +379,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     /// Floating card for `/`, `[[`, `#`, and `@` inline completions.
     private let completionView = InlineCompletionView()
     private var completionBottom: NSLayoutConstraint!
+    /// Floating by the line being typed in: a formula's result, a link's address, a date.
+    private let cards = LineCards()
     private var dismissedTrigger: (rowID: String, start: UInt32, kind: InlineTriggerKind)?
     /// Where a dragged bullet would land: a line at its depth between two rows.
     fileprivate let dropIndicator = DropIndicator()
@@ -539,6 +541,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         completionView.onConfirm = { [weak self] item, trigger in
             self?.applyInlineCompletion(item, trigger: trigger)
         }
+        setUpCards()
         view.addSubview(completionView)
         completionBottom = completionView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8)
         let completionFill = completionView.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -24)
@@ -713,6 +716,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        cards.hide(force: true)
         page.isVisible = false
     }
 
@@ -781,6 +785,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         updateEditingBottomInsets()
         toastBottom.constant = covered > 0 ? (-12 - covered) : -(Self.restingBottomInset + 8)
         completionBottom.constant = -8 - covered
+        defer { cards.place() }
 
         if (covered > 0 || !completionView.isHidden), !collectionView.isTracking, let id = editingID, let index = indexByID[id] {
             scrollRowToEditingCenter(at: IndexPath(item: index, section: 0), animated: false)
@@ -1102,6 +1107,15 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             textView.inputAccessoryView = bar
             bar.setFormatHidden(page.isReadOnly)
             textView.onFormat = { [weak self] format in self?.format(format) }
+            textView.onReveal = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                resizeRow(of: textView)
+                refreshCard(textView, keepsItem: true)
+            }
+            textView.onTap = { [weak self, weak textView] offset, point in
+                guard let self, let textView else { return }
+                tappedWhileEditing(textView, at: offset, point)
+            }
             textView.onBackspaceAtStart = { [weak self, weak textView] in
                 guard let self, let id = textView?.rowID, let row = rowsByID[id] else { return }
                 page.backspaceAtStart(row)
@@ -1926,6 +1940,10 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     @objc func outdent() { if let row = editingRow { page.outdent(row) } }
     @objc func indent() { if let row = editingRow { page.indent(row) } }
+    /// Tab goes to the next bracket inside a formula, and indents elsewhere.
+    @objc private func tabKey() { if editingTextView?.press(.tab) != true { indent() } }
+    @objc private func backTabKey() { if editingTextView?.press(.backTab) != true { outdent() } }
+    private var editingTextView: BulletTextView? { editingID.flatMap { cell(for: $0)?.textView }.flatMap { $0.isFirstResponder ? $0 : nil } }
     @objc func moveUp() { if let row = editingRow { page.moveUp(row) } }
     @objc func moveDown() { if let row = editingRow { page.moveDown(row) } }
     @objc func complete() { if let row = editingRow { page.toggle(row) } }
@@ -1937,6 +1955,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     @objc func insertLineBreak() {
         guard !page.isReadOnly, let id = editingID, let editor = cell(for: id)?.textView,
               editor.isFirstResponder, editor.markedTextRange == nil else { return }
+        if editor.press(.enter) { return }
         let range = editor.selectedRange
         let attrs = editor.typingAttributes
         editor.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: "\n", attributes: attrs))
@@ -2220,8 +2239,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             return command
         }
         return [
-            key(NSLocalizedString("Indent", comment: "Keyboard bar button"), "\t", [], #selector(indent)),
-            key(NSLocalizedString("Outdent", comment: "Keyboard bar button"), "\t", .shift, #selector(outdent)),
+            key(NSLocalizedString("Indent", comment: "Keyboard bar button"), "\t", [], #selector(tabKey)),
+            key(NSLocalizedString("Outdent", comment: "Keyboard bar button"), "\t", .shift, #selector(backTabKey)),
             key(NSLocalizedString("Insert Line Break", comment: "Hardware keyboard command: Shift-Return"), "\r", .shift, #selector(insertLineBreak)),
             key(NSLocalizedString("Complete", comment: "Keyboard bar button"), "\r", .command, #selector(complete)),
             key(NSLocalizedString("Duplicate", comment: "Menu item: duplicate bullet"), "d", .command, #selector(duplicateEdited)),
@@ -2289,7 +2308,8 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public override var keyCommands: [UIKeyCommand]? {
         let activeCompletion = (!completionView.isHidden && editingID != nil) ? completionKeyCommands : []
-        return activeCompletion + (editingID == nil ? super.keyCommands ?? [] : rowKeyCommands) + pageKeyCommands
+        let card = cards.isShowing && activeCompletion.isEmpty ? [cardEscape] : []
+        return activeCompletion + card + (editingID == nil ? super.keyCommands ?? [] : rowKeyCommands + [cardEdit]) + pageKeyCommands
     }
 
     // MARK: Scrolling
@@ -2299,6 +2319,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        cards.place()
         // The edited row scrolled off screen: editing ends rather than holding the keyboard.
         // (The collection view keeps the cell holding the caret alive off screen, so it
         // never says the cell ended displaying.)
@@ -2345,6 +2366,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             if completionView.confirmSelection() {
                 return false
             }
+        }
+        if text == "\n", let editor = textView as? BulletTextView, editor.press(.enter) {
+            return false
         }
         if let editor = textView as? BulletTextView, !text.contains(where: \.isNewline), !text.contains("\t"), editor.takesEdit(range, with: text) {
             return false
@@ -2395,11 +2419,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         // line breaks: keep it rather than flatten the bullet on its first edit.
         (textView as? BulletTextView)?.restyle(code: row.kind == "code")
         page.setText(row, raw)
-        // A line more or less: the row grows or shrinks.
-        if let cell = cell(for: row.id), cell.needsResize() {
-            cell.invalidateIntrinsicContentSize()
-        }
+        resizeRow(of: textView)
         updateInlineCompletion(for: textView, row: rowsByID[row.id] ?? row)
+        refreshCard(textView, keepsItem: false)
     }
 
     public func textViewDidChangeSelection(_ textView: UITextView) {
@@ -2407,8 +2429,195 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             hideInlineCompletion()
             return
         }
-        (textView as? BulletTextView)?.leaveHidden()
+        (textView as? BulletTextView)?.caretMoved()
         updateInlineCompletion(for: textView, row: row)
+        refreshCard(textView, keepsItem: true)
+    }
+
+    /// A line more or less, or a taller one: the row grows or shrinks.
+    private func resizeRow(of textView: UITextView) {
+        if let cell = row(of: textView).flatMap({ cell(for: $0.id) }), cell.needsResize() {
+            cell.invalidateIntrinsicContentSize()
+        }
+    }
+
+    // MARK: Cards by the line (formula results, links, dates, names)
+
+    private func setUpCards() {
+        view.addSubview(cards.view)
+        cards.room = { [weak self] in
+            guard let self else { return .zero }
+            let top = collectionView.adjustedContentInset.top
+            return CGRect(x: 0, y: top, width: view.bounds.width, height: max(0, view.bounds.height - view.safeAreaInsets.bottom - keyboardCovered - top))
+        }
+        cards.save = { [weak self] subject, field, entered in self?.save(entered, as: field, of: subject) }
+        cards.finished = { [weak self] subject, isBack in
+            guard let self, isBack, let row = rowsByID[subject.rowID] else { return }
+            // After what was edited, wherever its new text ends.
+            let start = subject.item.span.start
+            let end = inlineItemAt(text: row.text, at: start)?.span.end ?? start
+            place(Focus(id: row.id, start: Int(end), end: Int(end)))
+        }
+    }
+
+    private func refreshCard(_ textView: UITextView, keepsItem: Bool) {
+        guard let editor = textView as? BulletTextView, editor.isFirstResponder, let row = row(of: editor) else { return }
+        guard completionView.isHidden, row.kind != "code" else {
+            cards.hide()
+            return
+        }
+        cards.refresh(editor, font: metrics.font(for: row.kind), keepsItem: keepsItem)
+    }
+
+    /// The link, tag, mention or date at a place in the row being edited.
+    private func subject(in editor: BulletTextView, at offset: Int) -> LineCards.Subject? {
+        guard let row = row(of: editor), row.kind != "code", let text = editor.text else { return nil }
+        // The end of one counts too.
+        let item = [offset, offset - 1].lazy.filter { $0 >= 0 }.compactMap { inlineItemAt(text: text, at: UInt32($0)) }.first
+        return item.map { LineCards.Subject(rowID: row.id, item: $0, editor: editor) }
+    }
+
+    /// A tap in the text being edited puts the caret there; on a link or a date it also shows
+    /// what the text doesn't.
+    private func tappedWhileEditing(_ editor: BulletTextView, at offset: Int, _ point: CGPoint) {
+        guard !page.isReadOnly, completionView.isHidden, let subject = subject(in: editor, at: offset),
+              editor.covers(subject.item.span.nsRange, point) else { return }
+        typealias Button = LineCardView.Button
+        let open = NSLocalizedString("Open", comment: "Button of the card by a link or a date being edited")
+        let remove = Button(symbol: "personalhotspot.slash", title: NSLocalizedString("Remove Link", comment: "Button of the card by a link: keeps only its words")) { [weak self] in
+            self?.rewrite(subject) { removeLink(text: $0, at: subject.item.span.start) }
+        }
+        switch subject.item.kind {
+        case .webLink(let url, let brief, let bare):
+            var buttons = [
+                Button(symbol: "arrow.up.right", title: open) {
+                    if let url = RenderedText.webURL(url) { UIApplication.shared.open(url) }
+                },
+                Button(symbol: "doc.on.doc", title: NSLocalizedString("Copy Address", comment: "Button of the card by a link")) { [weak self] in
+                    UIPasteboard.general.string = url
+                    self?.cards.hide()
+                },
+            ]
+            // An address written out is edited in the text.
+            if !bare { buttons.append(remove) }
+            cards.show(subject, text: brief, buttons: buttons) { [weak self] in if !bare { self?.edit(subject) } }
+        case .bulletLink(let bullet):
+            let title = page.store.bullet(bullet)?.title ?? NSLocalizedString("That bullet was deleted.", comment: "Shown when a tapped link points to a deleted bullet")
+            let buttons = [Button(symbol: "arrow.up.right", title: open) { [weak self] in
+                guard let self else { return }
+                cards.hide()
+                tapped(.bullet(bullet), in: subject.rowID)
+            }, remove]
+            cards.show(subject, text: title, buttons: buttons) { [weak self] in self?.edit(subject) }
+        case .date(let day):
+            let buttons = [
+                Button(symbol: "calendar", title: NSLocalizedString("Choose Date…", comment: "Slash command: pick and insert an ISO date")) { [weak self] in self?.edit(subject) },
+                Button(symbol: "arrow.up.right", title: NSLocalizedString("Open Journal", comment: "Button of the card by a date being edited")) { [weak self] in
+                    guard let self else { return }
+                    cards.hide()
+                    view.endEditing(true)
+                    openLink?(.day(day), subject.rowID)
+                },
+            ]
+            cards.show(subject, text: DayNames.journalHeadline(day), buttons: buttons) { [weak self] in self?.edit(subject) }
+        case .tag, .mention:
+            // Edited in the text; renamed everywhere from the edit menu.
+            break
+        }
+    }
+
+    /// Change what an item goes to: an address or a name in the card, a bullet or a day in a sheet.
+    private func edit(_ subject: LineCards.Subject) {
+        switch subject.item.kind {
+        case .webLink(let url, _, let bare):
+            guard !bare else { return }
+            cards.edit(subject, .address, value: url, placeholder: NSLocalizedString("Web address", comment: "Placeholder of a link's address"),
+                       done: NSLocalizedString("Save", comment: "Button of the card editing a link's address"))
+        case .tag(let tag), .mention(let tag):
+            let uses = Int(page.store.outline.tagUses(tag: tag))
+            let done = NSLocalizedString("Rename %lld", comment: "Button that renames a tag; %lld is how many places have it")
+            cards.edit(subject, .name(tag: tag), value: String(tag.dropFirst()), placeholder: NSLocalizedString("Name", comment: "Placeholder of a tag's name"),
+                       done: String.localizedStringWithFormat(done, uses))
+        case .bulletLink(let bullet):
+            presentBulletPicker(mode: .pickLinkTarget(excluding: [bullet])) { [weak self] target in
+                guard let self, let id = target.id else { return }
+                rewrite(subject) { self.page.store.outline.retargetLink(text: $0, at: subject.item.span.start, id: id) }
+            }
+        case .date(let day):
+            presentCalendar(day) { [weak self] picked in
+                self?.rewrite(subject) { text in
+                    let range = subject.item.span.nsRange
+                    let end = UInt32(range.location + (picked as NSString).length)
+                    return FormattedText(text: (text as NSString).replacingCharacters(in: range, with: picked), start: end, end: end)
+                }
+            }
+        }
+    }
+
+    /// Whether `subject` is still where it was; sync or Undo can change the row meanwhile.
+    private func current(_ subject: LineCards.Subject) -> RowView? {
+        rowsByID[subject.rowID].flatMap { inlineItemAt(text: $0.text, at: subject.item.span.start) == subject.item ? $0 : nil }
+    }
+
+    /// Rewrite the row `subject` is in, as one edit, and put the caret where it ends.
+    private func rewrite(_ subject: LineCards.Subject, _ change: (String) -> FormattedText?) {
+        cards.hide()
+        guard let row = current(subject), let out = change(row.text) else { return }
+        if let editor = editingTextView, editor.rowID == row.id {
+            editor.write(out.text, selecting: NSRange(location: Int(out.start), length: 0))
+        } else {
+            page.setText(row, out.text)
+            place(Focus(id: row.id, start: Int(out.start), end: Int(out.end)))
+        }
+    }
+
+    private func save(_ entered: String, as field: LineCards.Field, of subject: LineCards.Subject) -> String? {
+        guard let row = current(subject) else {
+            return NSLocalizedString("This text changed. Try again.", comment: "A link or tag being edited in the card changed meanwhile")
+        }
+        switch field {
+        case .address:
+            if case .webLink(entered, _, _) = subject.item.kind { return nil }
+            guard let out = setLinkAddress(text: row.text, at: subject.item.span.start, address: entered) else {
+                return NSLocalizedString("Enter an address like example.com", comment: "What was typed can't be a link's address")
+            }
+            page.setText(row, out.text)
+        case .name(let tag):
+            guard let new = renamedTag(tag: tag, entered: entered) else {
+                return NSLocalizedString("No spaces or symbols except - _ /", comment: "What was typed can't be a tag's name")
+            }
+            page.renameTag(tag, to: new)
+        }
+        return nil
+    }
+
+    private lazy var cardEscape: UIKeyCommand = {
+        let command = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapeCard))
+        command.wantsPriorityOverSystemBehavior = true
+        return command
+    }()
+
+    private lazy var cardEdit: UIKeyCommand = {
+        let title = NSLocalizedString("Edit Link, Date or Tag", comment: "Hardware keyboard command: F2")
+        return UIKeyCommand(title: title, action: #selector(editAtCaret), input: UIKeyCommand.f2, modifierFlags: [], discoverabilityTitle: title)
+    }()
+
+    @objc private func escapeCard() { _ = cards.escape() }
+
+    @objc private func editAtCaret() {
+        guard !page.isReadOnly, let editor = editingTextView, let subject = subject(in: editor, at: editor.selectedRange.location) else { return }
+        edit(subject)
+    }
+
+    /// The edit menu at a tag or a mention also renames it everywhere.
+    public func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard !page.isReadOnly, let editor = textView as? BulletTextView, let subject = subject(in: editor, at: range.location) else { return nil }
+        switch subject.item.kind {
+        case .tag, .mention: break
+        default: return nil
+        }
+        let rename = UIAction(title: NSLocalizedString("Rename Everywhere…", comment: "Edit menu of a tag being edited")) { [weak self] _ in self?.edit(subject) }
+        return UIMenu(children: [rename] + suggestedActions)
     }
 
     // MARK: Inline completions (`/`, `[[`, `#`, `@`)
@@ -2648,22 +2857,25 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     }
 
     private func presentDateInsertionSheet(for rowID: String, at caret: Int) {
+        presentCalendar(LaunchMemory.today) { [weak self] date in
+            guard let self, let current = rowsByID[rowID] else { return }
+            let ns = current.text as NSString
+            let pos = min(max(0, caret), ns.length)
+            let inserted = "\(date) "
+            page.setText(current, ns.replacingCharacters(in: NSRange(location: pos, length: 0), with: inserted))
+            let newCaret = pos + (inserted as NSString).length
+            place(Focus(id: rowID, start: newCaret, end: newCaret))
+        }
+    }
+
+    private func presentCalendar(_ day: String, onPick: @escaping (String) -> Void) {
         view.endEditing(true)
         var host: UIViewController?
         let sheet = CalendarPickerSheet(
             store: page.store,
-            selectedDay: LaunchMemory.today,
-            onSelectDay: { [weak self] date in
-                host?.dismiss(animated: true) {
-                    guard let self, let current = self.rowsByID[rowID] else { return }
-                    let ns = current.text as NSString
-                    let pos = min(max(0, caret), ns.length)
-                    let inserted = "\(date) "
-                    let updated = ns.replacingCharacters(in: NSRange(location: pos, length: 0), with: inserted)
-                    self.page.setText(current, updated)
-                    let newCaret = pos + (inserted as NSString).length
-                    self.place(Focus(id: rowID, start: newCaret, end: newCaret))
-                }
+            selectedDay: day,
+            onSelectDay: { date in
+                host?.dismiss(animated: true) { onPick(date) }
             },
             onSearchMentions: { [weak self] date in
                 host?.dismiss(animated: true) {
@@ -2704,6 +2916,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
 
     public func textViewDidEndEditing(_ textView: UITextView) {
         hideInlineCompletion()
+        cards.hide()
         textView.inputView = nil
         // The row shows its markup rendered again.
         if let cell = sequence(first: textView as UIView, next: { $0.superview }).first(where: { $0 is RowCell }) as? RowCell {
@@ -2979,6 +3192,7 @@ final class RowCell: UICollectionViewCell {
         textView.isSelectable = false
         textTap.addTarget(self, action: #selector(tappedText))
         textView.addGestureRecognizer(textTap)
+        textView.watchTaps()
         textView.willEdit = { [weak self] in self?.showStored() }
         textView.onActivate = { [weak self] in
             guard let self else { return }
@@ -3235,14 +3449,15 @@ final class RowCell: UICollectionViewCell {
             rendered = text
             let trackedMathW = text.hasMathAttachment ? Int(innerWidth.rounded()) : 0
             renderedFor = (row.text, row.kind, row.completed, metrics, trackedMathW)
-            let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed, allowsTallLines: text.hasMathAttachment)
+            let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
             let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 3
             textView.attributedText = text.attributed(
                 base: attributes,
                 font: metrics.font(for: row.kind),
                 completed: row.completed,
                 scale: scale,
-                maxWidth: innerWidth
+                maxWidth: innerWidth,
+                inRow: true
             )
             if resize { resizeIfNeeded() }
         }
@@ -3468,13 +3683,8 @@ final class RowCell: UICollectionViewCell {
 
         let firstLineOffset: CGFloat = kind == "code" ? Self.codeCardPad : 0
         var resolvedBulletY = metrics.topPad(for: kind) + firstLineOffset + metrics.lineHeight(for: kind) / 2
-        if !showsStored, rendered?.hasMathAttachment == true, textView.textStorage.length > 0 {
-            textView.layoutManager.ensureLayout(for: textView.textContainer)
-            var glyphRange = NSRange()
-            let firstLineRect = textView.layoutManager.lineFragmentUsedRect(forGlyphAt: 0, effectiveRange: &glyphRange)
-            if firstLineRect.height > 0 {
-                resolvedBulletY = textView.frame.minY + firstLineRect.midY
-            }
+        if row?.text.contains("$") == true, let middle = textView.firstLineMiddle {
+            resolvedBulletY = textView.frame.minY + middle
         } else if row?.image != nil {
             resolvedBulletY = y + firstLineOffset + metrics.lineHeight(for: kind) / 2
         }
@@ -3936,26 +4146,49 @@ final class BulletTextView: UITextView {
         var completed: Bool
     }
 
-    /// The hidden syntax, and the text it was found in. UIKit moves the selection before it says
+    /// Syntax came into sight or left it, which can wrap the text differently.
+    var onReveal: (() -> Void)?
+    /// The caret came to rest where a finger tapped, while the text was being edited.
+    var onTap: ((Int, CGPoint) -> Void)?
+
+    /// The syntax of a text with the caret somewhere. UIKit moves the selection before it says
     /// that the text changed, so it is found again whenever the text is another one.
-    private var found = (text: "", syntax: HiddenMarkup())
-    private var syntax: HiddenMarkup {
-        let stored = text ?? ""
-        if !found.text.utf8.elementsEqual(stored.utf8) {
-            found = (stored, HiddenMarkup(runs: isCode ? [] : markup(text: stored)))
+    private var found = (text: "", markup: EditedMarkup(runs: [], hidden: [], shown: [], formulas: []), syntax: HiddenMarkup())
+    private(set) var syntax: HiddenMarkup {
+        get {
+            if !found.text.utf8.elementsEqual((text ?? "").utf8) { find() }
+            return found.syntax
         }
-        return found.syntax
+        set { found.syntax = newValue }
     }
+    /// Where the caret last rested: the syntax it touches is in sight (`editedMarkup`). A
+    /// selection leaves it, so nothing moves while one grows.
+    private var restingCaret: Int?
     private var isCode = false
     private var look: Look?
     private var isLeavingHidden = false
+    private var isFloatingCursor = false
+
+    private var openAt: UInt32? { restingCaret.map { UInt32(min($0, (text as NSString?)?.length ?? 0)) } }
+
+    private func find() {
+        let stored = text ?? ""
+        let markup = isCode
+            ? EditedMarkup(runs: [], hidden: [], shown: [], formulas: [])
+            : editedMarkup(text: stored, caret: openAt)
+        found = (stored, markup, HiddenMarkup(markup))
+    }
+
+    /// Whether keys do here just what a plain text view does with them.
+    private var isPlain: Bool {
+        syntax.isEmpty && (isCode || !(text ?? "").contains { $0 == "$" || $0 == "`" })
+    }
 
     /// TextKit 1, whose layout manager can leave glyphs out; at rest too, so a row lays its text
     /// out the same way before and while it is edited.
     static func make() -> BulletTextView {
         let storage = NSTextStorage()
-        let layout = NSLayoutManager()
-        layout.delegate = HidingLayoutDelegate.shared
+        let layout = RowLayoutManager()
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -3963,25 +4196,32 @@ final class BulletTextView: UITextView {
         return BulletTextView(frame: .zero, textContainer: container)
     }
 
+    private func styled(_ look: Look) -> NSAttributedString {
+        let width = textContainer.size.width
+        return RenderedText.editable(text ?? "", markup: found.markup, base: look.base, font: look.font, completed: look.completed,
+                                     scale: traitCollection.displayScale > 0 ? traitCollection.displayScale : 3,
+                                     maxWidth: width > 0 && width < 10_000 ? width : nil)
+    }
+
     /// Take stored text to edit.
     func show(_ stored: String, code: Bool, look: Look) {
-        let runs = code ? [] : markup(text: stored)
-        found = (stored, HiddenMarkup(runs: runs))
         isCode = code
         self.look = look
-        attributedText = RenderedText.editable(stored, runs: runs, base: look.base, font: look.font, completed: look.completed)
+        restingCaret = nil
+        attributedText = NSAttributedString(string: stored, attributes: look.base)
+        restyle(code: code, look: look)
         typingAttributes = look.base
     }
 
-    /// The text changed: its markup looks as it now is. Not while text is being composed.
+    /// The text changed, or the caret: its markup looks as it now is. Not while text is being
+    /// composed.
     func restyle(code: Bool, look: Look? = nil) {
         guard markedTextRange == nil, let look = look ?? self.look else { return }
         self.look = look
         isCode = code
-        let stored = text ?? ""
-        let runs = code ? [] : markup(text: stored)
-        found = (stored, HiddenMarkup(runs: runs))
-        let styled = RenderedText.editable(stored, runs: runs, base: look.base, font: look.font, completed: look.completed)
+        if isFirstResponder, selectedRange.length == 0 { restingCaret = selectedRange.location }
+        find()
+        let styled = styled(look)
         guard !textStorage.isEqual(to: styled) else { return }
         let selection = selectedRange
         textStorage.beginEditing()
@@ -3989,13 +4229,61 @@ final class BulletTextView: UITextView {
             textStorage.setAttributes(attributes, range: range)
         }
         textStorage.endEditing()
+        // The caret and the drawn formulas follow a line that got taller.
+        setNeedsDisplay()
         if selectedRange != selection { selectedRange = selection }
     }
 
-    /// An edit UIKit is about to make, made here when hidden syntax is in its way.
+    /// The caret or the selection moved: keep it out of hidden syntax, and show the syntax it
+    /// came to rest at.
+    func caretMoved() {
+        leaveHidden()
+        guard isFirstResponder, markedTextRange == nil, selectedRange.length == 0,
+              found.text.utf8.elementsEqual((text ?? "").utf8), restingCaret != selectedRange.location else { return }
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(caretRested), object: nil)
+        if isCaretHeld {
+            // Nothing moves under the finger.
+            perform(#selector(caretRested), with: nil, afterDelay: 0.05)
+        } else {
+            caretRested()
+        }
+    }
+
+    /// A finger is moving the caret: with the loupe, or on the keyboard as on a trackpad.
+    private var isCaretHeld: Bool {
+        isFloatingCursor || (gestureRecognizers ?? []).contains { !($0 is UITapGestureRecognizer) && [.began, .changed].contains($0.state) }
+    }
+
+    @objc private func caretRested() {
+        guard isFirstResponder, markedTextRange == nil, selectedRange.length == 0 else { return }
+        guard !isCaretHeld else {
+            perform(#selector(caretRested), with: nil, afterDelay: 0.05)
+            return
+        }
+        let before = syntax
+        restingCaret = selectedRange.location
+        find()
+        guard found.syntax != before else { return }
+        restyle(code: isCode)
+        onReveal?()
+    }
+
+    override func beginFloatingCursor(at point: CGPoint) {
+        isFloatingCursor = true
+        super.beginFloatingCursor(at: point)
+    }
+
+    override func endFloatingCursor() {
+        super.endFloatingCursor()
+        isFloatingCursor = false
+    }
+
+    /// An edit UIKit is about to make, made here when syntax is in its way.
     func takesEdit(_ range: NSRange, with new: String) -> Bool {
-        guard markedTextRange == nil, !syntax.isEmpty else { return false }
+        guard markedTextRange == nil, !isCode else { return false }
         let caret = selectedRange
+        if new == "$", range.length == 0, range == caret, press(.dollar) { return true }
+        guard !isPlain else { return false }
         if new.isEmpty, caret.length == 0, range.length > 0 {
             let stored = (text ?? "") as NSString
             // Backspace asks here first, then calls `deleteBackward`, which knows what to take.
@@ -4012,40 +4300,65 @@ final class BulletTextView: UITextView {
         return replaceRich(range, with: new)
     }
 
-    /// Replace `range` as the desktop does with its markers hidden. False when that is only what the
-    /// text view does by itself, which then keeps the keyboard's own state (unless `always`).
+    /// Replace `range` as the desktop does (`replaceText`). False when that is only what the text
+    /// view does by itself, which then keeps the keyboard's own state (unless `always`).
     @discardableResult
     func replaceRich(_ range: NSRange, with new: String, always: Bool = false) -> Bool {
-        guard markedTextRange == nil, !syntax.isEmpty else { return false }
+        guard markedTextRange == nil, !isPlain else { return false }
         let stored = (text ?? "") as NSString
         guard NSMaxRange(range) <= stored.length else { return false }
-        let out = replaceText(text: stored as String, start: UInt32(range.location), end: UInt32(NSMaxRange(range)), new: new, code: isCode)
+        let out = replaceText(text: stored as String, start: UInt32(range.location), end: UInt32(NSMaxRange(range)), new: new, code: isCode, caret: openAt)
         let plain = stored.replacingCharacters(in: range, with: new)
         if !always, out.text == plain { return false }
+        write(out.text, selecting: NSRange(location: Int(out.end), length: 0))
+        return true
+    }
+
+    /// Put `new` in the place of the whole text, as an edit.
+    func write(_ new: String, selecting selection: NSRange) {
         inputDelegate?.textWillChange(self)
-        textStorage.replaceCharacters(in: NSRange(location: 0, length: stored.length), with: NSAttributedString(string: out.text, attributes: look?.base ?? [:]))
+        textStorage.replaceCharacters(in: NSRange(location: 0, length: textStorage.length), with: NSAttributedString(string: new, attributes: look?.base ?? typingAttributes))
+        // Before the selection moves: UIKit tells that at once, and the text has to look right.
+        restingCaret = selection.length == 0 ? selection.location : restingCaret
+        selectedRange = selection
         restyle(code: isCode)
-        selectedRange = NSRange(location: Int(out.end), length: 0)
         inputDelegate?.textDidChange(self)
         delegate?.textViewDidChange?(self)
+    }
+
+    /// A key with a meaning of its own inside a formula (`formulaKey`); false when it has none here.
+    @discardableResult
+    func press(_ key: FormulaKey, oneLine: Bool = false) -> Bool {
+        guard markedTextRange == nil, !isCode else { return false }
+        let stored = text ?? ""
+        let range = selectedRange
+        guard let out = formulaKey(text: stored, start: UInt32(range.location), end: UInt32(NSMaxRange(range)), key: key, oneLine: oneLine) else { return false }
+        let caret = NSRange(location: Int(out.start), length: 0)
+        if out.text == stored {
+            selectedRange = caret
+        } else {
+            write(out.text, selecting: caret)
+        }
         return true
     }
 
     /// Keep the caret and the ends of the selection out of the middle of hidden syntax.
-    func leaveHidden() {
+    private func leaveHidden() {
         guard !syntax.isEmpty, !isLeavingHidden, markedTextRange == nil else { return }
         let range = selectedRange
-        let start = syntax.snapped(range.location), end = syntax.snapped(NSMaxRange(range))
+        let isCaret = range.length == 0
+        let start = syntax.snapped(range.location, isCaret: isCaret), end = isCaret ? start : syntax.snapped(NSMaxRange(range), isCaret: false)
         guard start != range.location || end != NSMaxRange(range) else { return }
         isLeavingHidden = true
         selectedRange = NSRange(location: start, length: max(0, end - start))
         isLeavingHidden = false
     }
 
-    /// What is typed next to hidden syntax shows.
+    /// What is typed next to syntax or a formula looks like text.
     private func showTyping() {
-        guard typingAttributes[.flowieHidden] != nil else { return }
-        typingAttributes = look?.base ?? typingAttributes.filter { $0.key != .flowieHidden }
+        let own: [NSAttributedString.Key] = [.flowieHidden, .flowieFormula, .flowieResult]
+        guard own.contains(where: { typingAttributes[$0] != nil }) else { return }
+        typingAttributes = look?.base ?? typingAttributes.filter { !own.contains($0.key) }
     }
 
     override func insertText(_ text: String) {
@@ -4063,12 +4376,12 @@ final class BulletTextView: UITextView {
     }
 
     override func copy(_ sender: Any?) {
-        guard !syntax.isEmpty, selectedRange.length > 0 else { return super.copy(sender) }
-        UIPasteboard.general.string = copyText(text: text ?? "", start: UInt32(selectedRange.location), end: UInt32(NSMaxRange(selectedRange)), code: isCode)
+        guard !isPlain, selectedRange.length > 0 else { return super.copy(sender) }
+        UIPasteboard.general.string = copyText(text: text ?? "", start: UInt32(selectedRange.location), end: UInt32(NSMaxRange(selectedRange)), code: isCode, caret: openAt)
     }
 
     override func cut(_ sender: Any?) {
-        guard !syntax.isEmpty, selectedRange.length > 0 else { return super.cut(sender) }
+        guard !isPlain, selectedRange.length > 0 else { return super.cut(sender) }
         copy(sender)
         replaceRich(selectedRange, with: "", always: true)
     }
@@ -4088,15 +4401,78 @@ final class BulletTextView: UITextView {
     }
 
     @objc private func caretLeft() {
-        guard let range = syntax.before(selectedRange.location, in: text ?? "") else { return }
-        selectedRange = NSRange(location: range.location, length: 0)
+        guard let left = syntax.left(of: selectedRange.location, in: text ?? "") else { return }
+        selectedRange = NSRange(location: left, length: 0)
     }
 
     @objc private func caretRight() {
-        // At the end of what is shown: out of the formatting the text ends with.
-        let next = syntax.after(selectedRange.location, in: text ?? "").map(NSMaxRange) ?? textStorage.length
-        selectedRange = NSRange(location: next, length: 0)
+        selectedRange = NSRange(location: syntax.right(of: selectedRange.location, in: text ?? ""), length: 0)
     }
+
+    // MARK: Lines a formula made taller
+
+    private var rowLayout: RowLayoutManager? { layoutManager as? RowLayoutManager }
+
+    /// The caret is as tall as the text, not as the line.
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        var rect = super.caretRect(for: position)
+        guard let rowLayout, let font = look?.font, textStorage.length > 0, rect.height > font.lineHeight * 1.6 else { return rect }
+        let at = offset(from: beginningOfDocument, to: position)
+        let glyph = rowLayout.glyphIndexForCharacter(at: min(at, textStorage.length - 1))
+        rect.origin.y = textContainerInset.top + rowLayout.baseline(ofGlyph: glyph) - font.ascender
+        rect.size.height = font.lineHeight
+        return rect
+    }
+
+    /// The middle of the first line's text, wherever a tall formula moved it.
+    var firstLineMiddle: CGFloat? {
+        guard let rowLayout, textStorage.length > 0, let font = textStorage.attribute(.font, at: 0, effectiveRange: nil) as? UIFont else { return nil }
+        rowLayout.ensureLayout(for: textContainer)
+        return textContainerInset.top + rowLayout.baseline(ofGlyph: 0) - (font.ascender + font.descender) / 2
+    }
+
+    /// Where the text at `offset` is, for a card that belongs to it: its left edge, and the whole
+    /// text above and below unless that is far from its line.
+    func cardAnchor(at offset: Int) -> CGRect? {
+        guard let position = position(from: beginningOfDocument, offset: min(offset, textStorage.length)) else { return nil }
+        let caret = caretRect(for: position)
+        let far = caret.height * 2.5
+        let top = caret.minY > far ? caret.minY : 0
+        let bottom = bounds.height - caret.maxY > far ? caret.maxY : bounds.height
+        return CGRect(x: caret.minX, y: top, width: 0, height: bottom - top)
+    }
+
+    /// Whether `point` is on the text in `range`, not beside it.
+    func covers(_ range: NSRange, _ point: CGPoint) -> Bool {
+        guard let from = position(from: beginningOfDocument, offset: range.location),
+              let to = position(from: from, offset: range.length), let range = textRange(from: from, to: to) else { return false }
+        return selectionRects(for: range).contains { !$0.rect.isEmpty && $0.rect.insetBy(dx: -2, dy: -2).contains(point) }
+    }
+
+    /// Taps while the text is edited, beside UIKit's own that place the caret.
+    func watchTaps() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delegate = tapWatcher
+        addGestureRecognizer(tap)
+    }
+
+    private let tapWatcher = SimultaneousTap()
+
+    @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        let point = tap.location(in: self)
+        guard isFirstResponder, let position = closestPosition(to: point) else { return }
+        let offset = offset(from: beginningOfDocument, to: position)
+        // UIKit places the caret first.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, isFirstResponder, selectedRange.length == 0 else { return }
+            onTap?(offset, point)
+        }
+    }
+}
+
+private final class SimultaneousTap: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 /// Undo for the rows' text views and the system's undo gestures: steps are the outline's
@@ -4357,7 +4733,8 @@ final class PageHeaderView: UIView, UITextViewDelegate {
                 base: attrs,
                 font: font,
                 completed: false,
-                scale: scale
+                scale: scale,
+                inRow: true
             )
         }
     }
@@ -4394,6 +4771,8 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard textView.markedTextRange == nil else { return true }
         if text == "\n" {
+            // Out of a formula first: a title is one line.
+            if bulletTitleView.press(.enter, oneLine: true) { return false }
             let updated = textView.text ?? ""
             rawBulletTitle = updated
             onCommitTitle?(updated)
@@ -4416,7 +4795,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
-        if textView.isFirstResponder { bulletTitleView.leaveHidden() }
+        if textView.isFirstResponder { bulletTitleView.caretMoved() }
     }
 
     func textViewDidChange(_ textView: UITextView) {

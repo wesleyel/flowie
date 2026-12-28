@@ -1016,6 +1016,11 @@ public final class PageModel: ObservableObject {
         edit { try store.outline.setText(id: row.id, text: text) }
     }
 
+    /// Rename a tag or a mention in every bullet, as one undo step.
+    public func renameTag(_ tag: String, to new: String) {
+        edit { store.outline.renameTag(tag: tag, new: new) }
+    }
+
     /// Replace a bullet's note (the notes sheet saves once, as one undo step).
     public func setNote(_ row: RowView, _ note: String) {
         guard !note.utf8.elementsEqual(row.note.utf8) else { return }

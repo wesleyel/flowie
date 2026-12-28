@@ -1184,6 +1184,23 @@
         }
       }
     },
+    "Copy Address" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝网址"
+          }
+        }
+      }
+    },
     "Copy Link" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1588,6 +1605,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制副本"
+          }
+        }
+      }
+    },
+    "Edit Link, Date or Tag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit Link, Date or Tag"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改链接、日期或标签"
+          }
+        }
+      }
+    },
+    "Enter an address like example.com" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter an address like example.com"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入网址，例如 example.com"
           }
         }
       }
@@ -2733,6 +2784,23 @@
         }
       }
     },
+    "Incomplete or duplicate script" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incomplete or duplicate script"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上标或下标缺失或重复"
+          }
+        }
+      }
+    },
     "Indent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2899,6 +2967,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "插入标签"
+          }
+        }
+      }
+    },
+    "Invalid in current math or text mode" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid in current math or text mode"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前数学或文本模式不支持"
           }
         }
       }
@@ -3107,6 +3192,23 @@
         }
       }
     },
+    "Link To" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link To"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接到"
+          }
+        }
+      }
+    },
     "Linked from %lld" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3277,6 +3379,40 @@
         }
       }
     },
+    "Misplaced modifier or operator" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Misplaced modifier or operator"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修饰符或中缀算符位置错误"
+          }
+        }
+      }
+    },
+    "Missing command argument" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing command argument"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缺少命令参数"
+          }
+        }
+      }
+    },
     "More" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3379,6 +3515,23 @@
         }
       }
     },
+    "Name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称"
+          }
+        }
+      }
+    },
     "New Bullet" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3443,6 +3596,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下个月"
+          }
+        }
+      }
+    },
+    "No spaces or symbols except - _ /" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No spaces or symbols except - _ /"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不能有空格，符号只能用 - _ /"
           }
         }
       }
@@ -3631,6 +3801,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "好"
+          }
+        }
+      }
+    },
+    "Open" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开"
           }
         }
       }
@@ -4247,6 +4434,23 @@
         }
       }
     },
+    "Remove Link" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove Link"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "去掉链接"
+          }
+        }
+      }
+    },
     "Remove Template" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4260,6 +4464,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消模板"
+          }
+        }
+      }
+    },
+    "Rename %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改 %lld 处"
+          }
+        }
+      }
+    },
+    "Rename Everywhere…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename Everywhere…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部改名…"
           }
         }
       }
@@ -4362,6 +4600,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "圆体"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
           }
         }
       }
@@ -5012,6 +5267,23 @@
         }
       }
     },
+    "Table column or environment mismatch" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Table column or environment mismatch"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表格列对齐或环境不匹配"
+          }
+        }
+      }
+    },
     "Tap a bullet to open it" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5229,6 +5501,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这个版本的 Flowie 没有 iCloud 签名，大纲只保存在这台设备上。"
+          }
+        }
+      }
+    },
+    "This part can’t be read" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This part can’t be read"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这一处无法识别"
+          }
+        }
+      }
+    },
+    "This text changed. Try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This text changed. Try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里的内容已变，请重试"
           }
         }
       }
@@ -5471,6 +5777,57 @@
         }
       }
     },
+    "Unclosed \\begin environment" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unclosed \\begin environment"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未闭合的 \\begin 环境"
+          }
+        }
+      }
+    },
+    "Unclosed \\left delimiter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unclosed \\left delimiter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未闭合的 \\left 定界符"
+          }
+        }
+      }
+    },
+    "Unclosed opening brace" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unclosed opening brace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未闭合左花括号"
+          }
+        }
+      }
+    },
     "Undo" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -5484,6 +5841,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "撤销"
+          }
+        }
+      }
+    },
+    "Unknown or incomplete command" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown or incomplete command"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未知或未写完的命令"
+          }
+        }
+      }
+    },
+    "Unmatched \\right or \\middle delimiter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unmatched \\right or \\middle delimiter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未匹配的 \\right 或 \\middle 定界符"
+          }
+        }
+      }
+    },
+    "Unmatched closing brace" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unmatched closing brace"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多余的右花括号"
           }
         }
       }
@@ -5688,6 +6096,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等待同步"
+          }
+        }
+      }
+    },
+    "Web address" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Web address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网址"
           }
         }
       }

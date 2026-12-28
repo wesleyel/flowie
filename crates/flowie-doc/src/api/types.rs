@@ -143,6 +143,85 @@ pub enum RunKind {
     Date,
 }
 
+/// A stretch of text (UTF-16 offsets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct TextSpan {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// A bullet's text as the row being edited shows it, with the caret where it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EditedMarkup {
+    pub runs: Vec<MarkupRun>,
+    /// Syntax that stays out of sight, in order; formulas shown as their result are not in it.
+    pub hidden: Vec<TextSpan>,
+    /// Syntax in sight because the caret touches what it formats. The caret steps over each whole.
+    pub shown: Vec<TextSpan>,
+    pub formulas: Vec<EditedFormula>,
+}
+
+/// A formula in the row being edited (UTF-16 offsets).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EditedFormula {
+    pub span: TextSpan,
+    /// What is between the dollar signs.
+    pub source: TextSpan,
+    pub display: bool,
+    /// The caret touches it: it shows as source, its result apart.
+    pub is_open: bool,
+}
+
+/// A key with a meaning of its own inside a formula.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum FormulaKey {
+    /// A new line of LaTeX.
+    Enter,
+    /// The next bracket.
+    Tab,
+    /// The previous bracket.
+    BackTab,
+    Dollar,
+}
+
+/// A link, tag, mention or date in a bullet's text, for the card or menu a tap on it opens.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct InlineItem {
+    pub span: TextSpan,
+    pub kind: InlineItemKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InlineItemKind {
+    /// `brief`: the address without the part every address starts with. `bare`: an address
+    /// written out in the text, with no words of its own.
+    WebLink {
+        url: String,
+        brief: String,
+        bare: bool,
+    },
+    BulletLink {
+        bullet: String,
+    },
+    Tag {
+        tag: String,
+    },
+    Mention {
+        tag: String,
+    },
+    Date {
+        day: String,
+    },
+}
+
 /// A format command of the text being typed in: the desktop's Bold (⌘B), Italic (⌘I),
 /// Strikethrough, Code (⌘E), Highlight (⇧⌘Y), Math (⌃⌘M), Display Math and Link (⌘K). As JSON,
 /// its name in `snake_case`.

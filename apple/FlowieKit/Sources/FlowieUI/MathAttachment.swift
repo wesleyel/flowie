@@ -22,8 +22,26 @@ public enum MathFormula {
 import CoreGraphics
 import UIKit
 
+/// A formula laid out for the text around it: its picture, and how far it reaches above the
+/// line's baseline.
+final class FormulaPicture: NSObject {
+    let image: UIImage
+    let size: CGSize
+    let ascent: CGFloat
+    private let key: String
+
+    fileprivate init(image: UIImage, size: CGSize, ascent: CGFloat, key: String) {
+        (self.image, self.size, self.ascent, self.key) = (image, size, ascent, key)
+    }
+
+    override func isEqual(_ object: Any?) -> Bool { (object as? FormulaPicture)?.key == key }
+    override var hash: Int { key.hashValue }
+}
+
 enum MathAttachment {
     private static let cache = NSCache<NSString, UIImage>()
+    /// How much bigger than the text a formula on its own shows.
+    static let displayScale: CGFloat = 1.12
 
     static func make(
         math: RenderedText.MathItem,
@@ -32,13 +50,29 @@ enum MathAttachment {
         scale: CGFloat,
         maxWidth: CGFloat? = nil
     ) -> NSTextAttachment {
-        let rawPtSize = math.display ? font.pointSize * 1.12 : font.pointSize
+        let picture = picture(math: math, font: font, foreground: foreground, scale: scale, maxWidth: maxWidth)
+        let attachment = NSTextAttachment()
+        attachment.image = picture.image
+        attachment.bounds = CGRect(x: 0, y: picture.ascent - picture.size.height, width: picture.size.width, height: picture.size.height)
+        return attachment
+    }
+
+    /// `minFit`: how far a formula wider than `maxWidth` shrinks; past that it stays wider.
+    static func picture(
+        math: RenderedText.MathItem,
+        font: UIFont,
+        foreground: UIColor,
+        scale: CGFloat,
+        maxWidth: CGFloat? = nil,
+        minFit: CGFloat = 0.35
+    ) -> FormulaPicture {
+        let rawPtSize = math.display ? font.pointSize * displayScale : font.pointSize
         let renderScale = max(2, scale)
         let padX: CGFloat = 1
         let naturalWidth = CGFloat(math.scene.width) * rawPtSize
         let ptSize: CGFloat
         if let maxWidth, maxWidth > padX * 2 + 8, naturalWidth + padX * 2 > maxWidth {
-            let fitFactor = max(0.35, (maxWidth - padX * 2) / max(1, naturalWidth))
+            let fitFactor = max(minFit, (maxWidth - padX * 2) / max(1, naturalWidth))
             ptSize = rawPtSize * fitFactor
         } else {
             ptSize = rawPtSize
@@ -49,10 +83,10 @@ enum MathAttachment {
 
         let lightFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let darkFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-        let cacheKey = "\(math.raw)|\(math.display ? 1 : 0)|\(Int(round(ptSize * 100)))|\(Int(renderScale))|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))" as NSString
+        let key = "\(math.raw)|\(math.display ? 1 : 0)|\(Int(round(ptSize * 100)))|\(Int(renderScale))|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))"
 
         let dynamicImage: UIImage
-        if let cached = cache.object(forKey: cacheKey) {
+        if let cached = cache.object(forKey: key as NSString) {
             dynamicImage = cached
         } else {
             let lightImg = renderScene(math.scene, size: size, ptSize: ptSize, padX: padX, scale: renderScale, foreground: lightFG)
@@ -61,19 +95,10 @@ enum MathAttachment {
             asset.register(lightImg, with: UITraitCollection(userInterfaceStyle: .light))
             asset.register(darkImg, with: UITraitCollection(userInterfaceStyle: .dark))
             let resolved = asset.image(with: UITraitCollection.current)
-            cache.setObject(resolved, forKey: cacheKey)
+            cache.setObject(resolved, forKey: key as NSString)
             dynamicImage = resolved
         }
-
-        let attachment = NSTextAttachment()
-        attachment.image = dynamicImage
-        attachment.bounds = CGRect(
-            x: 0,
-            y: CGFloat(math.scene.height) * ptSize - height,
-            width: width,
-            height: height
-        )
-        return attachment
+        return FormulaPicture(image: dynamicImage, size: size, ascent: CGFloat(math.scene.height) * ptSize, key: key)
     }
 
     private static func rgbaHex(_ color: UIColor) -> String {

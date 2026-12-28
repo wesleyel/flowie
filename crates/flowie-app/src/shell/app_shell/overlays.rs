@@ -383,13 +383,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn outline_size_ctrl_wheel_is_native_windows_only_and_preserves_selection(cx: &mut TestAppContext) {
+    fn outline_size_ctrl_wheel_on_windows(cx: &mut TestAppContext) {
+        check_outline_size_ctrl_wheel(cx, gpui::OperatingSystem::Windows);
+    }
+
+    #[gpui::test]
+    fn outline_size_ctrl_wheel_on_linux(cx: &mut TestAppContext) {
+        check_outline_size_ctrl_wheel(cx, gpui::OperatingSystem::Linux);
+    }
+
+    fn check_outline_size_ctrl_wheel(cx: &mut TestAppContext, os: gpui::OperatingSystem) {
         use gpui::{
             point, px, size, Modifiers, OperatingSystem, PlatformInfo, PlatformTarget, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
         };
 
-        let windows = PlatformInfo { os: OperatingSystem::Windows, target: PlatformTarget::Native };
-        cx.set_platform_info(windows);
+        let native = PlatformInfo { os, target: PlatformTarget::Native };
+        cx.set_platform_info(native);
         let (shell, vcx, row) = editing_outline(cx, 80);
         vcx.simulate_resize(size(px(960.), px(640.)));
         let page = shell.read_with(vcx, |s, cx| s.page_host.read(cx).node_page.clone());
@@ -407,15 +416,11 @@ mod tests {
                 assert_eq!(s.session.read(cx).ws.tree.node(row).text, "Preserve this line");
             });
         };
-        for info in [
-            PlatformInfo { target: PlatformTarget::Web, ..windows },
-            PlatformInfo { os: OperatingSystem::Mac, ..windows },
-            PlatformInfo { os: OperatingSystem::Linux, ..windows },
-        ] {
+        for info in [PlatformInfo { target: PlatformTarget::Web, ..native }, PlatformInfo { os: OperatingSystem::Mac, ..native }] {
             vcx.set_platform_info(info);
             check(vcx, up.clone(), 0);
         }
-        vcx.set_platform_info(windows);
+        vcx.set_platform_info(native);
         for event in [
             ScrollEvent { position: point(px(1.), px(1.)), ..up.clone() },
             ScrollEvent { modifiers: Modifiers::default(), ..up.clone() },
@@ -424,13 +429,14 @@ mod tests {
             ScrollEvent { source: ScrollSource::Touch, ..up.clone() },
             ScrollEvent { touch_phase: TouchPhase::Ended, ..up.clone() },
             ScrollEvent { delta: ScrollDelta::Lines(point(1., 0.)), ..up.clone() },
+            ScrollEvent { delta: ScrollDelta::Lines(point(1., 3.)), ..up.clone() },
             ScrollEvent { delta: ScrollDelta::Lines(point(0., 0.25)), ..up.clone() },
             ScrollEvent { delta: ScrollDelta::Pixels(point(px(0.), px(3.))), ..up.clone() },
         ] {
             check(vcx, event, 0);
         }
 
-        // Windows scales a single wheel event by the system scroll-lines setting.
+        // A single notch can report multiple lines on either platform.
         check(vcx, up.clone(), 16);
         let down = ScrollEvent { delta: ScrollDelta::Lines(point(0., -3.)), ..up.clone() };
         for expected in [15, 14, 13, 12, 12] {

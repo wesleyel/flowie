@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Linux**
+  - **Resize outline text**: Hold Ctrl and turn the mouse wheel over the active outline to make the text and bullets larger or smaller. Menus and the sidebar stay the same size.
+
 ## [1.3.0-rc.2] - 2026-12-28
 
 ### Changed

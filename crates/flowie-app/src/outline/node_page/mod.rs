@@ -686,8 +686,8 @@ impl NodePage {
         use crate::actions::ActionId;
         use gpui::{Modifiers, OperatingSystem, PlatformInfo, PlatformTarget, ScrollDelta, ScrollSource, TouchPhase};
 
-        // WM_MOUSEWHEEL reports system-scaled lines, not physical notches. Take one
-        // step per whole-line event; never infer a wheel from pixel or pinch input.
+        // A wheel notch can span several lines on Windows, Wayland and X11.
+        // Resize once per whole-line event. Keep fractional and pixel input for scrolling.
         let ScrollDelta::Lines(lines) = event.delta else { return None };
         if event.modifiers != Modifiers::control()
             || lines.x != 0.
@@ -695,7 +695,10 @@ impl NodePage {
             || lines.y.fract() != 0.
             || event.source != ScrollSource::Pointer
             || event.touch_phase != TouchPhase::Moved
-            || !matches!(cx.platform_info(), PlatformInfo { os: OperatingSystem::Windows, target: PlatformTarget::Native })
+            || !matches!(
+                cx.platform_info(),
+                PlatformInfo { os: OperatingSystem::Windows | OperatingSystem::Linux, target: PlatformTarget::Native }
+            )
             || !self.focus.is_focused(window)
             || self.compact_capture
             || self.is_transient_popup_open()

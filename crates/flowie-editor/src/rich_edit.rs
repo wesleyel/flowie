@@ -700,6 +700,20 @@ pub fn rich_toggle_wrap(raw: &str, sel: Range<usize>, open: &str, close: &str) -
     let is_math = matches!((open, close), ("$", "$") | ("$$", "$$"));
     let is_code = open == "`" && close == "`";
     let is_style = is_style_wrapper(open, close);
+    if is_style && s < e {
+        let picked = &raw[s..e];
+        let words = s + picked.len() - picked.trim_start().len()..s + picked.trim_end().len();
+        let is_plain = || {
+            !markup::parse_markup(raw)
+                .spans
+                .iter()
+                .any(|sp| span_matches_delims(raw, sp, open, close) && s < sp.range.end && sp.range.start < e)
+        };
+        // Spaces at the ends stay outside: `* a*` and `== a==` are not styles.
+        if words.start < words.end && words != (s..e) && is_plain() {
+            (s, e) = (words.start, words.end);
+        }
+    }
     if !has_potential_markup(raw) {
         return markup::toggle_wrap(raw, s..e, open, close);
     }
@@ -1106,6 +1120,22 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaces_picked_with_words_stay_outside_the_markers() {
+        for (raw, sel, open, want) in [
+            ("a hi b", 1..5, "==", "a ==|hi|== b"),
+            ("a hi b", 1..4, "*", "a *|hi|* b"),
+            ("~~x~~ hi b", 5..8, "==", "~~x~~ ==|hi|== b"),
+            ("a ** hi ** b", 4..8, "**", "a | hi | b"),
+            ("a   b", 1..4, "==", "a==|   |==b"),
+        ] {
+            let edit = rich_toggle_wrap(raw, sel, open, open);
+            let text = edit.apply(raw);
+            let shown = [&text[..edit.sel.start], "|", &text[edit.sel.clone()], "|", &text[edit.sel.end..]].concat();
+            assert_eq!(shown, want);
+        }
+    }
 
     const BOLD: StyleMarkers = ("**", "**");
     const ITALIC: StyleMarkers = ("*", "*");

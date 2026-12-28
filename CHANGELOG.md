@@ -20,6 +20,9 @@ Homebrew cask follows the newest version, including candidates.
   - **Dates open a calendar**: Pick a day and it is done, with nothing to confirm. After F2, choose a day with the arrow keys and press Return.
   - **Right-click menus**: Right-click a link, tag, date, highlight, code, formula or picture to see what you can do with it.
 
+- **Markdown**
+  - **Comparisons are no longer highlights**: `a == b && c == d`, `===` and rows of equal signs stay as typed; `==` highlights only when text follows it directly. Bold, italic and highlight also work when the selection includes a space at either end.
+
 - **Chinese text**
   - **Links, dates and tags beside Chinese**: Web addresses and dates are recognized right after Chinese characters, and tags and @names right after Chinese punctuation. An address followed by a Chinese full stop, comma or bracket no longer swallows the rest of the sentence.
 

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `markup`: bare URLs end at Chinese punctuation; URLs and dates are recognized right after Chinese, Japanese and Korean characters, and tags after Chinese punctuation.
+- `markup`: `==` opens a highlight only when text follows it directly, so `a == b` and `===` stay text.
 - `strip_inline_markup` uses the `markup` parser, so exported text matches what is shown.
 
 ## [0.1.0] - 2026-12-08

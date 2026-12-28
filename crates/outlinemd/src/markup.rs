@@ -257,6 +257,18 @@ pub fn tag_matches_hierarchy(candidate_lower: &str, query_lower: &str) -> bool {
     }
 }
 
+/// Whether the `==` at the start of `s` begins a highlight and not a comparison: something
+/// follows it directly, and it is not part of `===` or a line of `=`. `====` is a highlight with
+/// nothing in it yet.
+fn opens_highlight(s: &str) -> bool {
+    let after = s.trim_start_matches('=');
+    match s.len() - after.len() {
+        2 => !after.starts_with(char::is_whitespace) && after.contains("=="),
+        4 => true,
+        _ => false,
+    }
+}
+
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
 }
@@ -637,9 +649,14 @@ pub fn parse_markup(s: &str) -> Markup {
                 continue;
             }
         }
-        if rest.starts_with("==") && (p.highlight || rest[2..].contains("==")) {
-            p.emit_toggle(i, 2, Toggle::Highlight);
-            i += 2;
+        if rest.starts_with("==") {
+            if p.highlight || opens_highlight(rest) {
+                p.emit_toggle(i, 2, Toggle::Highlight);
+                i += 2;
+                continue;
+            }
+            // The rest of `===` opens nothing either.
+            i += rest.len() - rest.trim_start_matches('=').len();
             continue;
         }
         if c == '{' {
@@ -939,6 +956,30 @@ mod tests {
         assert!(parsed.spans.iter().any(|s| matches!(s.kind, SpanKind::Link { internal: false, .. })));
         assert!(parsed.spans.iter().any(|s| matches!(s.kind, SpanKind::Math { display: false, .. })));
         assert_eq!(plain_text(&raw), "see bold page web $x^2$");
+    }
+
+    /// What `s` shows with a style, one piece per run.
+    fn styled(s: &str, is: fn(&Run) -> bool) -> String {
+        let runs = parse(s);
+        let pieces: Vec<&str> = runs.iter().filter(|r| r.kind != Kind::Marker && is(r)).map(|r| &s[r.range.clone()]).collect();
+        pieces.join("|")
+    }
+
+    #[test]
+    fn comparisons_are_not_highlights() {
+        for (s, want) in [
+            ("a == b && c == d", ""),
+            ("a === b && c === d", ""),
+            ("==========", ""),
+            ("==重点== 和 ==两个 词==", "重点|两个 词"),
+            ("前==重点==后", "重点"),
+            ("==typing ==", "typing "),
+            ("a == b, ==c==", "c"),
+            ("==**粗**体==", "粗|体"),
+        ] {
+            assert_eq!(styled(s, |r| r.highlight), want, "{s}");
+        }
+        assert!(parse_markup("a====b").spans[0].is_empty());
     }
 
     /// The tokens of `s` that stand for something.

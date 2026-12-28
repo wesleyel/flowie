@@ -2156,7 +2156,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_ime_rich_rendering_light_dark_pre_mid_post_keeps_markers_hidden_and_anchors_steady() {
+    fn headless_ime_inside_a_style_keeps_glyphs_and_anchors_steady_in_light_and_dark() {
         use flowie_app::outline::node_page::Target;
         use flowie_doc::utf16::to_utf16;
         use gpui::Bounds;
@@ -2223,7 +2223,8 @@ mod tests {
                         sess.ws.tree.set_text(bold_row, "**加粗🎉边界**");
                         sess.commit_structure(None, None, None, false, false, cx);
                     });
-                    np.start_edit(Target::Text(bold_row), "**加粗🎉边界**".len(), window, cx);
+                    // Inside the closing marker: composing there keeps the caret in the bold.
+                    np.start_edit(Target::Text(bold_row), "**加粗🎉边界".len(), window, cx);
                 });
             })
             .unwrap();
@@ -2240,7 +2241,7 @@ mod tests {
                     })
                 })
                 .unwrap();
-            assert_eq!(pre_disp_len, "加粗🎉边界".len(), "{theme}: `**` must stay hidden before IME");
+            assert_eq!(pre_disp_len, "**加粗🎉边界**".len(), "{theme}: the syntax at the caret shows");
 
             // Active IME composition (`nihao✨`) at the trailing bold boundary.
             hcx.update_window(state.any_win, |_, window, cx| {
@@ -2260,7 +2261,7 @@ mod tests {
                     })
                 })
                 .unwrap();
-            assert_eq!(mid_disp_len, "加粗🎉边界nihao✨".len(), "{theme}: `**` must stay hidden during IME");
+            assert_eq!(mid_disp_len, "**加粗🎉边界nihao✨**".len(), "{theme}: and stays while composing");
             assert!(
                 (comp_start.origin.x - caret_before.origin.x).abs() < px(0.5),
                 "{theme}: horizontal jump during IME: {:?} -> {:?}",
@@ -2284,13 +2285,13 @@ mod tests {
                     np.update(cx, |np, cx| {
                         let raw = np.edit_text(cx);
                         assert_eq!(raw, "**加粗🎉边界，世界✨**");
-                        let comma_u16 = to_utf16(&raw, "**加粗🎉边界**".len());
+                        let comma_u16 = to_utf16(&raw, "**加粗🎉边界".len());
                         let b = np.bounds_for_range(comma_u16..comma_u16, Bounds::default(), window, cx).unwrap();
                         (np.edit_map(cx).display_len(), b)
                     })
                 })
                 .unwrap();
-            assert_eq!(post_disp_len, "加粗🎉边界，世界✨".len(), "{theme}: `**` must stay hidden after IME commit");
+            assert_eq!(post_disp_len, "**加粗🎉边界，世界✨**".len(), "{theme}: and after the commit");
             assert!(
                 (post_comma.origin.x - caret_before.origin.x).abs() < px(0.5),
                 "{theme}: horizontal jump after IME commit: {:?} -> {:?}",
@@ -2299,7 +2300,7 @@ mod tests {
             );
 
             // Pixel-level check on the rendered bold prefix left of the caret/composition boundary:
-            // if `**` exposed or glyphs shifted horizontally, pixels inside `[x0, caret_x - 4px]` would diverge.
+            // if a marker folded or glyphs shifted horizontally, pixels inside `[x0, caret_x - 4px]` would diverge.
             if let (Some(im_pre), Some(im_mid), Some(im_post)) = (&img_before, &img_during, &img_after) {
                 let scale = 2.0f32;
                 let x_end = ((f32::from(caret_before.origin.x) - 4.0) * scale).floor().max(0.0) as u32;

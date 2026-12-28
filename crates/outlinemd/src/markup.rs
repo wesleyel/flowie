@@ -328,6 +328,13 @@ impl Span {
         std::iter::once(self.open.clone()).chain(self.close.clone())
     }
 
+    /// Whether an editor whose caret is at `at` (or composing text over it) shows this span as
+    /// typed. A caret right against the outside counts, so the syntax a key would delete is in
+    /// sight. Links never do: their address would push the rest of the line away.
+    pub fn is_revealed_by(&self, at: &Range<usize>) -> bool {
+        !matches!(self.kind, SpanKind::Link { .. }) && self.range.start <= at.end && at.start <= self.range.end
+    }
+
     /// Whether the span has nothing between its markers (`****`, `{red}{/}`).
     pub fn is_empty(&self) -> bool {
         self.markers().map(|m| m.len()).sum::<usize>() == self.range.len()

@@ -95,7 +95,7 @@ impl NodePage {
         } else if let Some(e) = &self.edit {
             if !e.sel.is_empty() {
                 let full = self.edit_text(cx);
-                let text = flowie_editor::rich_edit::copy_rich_range(&full, e.sel.clone(), self.edit_is_code(cx));
+                let text = flowie_editor::rich_edit::copy_revealed_range(&full, e.sel.clone(), self.edit_is_code(cx), e.reveal().as_ref());
                 if !text.is_empty() {
                     platform::host(cx).write_clipboard(ClipboardItem::new_string(text), cx);
                 }
@@ -145,7 +145,7 @@ impl NodePage {
     // Capture the destination, not the revision of the entire outline. An edit
     // to a different field should not cancel the paste. Borrow on recheck.
     fn paste_target<'a>(&self, cx: &'a App) -> Option<(PasteTarget, &'a str)> {
-        if self.reading_mode || self.is_composing() || self.math_bar.is_some() || self.capsule_panel.is_some() {
+        if self.reading_mode || self.is_composing() || self.capsule_panel.is_some() {
             return None;
         }
         let tree = &self.session.read(cx).ws.tree;

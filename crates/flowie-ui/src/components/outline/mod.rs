@@ -9,7 +9,7 @@ pub mod capsule;
 pub mod footer;
 pub mod header;
 pub mod inline;
-pub mod math_bar;
+pub mod math_preview;
 pub mod popover;
 pub mod rows;
 pub mod selection_toolbar;
@@ -786,26 +786,6 @@ pub fn outline_empty_display_row(height: f32, reading_mode: bool, placeholder: O
         .when(!reading_mode, |d| d.cursor_text())
         .when(reading_mode, |d| d.cursor_default())
         .children(placeholder)
-}
-
-pub fn outline_math_preview_strip(theme: &Theme, items: Vec<AnyElement>) -> Div {
-    div()
-        .mt(px(2.))
-        .mb(px(2.))
-        .px_2()
-        .py(px(4.))
-        .rounded(theme.radius.md)
-        .bg(theme.colors.code_bg)
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_4()
-        .children(items)
-}
-
-/// Single formula + optional warning badge entry inside [`outline_math_preview_strip`].
-pub fn outline_math_preview_item(math_el: AnyElement, badge: Option<AnyElement>) -> Div {
-    div().flex().items_center().gap(px(4.)).child(math_el).children(badge)
 }
 
 /// Display-mode math row (`$$...$$`) aligned according to [`MathAlign`], with an optional

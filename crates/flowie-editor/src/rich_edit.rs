@@ -1,8 +1,8 @@
-//! Rich-text edit, copy, formatting, and split mapping over hidden inline markup.
+//! Rich-text edit, copy, formatting, and split mapping over inline markup.
 //!
-//! When inline syntax markers (`**`, `*`, `_`, `~~`, `==`, `{color}…{/}`, `` ` ``,
-//! `[…](url)`, `\`) stay hidden during editing, raw byte selections and deletions
-//! can straddle one side of a paired span or empty a span's visible content.
+//! Editors show inline syntax (`**`, `*`, `_`, `~~`, `==`, `{color}…{/}`, `` ` ``, `\`) only
+//! around the caret. What is shown is edited as typed. Where it is hidden, raw byte selections and
+//! deletions can straddle one side of a paired span or empty a span's visible content.
 //! These GPUI-free helpers preserve underlying Markdown data and keep paired
 //! markers balanced across edits, clipboard copy, format toggling, and line splits.
 
@@ -75,10 +75,60 @@ fn snap_point_out_of_hidden(raw: &str, pos: usize, spans: &[&Span]) -> usize {
 /// Replace `range` in `old` with `new`, keeping hidden inline markup balanced and removing
 /// wrapper markers whose entire visible content was deleted.
 pub fn apply_rich_edit(old: &str, range: Range<usize>, new: &str, code: bool) -> RichTextEdit {
-    apply_rich_edit_with_reopened(old, range, new, code).0
+    apply_rich_edit_with_reopened(old, range, new, code, None).0
 }
 
-fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code: bool) -> (RichTextEdit, usize) {
+/// [`apply_rich_edit`] where the syntax touching `reveal` is in sight: an edit inside it goes
+/// character by character. The two halves of a color still go together, since half of `{red}`
+/// means nothing.
+pub fn apply_revealed_edit(old: &str, range: Range<usize>, new: &str, code: bool, reveal: Option<&Range<usize>>) -> RichTextEdit {
+    if let (Some(at), true, false) = (reveal, new.is_empty(), code) {
+        if let Some(edit) = drop_whole_marker(old, &range, at) {
+            return edit;
+        }
+    }
+    apply_rich_edit_with_reopened(old, range, new, code, reveal).0
+}
+
+fn is_color_span(raw: &str, span: &Span) -> bool {
+    span.kind == SpanKind::Style && raw[span.open.clone()].starts_with('{')
+}
+
+/// Deleting part of a visible color marker takes the color off; deleting part of a pair with
+/// nothing in it (`**|**`) takes the pair.
+fn drop_whole_marker(raw: &str, range: &Range<usize>, reveal: &Range<usize>) -> Option<RichTextEdit> {
+    if range.is_empty() || !has_potential_markup(raw) {
+        return None;
+    }
+    let parsed = markup::parse_markup(raw);
+    // An empty formula or code is not a span yet.
+    let at = range.end;
+    if reveal.end == at && !parsed.spans.iter().any(|sp| sp.range.start == at || sp.range.end == at) {
+        let pair = ["$$", "$", "`"].into_iter().find(|d| raw[..at].ends_with(d) && raw[at..].starts_with(d));
+        if let Some(d) = pair {
+            let start = at - d.len();
+            return Some(RichTextEdit { text: [&raw[..start], &raw[at + d.len()..]].concat(), inserted_range: start..start });
+        }
+    }
+    let span = parsed.spans.iter().find(|sp| {
+        sp.kind == SpanKind::Style
+            && sp.is_revealed_by(reveal)
+            && (is_color_span(raw, sp) || sp.is_empty())
+            && sp.markers().any(|m| m.start <= range.start && range.end <= m.end)
+    })?;
+    let close = span.close.clone()?;
+    let text = [&raw[..span.open.start], &raw[span.open.end..close.start], &raw[close.end..]].concat();
+    let at = if range.start < span.open.end { span.open.start } else { close.start - span.open.len() };
+    Some(RichTextEdit { text, inserted_range: at..at })
+}
+
+fn apply_rich_edit_with_reopened(
+    old: &str,
+    range: Range<usize>,
+    new: &str,
+    code: bool,
+    reveal: Option<&Range<usize>>,
+) -> (RichTextEdit, usize) {
     let mut s = old.floor_char_boundary(range.start.min(old.len()));
     let mut e = old.floor_char_boundary(range.end.min(old.len())).max(s);
 
@@ -95,7 +145,9 @@ fn apply_rich_edit_with_reopened(old: &str, range: Range<usize>, new: &str, code
     }
 
     let parsed = markup::parse_markup(old);
-    let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_edit_span(old, sp)).collect();
+    let in_sight =
+        |sp: &Span| reveal.is_some_and(|at| sp.is_revealed_by(at)) && sp.range.start <= s && e <= sp.range.end && !is_color_span(old, sp);
+    let spans: Vec<&Span> = parsed.spans.iter().filter(|sp| is_edit_span(old, sp) && !in_sight(sp)).collect();
 
     if s == e {
         let pos = snap_point_out_of_hidden(old, s, &spans);
@@ -233,6 +285,25 @@ pub fn copy_rich_range(raw: &str, range: Range<usize>, code: bool) -> String {
         return head_trimmed;
     }
     apply_rich_edit(&head_trimmed, 0..s_clamped, "", false).text
+}
+
+/// [`copy_rich_range`] for a selection made where the syntax touching `reveal` shows: part of a
+/// formula's source is text like any other.
+pub fn copy_revealed_range(raw: &str, range: Range<usize>, code: bool, reveal: Option<&Range<usize>>) -> String {
+    let part_of_source = !code
+        && raw.contains('$')
+        && reveal.is_some_and(|at| {
+            markup::parse_markup(raw).spans.iter().any(|sp| {
+                matches!(sp.kind, SpanKind::Math { .. })
+                    && sp.is_revealed_by(at)
+                    && sp.range.start <= range.start
+                    && range.end <= sp.range.end
+            })
+        });
+    match raw.get(range.clone()).filter(|_| part_of_source) {
+        Some(source) => source.to_string(),
+        None => copy_rich_range(raw, range, code),
+    }
 }
 
 /// Normalize a selection before applying `recolor` so half-selected style delimiters do not
@@ -605,18 +676,6 @@ pub fn clear_styles(raw: &str, sel: Range<usize>) -> (String, Range<usize>) {
 
 fn span_matches(raw: &str, span: &Span, open: &str) -> bool {
     span.close.is_some() && (&raw[span.open.clone()] == open || (open == "*" && &raw[span.open.clone()] == "_"))
-}
-
-/// Where a space typed at the end of italic text goes: past the closing marker, because `*a *`
-/// is not italic and would show its asterisks until the next letter.
-pub fn italic_space_exit(raw: &str, pos: usize) -> Option<usize> {
-    if !raw.contains(['*', '_']) {
-        return None;
-    }
-    markup::parse_markup(raw).spans.iter().find_map(|sp| {
-        let close = sp.close.as_ref()?;
-        (is_folded_rich_span(sp) && close.start == pos && span_matches_delims(raw, sp, "*", "*")).then_some(close.end)
-    })
 }
 
 /// The offset just past the style that ends where the formatted text `sel` ends.
@@ -1040,7 +1099,7 @@ pub fn prepare_rich_split(raw: &str, sel: Range<usize>) -> RichSplit {
     }
 
     let head = copy_rich_range(&clean, 0..at, false);
-    let (tail_edit, tail_caret) = apply_rich_edit_with_reopened(&clean, 0..at, "", false);
+    let (tail_edit, tail_caret) = apply_rich_edit_with_reopened(&clean, 0..at, "", false, None);
     RichSplit::Middle { head, tail: tail_edit.text, tail_caret }
 }
 
@@ -1052,6 +1111,42 @@ mod tests {
     const ITALIC: StyleMarkers = ("*", "*");
     const MARK: StyleMarkers = ("==", "==");
     const CODE: StyleMarkers = ("`", "`");
+
+    #[test]
+    fn syntax_in_sight_is_edited_as_typed() {
+        for (raw, range, new, text, caret) in [
+            // Characters of the markers are characters.
+            ("a **b** c", 6..7, "", "a **b* c", 6),
+            ("$x$", 2..3, "", "$x", 2),
+            ("**b**", 4..5, "", "**b*", 4),
+            // Typing outside a visible marker stays outside.
+            ("**b**", 5..5, "x", "**b**x", 6),
+            ("**b**", 3..3, "x", "**bx**", 4),
+            ("**b**", 0..0, "x", "x**b**", 1),
+            ("`c`", 3..3, "x", "`c`x", 4),
+            // The last letter leaves the pair for the next one; Backspace there takes the pair.
+            ("**b**", 2..3, "", "****", 2),
+            ("a ****", 3..4, "", "a ", 2),
+            ("$$", 0..1, "", "", 0),
+            ("a $$$$ b", 3..4, "", "a  b", 2),
+            ("``", 0..1, "", "", 0),
+            ("$x$$y$", 2..3, "", "$x$y$", 2),
+            // A color comes off whole from either end, and never stays empty.
+            ("{red}b{/} c", 8..9, "", "b c", 1),
+            ("{red}b{/} c", 4..5, "", "b c", 0),
+            ("{red}b{/}", 5..6, "", "", 0),
+            // An edit across several styles keeps each one whole.
+            ("**ab** *cd*", 3..9, "x", "**a**x*d*", 6),
+        ] {
+            let caret_before = if new.is_empty() { range.end } else { range.start };
+            let edit = apply_revealed_edit(raw, range.clone(), new, false, Some(&(caret_before..caret_before)));
+            assert_eq!((edit.text.as_str(), edit.inserted_range.end), (text, caret), "{raw:?} {range:?} {new:?}");
+        }
+        // Out of sight the markers follow the text they wrap.
+        assert_eq!(apply_revealed_edit("**b** c", 2..3, "", false, Some(&(7..7))).text, " c");
+        assert_eq!(copy_revealed_range("a $x+y$ b", 3..5, false, Some(&(4..4))), "x+");
+        assert_eq!(copy_revealed_range("a $x+y$ b", 0..5, false, Some(&(0..0))), copy_rich_range("a $x+y$ b", 0..5, false));
+    }
 
     #[test]
     fn caret_toggle_steps_over_hidden_markers_or_waits_for_text() {
@@ -1093,8 +1188,6 @@ mod tests {
             let edit = insert_styled(raw, pos, new, styles);
             assert_eq!((edit.text.as_str(), edit.inserted_range.end), (text, caret), "{raw:?} + {new:?}");
         }
-        assert_eq!(italic_space_exit("*ab*", 3), Some(4));
-        assert_eq!(italic_space_exit("**ab**", 4), None);
         assert_eq!(style_exit("a **b** c", &(4..5)), Some(7));
         assert_eq!(style_exit("**a**b**c**", &(5..6)), None);
     }
@@ -1173,7 +1266,7 @@ mod tests {
                 for new in ["中😀", "zhong", "$", ""] {
                     let mut expected = raw.to_owned();
                     expected.insert_str(at, new);
-                    let (edit, reopened) = apply_rich_edit_with_reopened(raw, at..at, new, false);
+                    let (edit, reopened) = apply_rich_edit_with_reopened(raw, at..at, new, false, None);
                     assert_eq!(edit.text, expected);
                     assert_eq!(edit.inserted_range, at..at + new.len());
                     assert_eq!(reopened, 0);

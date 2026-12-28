@@ -14,8 +14,8 @@ use gpui::{
 use crate::page::{note_metrics, row_metrics_with, FormatMenuAllowsFormatting, PageEvent};
 use flowie_ui::components::outline::popover::math_warning_badge_size;
 use flowie_ui::components::outline::{
-    outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_plain_editor, outline_row_ink,
-    OutlinePlainEditorProps,
+    outline_display_math_row, outline_editor_frame, outline_editor_placeholder, outline_empty_display_row, outline_plain_editor,
+    outline_row_ink, OutlinePlainEditorProps,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
@@ -117,22 +117,20 @@ impl NodePage {
         let capture_placeholder = || outline_editor_placeholder(&theme, t!("quick_capture.placeholder").into());
 
         if editing_sel.is_some() {
-            let display_sel = self.edit.as_ref().filter(|e| e.target == target).map(super::Edit::display_sel).unwrap_or_default();
-            let panel_open_here = self
-                .capsule_panel
-                .as_ref()
-                .is_some_and(|p| p.capsule.target == target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
-                || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target);
-            let live_math = self.live_math_preview(cx).filter(|_| self.math_bar.as_ref().is_some_and(|b| b.capsule.target == target));
-            let folded_sel = (raw.len() + 1)..(raw.len() + 1);
-            let build_sel = if panel_open_here { &folded_sel } else { &display_sel };
-            let rich::EditView { mut pieces, map, .. } = rich::build_edit_with_math(&raw, build_sel, &style, live_math.as_ref());
+            let (sel, reveal) = match self.edit.as_mut().filter(|e| e.target == target) {
+                Some(e) => {
+                    e.note_rest();
+                    (e.sel.clone(), e.reveal())
+                }
+                None => Default::default(),
+            };
+            let rich::EditView { mut pieces, map, math } = rich::build_edit(&raw, &sel, reveal.as_ref(), &style);
             if is_journal_date_title {
                 strip_journal_title_date_pill(&mut pieces, color, terms.is_empty(), theme.colors.search_hit);
             }
             if let Some(e) = self.edit.as_mut() {
                 let preedit_rev = e.preedit.as_ref().map_or(0, |p| p.rev);
-                e.cached_map = (!panel_open_here).then(|| (revision, preedit_rev, display_sel, code, map.clone()));
+                e.cached_map = Some((revision, preedit_rev, reveal, code, map.clone()));
             }
             let has_folded_math = pieces.iter().any(|p| matches!(p, Piece::Math { .. }));
             let has_pills = pieces.iter().any(|p| matches!(p, Piece::Text { pills, .. } if !pills.is_empty()));
@@ -169,7 +167,7 @@ impl NodePage {
                     .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
                     .child(editor)
                     .into_any_element(),
-                None,
+                self.display_math_results(&raw, &math, math_align, font_size, color, cx),
             )
             .into_any_element();
         }
@@ -322,7 +320,7 @@ impl NodePage {
                         }
                         let cap = this.capsule_for_raw(target, math, cx);
                         if let Some(cap) = cap.filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
-                            this.open_math_context_menu(cap, ev.position, false, cx);
+                            this.open_math_context_menu(cap, ev.position, cx);
                             cx.stop_propagation();
                         }
                         return;
@@ -336,6 +334,42 @@ impl NodePage {
             )
             .child(text)
             .into_any_element()
+    }
+
+    /// The results of display formulas shown as source, in the page under it.
+    fn display_math_results(
+        &self,
+        raw: &str,
+        math: &[rich::RevealedMath],
+        align: flowie_ui::config::MathAlign,
+        font_size: f32,
+        color: Hsla,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let rows: Vec<AnyElement> = math
+            .iter()
+            .filter(|m| m.display)
+            .map(|m| {
+                let source = &raw[m.source.clone()];
+                let layout = rich::layout_math_tolerant(source, true).ok().map(|laid| laid.layout);
+                let result = layout.map_or_else(
+                    || div().into_any_element(),
+                    |layout| {
+                        mathglyph::math(source.to_string(), true)
+                            .font_size(px(font_size * rich::MATH_SCALE))
+                            .color(color)
+                            .with_layout(Ok(layout))
+                            .into_any_element()
+                    },
+                );
+                let fault = self
+                    .math_fault(source, true)
+                    .map(|text| div().text_size(theme.font_size.caption).text_color(theme.colors.danger).child(text).into_any_element());
+                outline_display_math_row(("edit-display-math", m.range.start), align, result, fault).into_any_element()
+            })
+            .collect();
+        (!rows.is_empty()).then(|| div().w_full().children(rows).into_any_element())
     }
 
     /// The warning after each formula in `pieces` that needed repair, by the raw offset the
@@ -412,15 +446,6 @@ impl NodePage {
             window.focus(&self.focus, cx);
             return;
         }
-        if ev.click_count == 1 {
-            if let Some(cap) = raw_hit
-                .and_then(|hit| self.capsule_for_raw(target, hit, cx))
-                .filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
-            {
-                self.open_math_bar(cap, window, cx);
-                return;
-            }
-        }
         self.begin_edit(target, raw_ix, false, cx);
         window.focus(&self.focus, cx);
         let text = self.edit_text(cx);
@@ -459,8 +484,11 @@ impl NodePage {
                         return;
                     }
                     let cap = this.capsule_at_edit_point(ev.position, cx);
-                    // Highlights and code are plain text to a click; Option-click still selects them whole.
-                    if let Some(cap) = cap.filter(|c| !ev.modifiers.shift && (ev.modifiers.alt || !c.kind.is_styled_text())) {
+                    // Highlights, code and formulas are plain text to a click; Option-click still selects them whole.
+                    let as_text = |c: &super::capsule::CapsuleSpan| {
+                        c.kind.is_styled_text() || matches!(c.kind, super::capsule::CapsuleKind::Math { .. })
+                    };
+                    if let Some(cap) = cap.filter(|c| !ev.modifiers.shift && (ev.modifiers.alt || !as_text(c))) {
                         if ev.modifiers.alt {
                             this.commit_composition(cx);
                             this.popover_hover_at(None, ev.position, cx);
@@ -486,14 +514,9 @@ impl NodePage {
                             cx.notify();
                             return;
                         }
-                        // Clicking any rendered capsule while editing opens its inline popover or bottom math bar.
                         this.commit_composition(cx);
                         this.popover_hover_at(None, ev.position, cx);
-                        if matches!(cap.kind, super::capsule::CapsuleKind::Math { .. }) {
-                            this.open_math_bar(cap, window, cx);
-                        } else {
-                            this.open_capsule_panel(cap, ev.position, window, cx);
-                        }
+                        this.open_capsule_panel(cap, ev.position, window, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -542,11 +565,16 @@ impl NodePage {
                     if let Some(cap) =
                         this.capsule_at_edit_point(ev.position, cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. }))
                     {
-                        let same_bar =
-                            this.math_bar.as_ref().is_some_and(|b| b.capsule.target == cap.target && b.capsule.raw_range == cap.raw_range);
-                        if same_bar || this.try_dismiss_capsule_panel(window, cx) {
-                            this.open_math_context_menu(cap, ev.position, same_bar, cx);
+                        // A selection inside the source keeps its own menu.
+                        let selecting = this.edit.as_ref().is_some_and(|e| !e.sel.is_empty() && e.sel != cap.raw_range);
+                        if !selecting && this.try_dismiss_capsule_panel(window, cx) {
+                            this.open_math_context_menu(cap, ev.position, cx);
                         }
+                        if !selecting {
+                            return;
+                        }
+                    }
+                    if this.capsule_panel.is_some() && !this.try_dismiss_capsule_panel(window, cx) {
                         return;
                     }
                     if !this.try_dismiss_capsule_panel(window, cx) {
@@ -583,7 +611,7 @@ impl NodePage {
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 let selecting = this.edit.as_ref().is_some_and(|e| e.selecting_with_mouse);
                 if !selecting {
-                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() && this.math_bar.is_none() {
+                    let hover_id = if this.inline.is_none() && this.capsule_panel.is_none() {
                         match this.capsule_at_edit_point(ev.position, cx) {
                             Some(super::capsule::CapsuleSpan {
                                 kind: super::capsule::CapsuleKind::InternalLink { target, .. }, ..
@@ -656,11 +684,10 @@ impl NodePage {
         let panel_open_here = self
             .capsule_panel
             .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
-            || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == edit.target);
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
         let sel = if panel_open_here { 0..0 } else { map.to_display(edit.sel.start)..map.to_display(edit.sel.end) };
         let caret = map.to_display(edit.caret());
-        let caret_foot = self.caret_foot(&map, cx);
+        let caret_foot = self.caret_foot(cx);
         let marked = edit.marked.as_ref().map(|m| map.to_display(m.start)..map.to_display(m.end));
         let typewriter = self.config.read(cx).config().typewriter_mode;
         let reveal_caret = self.reveal_input_caret && !typewriter;
@@ -681,7 +708,7 @@ impl NodePage {
                 reveal_caret,
             },
             move |layout, bounds, caret_center_y, window, cx| {
-                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, cx| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
                     let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
@@ -693,7 +720,7 @@ impl NodePage {
                         e.bounds = Some(bounds);
                         refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
-                    (reveal, refresh_toolbar)
+                    (reveal, refresh_toolbar | this.math_preview_moved(cx))
                 });
                 if refresh_toolbar {
                     let target = entity.clone();
@@ -737,8 +764,7 @@ impl NodePage {
         let panel_open_here = self
             .capsule_panel
             .as_ref()
-            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
-            || self.math_bar.as_ref().is_some_and(|b| b.capsule.target == edit.target);
+            .is_some_and(|p| p.capsule.target == edit.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }));
         let sel_raw = if panel_open_here { 0..0 } else { edit.sel.clone() };
         let marked_raw = edit.marked.clone();
         let caret_raw = edit.caret();
@@ -749,8 +775,7 @@ impl NodePage {
         let show_caret = sel_raw.is_empty() && focused;
         let map_for_paint = map.clone();
         let layout_map = map.clone();
-        let active_math = self.active_math_ring(cx);
-        let caret_foot = self.caret_foot(&map, cx);
+        let caret_foot = self.caret_foot(cx);
         let mut el = SegmentedText::new(
             pieces,
             map,
@@ -770,7 +795,7 @@ impl NodePage {
             autoscroll,
             move |seg, bounds, window, cx| {
                 let caret_center_y = seg.position_for_raw(caret_raw, &map_for_paint).map(|(pt, lh)| pt.y + lh * 0.5);
-                let (reveal, refresh_toolbar) = entity.update(cx, |this, _| {
+                let (reveal, refresh_toolbar) = entity.update(cx, |this, cx| {
                     let reveal = std::mem::take(&mut this.reveal_input_caret);
                     let mut refresh_toolbar = false;
                     if let Some(e) = this.edit.as_mut() {
@@ -782,7 +807,7 @@ impl NodePage {
                         e.bounds = Some(bounds);
                         refresh_toolbar = changed && !e.selecting_with_mouse && this.selection_toolbar.is_shown_for(e);
                     }
-                    (reveal, refresh_toolbar)
+                    (reveal, refresh_toolbar | this.math_preview_moved(cx))
                 });
                 if refresh_toolbar {
                     let target = entity.clone();
@@ -803,9 +828,6 @@ impl NodePage {
             },
         );
         el = el.with_caret_foot(caret_foot).with_badges(math_warning_badge_size(&cx.theme()), badges);
-        if let Some((range, border, bg)) = active_math {
-            el = el.with_active_math(range, border, bg);
-        }
         el.into_any_element()
     }
 
@@ -875,15 +897,16 @@ impl EntityInputHandler for NodePage {
     fn set_selected_text_range(&mut self, range_utf16: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
         // System selection gestures move the browser's input mirror without a
         // key or mouse event. GPUI has already mapped this range to the document.
-        if self.reading_mode || self.edit.is_none() || self.math_bar.is_some() || self.is_composing() {
+        if self.reading_mode || self.edit.is_none() || self.is_composing() {
             return;
         }
         let range = self.range_from_utf16(&range_utf16, cx);
-        let map = self.ensure_edit_map(cx);
         let selection = if range.is_empty() {
-            let caret = map.settle(map.snap_nearest(range.start));
+            let caret = self.ensure_edit_map(cx).snap_nearest(range.start);
+            let caret = self.settled_caret(caret, cx);
             caret..caret
         } else {
+            let map = self.ensure_edit_map(cx);
             // A text-system selection must not split a link, formula or hidden syntax.
             map.snap(range.start, false)..map.snap(range.end, true)
         };
@@ -923,10 +946,6 @@ impl EntityInputHandler for NodePage {
         if self.reading_mode {
             return;
         }
-        if self.math_bar.is_some() {
-            self.forward_text_to_math_bar(text, window, cx);
-            return;
-        }
         let Some(e) = self.edit.as_ref() else { return };
         let range = match &e.ime_reset {
             Some(ImeReset::Retargeted) => return,
@@ -936,8 +955,7 @@ impl EntityInputHandler for NodePage {
         if range_utf16.is_none() && self.format_bar_key(text, window, cx) {
             return;
         }
-        if text == "$" && self.should_trigger_math_bar_on_dollar(range_utf16.as_ref(), &range, cx) {
-            self.open_new_math_bar(false, range.start..range.start, String::new(), true, window, cx);
+        if text == "$" && range.is_empty() && self.type_dollar(range.start, cx) {
             return;
         }
         self.replace_edit_text(range, text, false, cx);
@@ -952,10 +970,6 @@ impl EntityInputHandler for NodePage {
         cx: &mut Context<Self>,
     ) {
         if self.reading_mode {
-            return;
-        }
-        if self.math_bar.is_some() {
-            self.forward_mark_to_math_bar(new_text, new_selected_range_utf16, window, cx);
             return;
         }
         let Some(edit) = self.edit.as_ref() else { return };

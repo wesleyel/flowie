@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `markup::Span::is_revealed_by`: whether an editor with its caret at a place shows a span as typed.
 - `outlinemd::markup`: domain-free inline markup parser (`parse`, `parse_markup`, `Markup`, `Run`, `Kind`, `Span`, `SpanKind`, `COLORS`, `is_tag_char`, `internal_link_id`, `date_len`, `plain_text`, `plain_text_cow`, `plain_text_range`) and case-insensitive substring highlight matcher (`find_highlights`), extracted from `flowie-core`.
 
 ## [0.1.0] - 2026-12-08

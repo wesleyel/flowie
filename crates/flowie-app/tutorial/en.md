@@ -39,10 +39,10 @@
         - I'm the original — edit me and watch the copy update  [id:mirror]
         -  [mirror:mirror]
     - ## Lab 4: Rich formatting, math, blocks & images  [collapsed]
-      - Styled text stays rendered while you click, select, and edit: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~ ({{key:strikethrough}}), `code` ({{key:code}}), ==highlight== ({{key:highlight}}), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
+      - Put the cursor in styled text to see its symbols, and leave to tuck them away: **bold** ({{key:bold}}), *italic* ({{key:italic}}), ~~strike~~ ({{key:strikethrough}}), `code` ({{key:code}}), ==highlight== ({{key:highlight}}), and {red}red{/} {orange}orange{/} {yellow}yellow{/} {green}green{/} {blue}blue{/} {purple}purple{/} {gray}gray{/}
       - Press a format key before typing to style what comes next, and press it again to stop. A small foot on the caret means the next letter takes the style beside it
       - Press {{key:format-bar}} for the format bar, then 1–7 for a text color, 0 for none, ⌫ to clear the formatting or Enter for the last color
-      - Native LaTeX math: formulas render live in place inside the bullet as atomic capsules — type `$` (or a second `$` for display math), click $e^{i\pi}+1=0$ or the display formula below, or drag-select a formula to edit LaTeX in the compact bar right below it (Tab jumps between brackets) while seeing it update live with a subtle outline. Press Enter to confirm and continue typing right after the capsule, or right-click to copy or convert to plain text (escaped `\$` and prices like `$5` stay literal):
+      - Native LaTeX math: put the cursor in $e^{i\pi}+1=0$ and edit its source in place, with the result floating below; press Esc to hide the result. Type `$x^2$` for a formula in a sentence, or `$$` for one on its own line. Tab jumps between brackets, Enter starts a new line, and a right-click copies the formula (escaped `\$` and prices like `$5` stay literal):
         - $$\int_0^1 x^2\,dx = \frac{1}{3}$$
       - Block types (try / at a bullet's start):
         - Plain paragraph without a bullet dot  [kind:paragraph]

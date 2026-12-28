@@ -949,8 +949,7 @@ impl NodePage {
                             let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
                             if matches!((open, close), ("$", "$") | ("$$", "$$")) {
                                 self.replace_edit_text_sealed(replace_range, "", None, false, cx);
-                                let caret = self.edit.as_ref().map_or(0, |e| e.caret());
-                                self.open_new_math_bar(open == "$$", caret..caret, String::new(), false, window, cx);
+                                self.math_at_selection(open == "$$", window, cx);
                             } else {
                                 let pos = replace_range.start + open.len();
                                 self.replace_edit_text_sealed(replace_range, &format!("{open}{close}"), Some(pos..pos), false, cx);

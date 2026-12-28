@@ -980,7 +980,6 @@
     "copied": "Copied",
     "reset_title": "Use page title",
     "search_page": "Search pages…",
-    "math_placeholder": "LaTeX, e.g. x^2 + y^2",
     "field": {
       "label": "Text",
       "target": "Target",
@@ -1003,7 +1002,6 @@
       "copy_code": "Copy as code",
       "copy_latex": "Copy LaTeX",
       "copy_formula": "Copy with $",
-      "literal_dollar": "Keep literal $",
       "copy_text": "Copy",
       "unlink": "Unlink",
       "remove_highlight": "Remove highlight",
@@ -1022,7 +1020,6 @@
       "target_not_found": "No matching page",
       "backtick": "Inline code can't contain a backtick",
       "stale": "Content changed. Copy your draft, press Esc and reopen the editor.",
-      "formula_stale": "Text changed. Copy your formula, press Esc and reopen the editor.",
       "formula_empty": "Enter a LaTeX formula",
       "formula_inline_delim": "Inline math can't contain unescaped $ or end with \\",
       "formula_display_delim": "Display math can't contain $$ or end with $"

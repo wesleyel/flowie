@@ -8,9 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    fill, point, px, quad, size, AnyElement, App, AvailableSpace, BorderStyle, Bounds, Corners, Edges, Element, ElementId, Font,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign,
-    TextRun, Window,
+    fill, point, px, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
 };
 use mathglyph::MathLayout;
 
@@ -72,7 +71,6 @@ enum LineSeg {
         x: Pixels,
         width: Pixels,
         paint_offset: Point<Pixels>,
-        box_height: Pixels,
         font_size: Pixels,
         laid: Result<Option<Arc<MathLayout>>, ShapedLine>,
         raw_range: Range<usize>,
@@ -465,11 +463,10 @@ impl SegmentedLayout {
                     PendingSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills } => {
                         LineSeg::Text { x, left_pad, right_pad, width, shaped, disp_range, raw_map, raw_range, pills }
                     }
-                    PendingSeg::InlineMath { x, width, ascent, depth, font_size, laid, raw_range } => LineSeg::Math {
+                    PendingSeg::InlineMath { x, width, ascent, font_size, laid, raw_range, .. } => LineSeg::Math {
                         x,
                         width,
                         paint_offset: point(x + px(1.), *cur_y + baseline_y - ascent),
-                        box_height: ascent + depth,
                         font_size,
                         laid,
                         raw_range,
@@ -516,7 +513,6 @@ impl SegmentedLayout {
                             x,
                             width: *math_width,
                             paint_offset: point(x, cur_y + px(4.)),
-                            box_height: (*height - px(8.)).max(line_height * 0.8),
                             font_size: *font_size,
                             laid: laid.clone(),
                             raw_range: raw_range.clone(),
@@ -1000,20 +996,6 @@ impl SegmentedLayout {
         })
     }
 
-    pub fn math_anchor_bounds(&self, raw_start: usize) -> Option<(Pixels, Pixels, Pixels)> {
-        let bounds = self.bounds.get();
-        for line in &self.lines {
-            for seg in &line.segs {
-                if let LineSeg::Math { x, raw_range, .. } = seg {
-                    if raw_range.start == raw_start {
-                        return Some((bounds.origin.x + *x, bounds.origin.y + line.y, bounds.origin.y + line.y + line.height));
-                    }
-                }
-            }
-        }
-        None
-    }
-
     pub fn link_at_point(&self, p: Point<Pixels>, map: &EditMap) -> Option<Range<usize>> {
         let bounds = self.bounds.get();
         if p.y < bounds.top() || p.y > bounds.bottom() {
@@ -1125,7 +1107,6 @@ pub struct SegmentedText {
     sel_color: Hsla,
     show_caret: bool,
     autoscroll: bool,
-    active_math: Option<(Range<usize>, Hsla, Hsla)>,
     caret_foot: CaretFoot,
     badges: Badges,
     on_painted: Option<OnPainted>,
@@ -1169,7 +1150,6 @@ impl SegmentedText {
             sel_color,
             show_caret,
             autoscroll,
-            active_math: None,
             caret_foot: CaretFoot::None,
             badges: Badges::default(),
             on_painted: Some(Box::new(on_painted)),
@@ -1221,12 +1201,6 @@ impl SegmentedText {
     /// Pass the same ones at rest and while editing, or the text after a formula moves.
     pub fn with_badges(mut self, size: Size<Pixels>, badges: Vec<(usize, AnyElement)>) -> Self {
         self.badges = Badges { size, items: badges };
-        self
-    }
-
-    /// Draw a subtle focus outline around the math capsule currently edited in the bottom bar.
-    pub fn with_active_math(mut self, raw_range: Range<usize>, border: Hsla, bg: Hsla) -> Self {
-        self.active_math = Some((raw_range, border, bg));
         self
     }
 
@@ -1381,39 +1355,13 @@ impl Element for SegmentedText {
                         let _ = shaped.paint_background(origin, lh, TextAlign::Left, None, window, cx);
                         let _ = shaped.paint(origin, lh, TextAlign::Left, None, window, cx);
                     }
-                    LineSeg::Math { x, width, paint_offset, box_height, font_size, laid, raw_range, display } => {
-                        if let Some((active_range, border, bg)) = &self.active_math {
-                            if raw_range == active_range {
-                                let (pad_x, top, h) = if *display {
-                                    (px(6.), bounds.origin.y + line.y + px(1.), (line.height - px(2.)).max(px(16.)))
-                                } else {
-                                    let math_top = bounds.origin.y + paint_offset.y;
-                                    let math_bottom = math_top + *box_height;
-                                    let line_top = bounds.origin.y + line.y + line.text_y_offset;
-                                    let line_bottom = line_top + lh;
-                                    let top = math_top.min(line_top) - px(1.);
-                                    let bottom = math_bottom.max(line_bottom) + px(1.);
-                                    (px(3.), top, (bottom - top).max(px(16.)))
-                                };
-                                let ring = Bounds::new(point(bounds.origin.x + *x - pad_x, top), size(*width + pad_x * 2., h));
-                                window.paint_quad(quad(
-                                    ring,
-                                    Corners::all(self.pill_radius),
-                                    *bg,
-                                    Edges::all(px(1.25)),
-                                    *border,
-                                    BorderStyle::Solid,
-                                ));
-                            }
+                    LineSeg::Math { paint_offset, font_size, laid, .. } => match laid {
+                        Ok(Some(laid)) => mathglyph::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window),
+                        Ok(None) => {}
+                        Err(shaped) => {
+                            let _ = shaped.paint(bounds.origin + *paint_offset, *font_size, TextAlign::Left, None, window, cx);
                         }
-                        match laid {
-                            Ok(Some(laid)) => mathglyph::paint(laid, bounds.origin + *paint_offset, *font_size, self.text_color, window),
-                            Ok(None) => {}
-                            Err(shaped) => {
-                                let _ = shaped.paint(bounds.origin + *paint_offset, *font_size, TextAlign::Left, None, window, cx);
-                            }
-                        }
-                    }
+                    },
                 }
             }
         }
@@ -1496,7 +1444,7 @@ mod tests {
             for raw in cases {
                 for (edit, wrap_width) in [(false, None), (true, None), (true, Some(px(95.)))] {
                     let (pieces, map) = if edit {
-                        let ev = rich::build_edit(raw, &(0..0), &style);
+                        let ev = rich::build_edit(raw, &(0..0), None, &style);
                         (ev.pieces, ev.map)
                     } else {
                         rich::build_display(raw, &style)
@@ -1592,7 +1540,7 @@ mod tests {
         for raw in [cjk, pills, math] {
             cx.update(|window, _| {
                 // The caret is at the end, out of every marker, so nothing is unfolded.
-                let edit = rich::build_edit(raw, &(raw.len()..raw.len()), &style);
+                let edit = rich::build_edit(raw, &(raw.len()..raw.len()), None, &style);
                 let rest = rich::build_display(raw, &style);
                 let badges = |pieces: &[Piece]| Badges {
                     size: gpui::size(px(18.), px(16.)),
@@ -1667,7 +1615,7 @@ mod tests {
             let dot = raw.find('。').unwrap();
             let prev = raw.find('丁').unwrap();
             cx.update(|window, _| {
-                let edit = rich::build_edit(raw, &(dot..dot), &style);
+                let edit = rich::build_edit(raw, &(dot..dot), None, &style);
                 for (pieces, map) in [rich::build_display(raw, &style), (edit.pieces, edit.map)] {
                     let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), &Badges::default(), window);
                     let layout =
@@ -1708,7 +1656,7 @@ mod tests {
         let raw = "hello **world** #tag **secondline**";
 
         cx.update(|window, _| {
-            let ev = rich::build_edit(raw, &(0..0), &style);
+            let ev = rich::build_edit(raw, &(0..0), None, &style);
             let pre = build_pre_items(&ev.pieces, &ev.map, &font, font_size, line_height, &Badges::default(), window);
             let layout = Rc::new(SegmentedLayout::build(
                 &pre,
@@ -1763,7 +1711,7 @@ mod tests {
                     overdue_before: None,
                 };
                 let build_sel = self.fold_sel.as_ref().unwrap_or(&self.sel);
-                let ev = rich::build_edit(self.raw, build_sel, &style);
+                let ev = rich::build_edit(self.raw, build_sel, None, &style);
                 let map = ev.map.clone();
                 self.last_map = Some(map.clone());
                 let entity = cx.entity();

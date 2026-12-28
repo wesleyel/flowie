@@ -52,10 +52,7 @@ impl Render for StandaloneOutlinePopoverConsumer {
             annotation_popover_shell, annotation_references_header, math_warning_badge, AnnotationFrame, AnnotationLinkPreview,
             AnnotationPathItem, AnnotationPathProps, AnnotationPopoverIntent, MathErrorView, RecoveryCode, RepairDiagnostic,
         };
-        use flowie_ui::components::outline::{
-            outline_display_math_row, outline_inline_math_slot, outline_inline_math_with_badge, outline_math_preview_item,
-            outline_math_preview_strip,
-        };
+        use flowie_ui::components::outline::{outline_display_math_row, outline_inline_math_slot, outline_inline_math_with_badge};
 
         let theme = cx.theme();
         let frame = AnnotationFrame::measure(window.viewport_size(), point(px(120.), px(80.)), theme.ui_scale);
@@ -63,10 +60,7 @@ impl Render for StandaloneOutlinePopoverConsumer {
 
         let warn_badge = math_warning_badge("demo-math-warn", false, false, true, cx).map(|el| el.into_any_element());
         let hard_badge = math_warning_badge("demo-math-hard", true, true, false, cx).map(|el| el.into_any_element());
-        let preview_strip = outline_math_preview_strip(
-            &theme,
-            vec![outline_math_preview_item(div().child("x^2").into_any_element(), warn_badge).into_any_element()],
-        );
+        let preview_strip = div().child("x^2").children(warn_badge);
         let display_row =
             outline_display_math_row("demo-display-math", MathAlign::Center, div().child("E=mc^2").into_any_element(), hard_badge);
         let inline_slot = outline_inline_math_with_badge(

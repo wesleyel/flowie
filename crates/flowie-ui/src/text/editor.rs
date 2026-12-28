@@ -189,13 +189,6 @@ impl EditLayout {
         }
     }
 
-    pub fn math_anchor_bounds(&self, raw_start: usize) -> Option<(Pixels, Pixels, Pixels)> {
-        match self {
-            Self::Plain { .. } => None,
-            Self::Segmented(seg) => seg.math_anchor_bounds(raw_start),
-        }
-    }
-
     pub fn move_y(&self, text: &str, caret: usize, dy: Pixels, map: &EditMap) -> Option<usize> {
         match self {
             Self::Plain { layout, bounds } => layout_move_y(text, caret, dy, map, layout, *bounds),
@@ -616,7 +609,7 @@ mod tests {
                 code: false,
                 overdue_before: None,
             };
-            let ev = rich::build_edit(raw, &(6..15), &style);
+            let ev = rich::build_edit(raw, &(6..15), None, &style);
             match ev.pieces.into_iter().next().unwrap() {
                 Piece::Text { text, runs, .. } => (text, runs, ev.map),
                 _ => unreachable!(),

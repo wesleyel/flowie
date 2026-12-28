@@ -113,15 +113,14 @@ pub(crate) struct ActiveDragState {
 
 impl NodePage {
     pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.math_bar.is_some() {
-            self.commit_math_bar(window, cx);
-            return;
-        }
         if self.capsule_panel.is_some() {
             self.commit_capsule_panel(false, window, cx);
             return;
         }
         if self.inline.is_some() && self.inline_confirm(None, window, cx) {
+            return;
+        }
+        if self.math_newline(cx) {
             return;
         }
         if let Some(cap) = self.selected_capsule(cx).filter(|c| !c.kind.is_styled_text()) {
@@ -132,10 +131,12 @@ impl NodePage {
         if let Some((target, caret, fallback)) =
             self.edit.as_ref().filter(|e| e.sel.is_empty()).map(|e| (e.target, e.sel.start, e.bounds.map(|b| b.origin).unwrap_or_default()))
         {
-            if let Some(cap) = self
-                .capsule_for_raw(target, caret, cx)
-                .filter(|c| !c.kind.is_styled_text() && c.raw_range.start < caret && caret < c.raw_range.end)
-            {
+            if let Some(cap) = self.capsule_for_raw(target, caret, cx).filter(|c| {
+                !c.kind.is_styled_text()
+                    && !matches!(c.kind, super::capsule::CapsuleKind::Math { .. })
+                    && c.raw_range.start < caret
+                    && caret < c.raw_range.end
+            }) {
                 self.open_capsule_panel(cap, fallback, window, cx);
                 return;
             }
@@ -291,6 +292,9 @@ impl NodePage {
         if self.inline.is_some() && self.inline_confirm(None, window, cx) {
             return;
         }
+        if self.math_tab(false, cx) {
+            return;
+        }
         let before = self.caret();
         if let Some(ids) = self.block_roots(cx) {
             let zoom = self.model.zoom;
@@ -339,6 +343,9 @@ impl NodePage {
     }
 
     pub fn outdent(&mut self, cx: &mut Context<Self>) {
+        if self.math_tab(true, cx) {
+            return;
+        }
         let before = self.caret();
         let zoom = self.model.zoom;
         if let Some(ids) = self.block_roots(cx) {

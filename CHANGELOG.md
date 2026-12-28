@@ -10,6 +10,12 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Changed
+
+- **Editor**
+  - **Symbols show where you are typing**: Move the cursor into bold, italic, strikethrough, highlighted, code or colored text and its symbols appear, so you can see and delete exactly what is there. They tuck away when you leave. Web addresses stay hidden. Backspace on a color symbol takes the color off.
+  - **Write formulas in the text**: Click a formula or move into it to edit its LaTeX right in the bullet, with the result floating just below. A display formula shows its result under the source. Mistakes are underlined in red, and the reason appears once you pause. Enter starts a new line inside a formula, Tab jumps between brackets, and Esc hides the result.
+
 ### Fixed
 
 - **Outline**

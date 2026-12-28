@@ -210,7 +210,7 @@ impl NodePage {
             self.dismiss_selection_toolbar(window, cx);
             return;
         }
-        if !self.edit_allows_inline_formatting(cx) || self.math_bar.is_some() || self.capsule_panel.is_some() {
+        if !self.edit_allows_inline_formatting(cx) || self.capsule_panel.is_some() {
             return;
         }
         // Inside a formula there is nothing to format. An unseen bar must not take keys.
@@ -273,7 +273,6 @@ impl NodePage {
             && self.edit_allows_inline_formatting(cx)
             && self.inline.is_none()
             && self.capsule_panel.is_none()
-            && self.math_bar.is_none()
             && self.math_menu.is_none()
             && self.model.block.is_none()
             && !self.popover.any_open()
@@ -544,10 +543,10 @@ mod tests {
             p.move_caret(0, true, cx);
         });
         cx.run_until_parked();
-        page.update_in(cx, |p, window, cx| {
+        page.update_in(cx, |p, _, cx| {
             assert!(p.selection_toolbar.last_placement.is_none());
             p.edit.as_mut().unwrap().selecting_with_mouse = true;
-            p.finish_edit_pointer_selection(false, window, cx);
+            p.finish_edit_pointer_selection(cx);
         });
         cx.run_until_parked();
         let bold = page.read_with(cx, |p, app| {

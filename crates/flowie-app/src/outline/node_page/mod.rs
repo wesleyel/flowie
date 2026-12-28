@@ -14,7 +14,7 @@ pub mod header;
 pub mod heights;
 pub mod images;
 pub mod inline;
-pub mod math_bar;
+pub mod math;
 pub mod navigation;
 pub mod popover;
 pub mod rows;
@@ -151,7 +151,10 @@ pub struct Edit {
     pub layout_raw_len: usize,
     pub layout_rev: Option<u64>,
     pub bounds: Option<Bounds<Pixels>>,
-    pub cached_map: Option<(u64, u64, Range<usize>, bool, flowie_ui::text::rich::EditMap)>,
+    pub cached_map: Option<(u64, u64, Option<Range<usize>>, bool, flowie_ui::text::rich::EditMap)>,
+    /// Where the caret last rested. The syntax shown there stays while a selection starts, so
+    /// text doesn't move under the pointer or a held Shift.
+    rested: Option<usize>,
     pub selecting_with_mouse: bool,
     pub mouse_dragged: bool,
     pub mouse_anchor: Option<usize>,
@@ -193,6 +196,7 @@ impl Edit {
             layout_rev: None,
             bounds: None,
             cached_map: None,
+            rested: None,
             selecting_with_mouse: false,
             mouse_dragged: false,
             mouse_anchor: None,
@@ -217,13 +221,24 @@ impl Edit {
         }
     }
 
-    /// Selection range used for syntax folding (`EditMap::for_selection` / `rich::build_edit`).
-    /// While IME composition is active, include the full marked range so touching markup
-    /// or math spans stay stable and never fold/unfold mid-composition.
-    pub fn display_sel(&self) -> Range<usize> {
+    /// Whether the caret is where the user left it, rather than on its way with a selection.
+    fn rests(&self) -> bool {
+        self.sel.is_empty() && self.marked.is_none() && !self.selecting_with_mouse
+    }
+
+    /// The place whose syntax the line shows as typed (`EditMap::revealing`). Composed text
+    /// counts whole, so nothing folds or unfolds while it grows.
+    pub fn reveal(&self) -> Option<Range<usize>> {
         match &self.marked {
-            Some(m) => self.sel.start.min(m.start)..self.sel.end.max(m.end),
-            None => self.sel.clone(),
+            Some(m) => Some(self.sel.start.min(m.start)..self.sel.end.max(m.end)),
+            None if self.rests() => Some(self.sel.clone()),
+            None => self.rested.map(|at| at..at),
+        }
+    }
+
+    fn note_rest(&mut self) {
+        if self.rests() {
+            self.rested = Some(self.sel.start);
         }
     }
 }
@@ -290,8 +305,10 @@ pub struct NodePage {
     pub popover: PopoverState,
     pub popover_scroll: ScrollHandle,
     pub capsule_panel: Option<capsule::CapsulePanel>,
-    pub math_bar: Option<math_bar::MathBar>,
-    pub math_menu: Option<math_bar::MathContextMenu>,
+    math_preview: Option<math::MathPreview>,
+    /// The arrow keys brought the caret where it is.
+    passing_math: bool,
+    pub math_menu: Option<math::MathContextMenu>,
     pub selection_toolbar: selection_toolbar::SelectionToolbarState,
     pub expanded_backlinks: HashSet<NodeId>,
     /// How many backlinks, and how many mirrors, the footer lists; "Show more" adds
@@ -449,7 +466,6 @@ impl NodePage {
                 this.page_scrolls.clear();
                 this.popover.close();
                 this.capsule_panel = None;
-                this.math_bar = None;
                 this.math_menu = None;
                 this.selection_toolbar.reset();
                 this.expanded_backlinks.clear();
@@ -552,7 +568,8 @@ impl NodePage {
             popover: PopoverState::default(),
             popover_scroll: ScrollHandle::new(),
             capsule_panel: None,
-            math_bar: None,
+            math_preview: None,
+            passing_math: false,
             math_menu: None,
             selection_toolbar: selection_toolbar::SelectionToolbarState::default(),
             expanded_backlinks: HashSet::new(),
@@ -648,11 +665,7 @@ impl NodePage {
     }
 
     pub fn is_transient_popup_open(&self) -> bool {
-        self.inline.is_some()
-            || self.popover.any_open()
-            || self.capsule_panel.is_some()
-            || self.math_bar.is_some()
-            || self.math_menu.is_some()
+        self.inline.is_some() || self.popover.any_open() || self.capsule_panel.is_some() || self.math_menu.is_some()
     }
 
     pub fn is_editing_note(&self) -> bool {
@@ -735,7 +748,6 @@ impl NodePage {
             self.model.block = None;
             self.close_inline();
             self.capsule_panel = None;
-            self.math_bar = None;
             self.math_menu = None;
             self.drop = None;
             self.drag_state = None;
@@ -1126,7 +1138,7 @@ impl NodePage {
                 let text = if focus.in_note { &content.note } else { &content.text };
                 let raw_off = text.floor_char_boundary(focus.offset.min(text.len()));
                 let code = !focus.in_note && content.kind == flowie_core::BlockKind::Code;
-                let off = flowie_ui::text::rich::EditMap::for_selection(text, code, &(raw_off..raw_off)).snap_nearest(raw_off);
+                let off = flowie_ui::text::rich::EditMap::folded(text, code).snap_nearest(raw_off);
                 let target = if focus.in_note { Target::Note(focus.node) } else { Target::Text(focus.node) };
                 (target, off)
             };
@@ -1311,7 +1323,7 @@ impl NodePage {
                             let body = if c.in_note { &content.note } else { &content.text };
                             let raw_off = body.floor_char_boundary(c.offset.min(body.len()));
                             let code = !c.in_note && content.kind == flowie_core::BlockKind::Code;
-                            let off = flowie_ui::text::rich::EditMap::for_selection(body, code, &(raw_off..raw_off)).snap_nearest(raw_off);
+                            let off = flowie_ui::text::rich::EditMap::folded(body, code).snap_nearest(raw_off);
                             let target = if c.in_note { Target::Note(target_node) } else { Target::Text(target_node) };
                             Edit::new(target, off)
                         })
@@ -1524,7 +1536,6 @@ impl Page for NodePage {
         self.menu_target = None;
         self.popover.close();
         self.capsule_panel = None;
-        self.math_bar = None;
         self.math_menu = None;
         self.close_inline();
         self.drop = None;
@@ -1709,7 +1720,7 @@ impl Page for NodePage {
                 let open = args.get("open").and_then(|v| v.as_str()).unwrap_or("");
                 let close = args.get("close").and_then(|v| v.as_str()).unwrap_or("");
                 if matches!((open, close), ("$", "$") | ("$$", "$$")) {
-                    self.math_or_edit_capsule(open == "$$", window, cx);
+                    self.math_at_selection(open == "$$", window, cx);
                 } else {
                     self.wrap(open, close, cx);
                 }
@@ -2029,7 +2040,7 @@ impl Render for NodePage {
         let inline_el = self.render_inline(window, cx);
         let popover_el = self.render_popover(window, cx);
         let capsule_panel_el = self.render_capsule_panel(window, cx);
-        let math_bar_el = self.render_math_bar(window, cx);
+        let math_preview_el = self.render_math_preview(window, cx);
         let math_menu_el = self.render_math_context_menu(window, cx);
         let selection_toolbar_el = self.render_selection_toolbar(window, cx);
 
@@ -2052,18 +2063,17 @@ impl Render for NodePage {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
-                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.finish_edit_pointer_selection(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
-                    this.finish_edit_pointer_selection(ev.modifiers.alt, window, cx);
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| {
+                    this.finish_edit_pointer_selection(cx);
                     this.clear_active_drag_state(cx);
                 }),
             )
-            .when(self.math_bar.is_some(), |root| root.capture_key_down(cx.listener(Self::capture_math_bar_key)))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 if this.reading_mode {
@@ -2096,7 +2106,7 @@ impl Render for NodePage {
             .children(popover_el)
             .children(capsule_panel_el)
             .children(selection_toolbar_el)
-            .children(math_bar_el)
+            .children(math_preview_el)
             .children(math_menu_el);
 
         let is_anim = self.is_animating() || self.is_drag_auto_scrolling(cx);

@@ -372,8 +372,7 @@ impl NodePage {
             sections.push(FooterSectionView { kind, title: title.into(), total_count: ids.len(), show_more_label, groups });
         }
         let typewriter = self.config.read(cx).config().typewriter_mode;
-        let bar_pad = f32::from(self.math_bar_bottom_reserve(cx));
-        let min_h = footer_min_height(f32::from(window.viewport_size().height), self.model.display.is_empty(), typewriter).max(bar_pad);
+        let min_h = footer_min_height(f32::from(window.viewport_size().height), self.model.display.is_empty(), typewriter);
         OutlineFooter { sections, inset, min_height: min_h, compact_capture: false }.paint(
             &theme,
             cx.listener(|this, intent: &OutlineFooterIntent, window, cx| match *intent {

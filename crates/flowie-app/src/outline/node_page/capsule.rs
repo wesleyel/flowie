@@ -301,9 +301,8 @@ impl NodePage {
     }
 
     pub fn close_capsule_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut closed = self.cancel_math_bar(window, cx);
-        if self.math_menu.take().is_some() {
-            closed = true;
+        let closed = self.math_menu.take().is_some();
+        if closed {
             cx.notify();
         }
         self.close_capsule_panel(true, window, cx) || closed
@@ -353,9 +352,6 @@ impl NodePage {
     }
 
     pub(super) fn try_dismiss_capsule_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.try_dismiss_math_bar(window, cx) {
-            return false;
-        }
         if self.capsule_panel.is_none() {
             return true;
         }
@@ -490,10 +486,10 @@ impl NodePage {
     }
 
     /// Open the capsule panel for `cap`, directly below it when it is in the edited line,
-    /// else at `fallback_at`. Math formulas open in the dedicated compact bottom bar instead.
+    /// else at `fallback_at`. A formula has none: the caret goes into its source.
     pub fn open_capsule_panel(&mut self, cap: CapsuleSpan, fallback_at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(cap.kind, CapsuleKind::Math { .. }) {
-            self.open_math_bar(cap, window, cx);
+            self.enter_math(&cap, window, cx);
             return;
         }
         let read_only = self.reading_mode;
@@ -506,7 +502,6 @@ impl NodePage {
             Target::Text(_) => CapsuleAnchor::Inline(node.text.clone()),
             Target::Note(_) => CapsuleAnchor::Inline(node.note.clone()),
         };
-        self.math_bar = None;
         self.math_menu = None;
         self.popover.close();
         self.close_inline();

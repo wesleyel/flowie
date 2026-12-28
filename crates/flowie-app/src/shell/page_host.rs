@@ -548,8 +548,7 @@ impl PageHost {
             return false;
         }
         // Windowless navigation can leave an editor suspended behind an auxiliary page.
-        let busy =
-            |p: &NodePage| p.is_composing() || p.search_field.read(cx).is_composing() || p.capsule_panel.is_some() || p.math_bar.is_some();
+        let busy = |p: &NodePage| p.is_composing() || p.search_field.read(cx).is_composing() || p.capsule_panel.is_some();
         if busy(self.node_page.read(cx))
             || self.active_whats_new().is_some_and(|notes| busy(notes.read(cx).node_page.read(cx)))
             || self.active_settings().is_some_and(|settings| settings.read(cx).has_pending_input(window, cx))

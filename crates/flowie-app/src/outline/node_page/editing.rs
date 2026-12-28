@@ -78,28 +78,21 @@ impl NodePage {
         (s.ws.tree.revision(), 0, code, std::borrow::Cow::Borrowed(raw))
     }
 
-    pub(super) fn finish_edit_pointer_selection(&mut self, alt_down: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let was_drag = if let Some(e) = self.edit.as_mut() {
-            let drag = e.selecting_with_mouse && e.mouse_dragged;
-            if e.selecting_with_mouse && !e.sel.is_empty() {
-                self.selection_toolbar.show(Some(e), false);
+    pub(super) fn finish_edit_pointer_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = self.edit.as_mut() {
+            if e.selecting_with_mouse {
+                if !e.sel.is_empty() {
+                    self.selection_toolbar.show(Some(e), false);
+                }
+                // The caret has come to rest: the syntax around it shows now.
                 cx.notify();
             }
             e.selecting_with_mouse = false;
             e.mouse_dragged = false;
             e.mouse_anchor = None;
             e.selected_atom_on_press = None;
-            drag
-        } else {
-            false
-        };
-        let was_block = self.mouse_block;
-        self.mouse_block = false;
-        if was_drag && !alt_down && !was_block && self.model.block.is_none() && self.math_bar.is_none() {
-            if let Some(cap) = self.selected_capsule(cx).filter(|c| matches!(c.kind, super::capsule::CapsuleKind::Math { .. })) {
-                self.open_math_bar(cap, window, cx);
-            }
         }
+        self.mouse_block = false;
     }
 
     pub fn edit_map(&self, cx: &App) -> std::borrow::Cow<'_, EditMap> {
@@ -108,30 +101,27 @@ impl NodePage {
         };
         let s = self.session.read(cx);
         let (rev, preedit_rev, code, raw) = self.edit_state(s, e.target);
-        if self
-            .capsule_panel
-            .as_ref()
-            .is_some_and(|p| p.capsule.target == e.target && !matches!(p.capsule.kind, super::capsule::CapsuleKind::Image { .. }))
-        {
-            return std::borrow::Cow::Owned(EditMap::folded(&raw, code));
-        }
-        let display_sel = e.display_sel();
-        if let Some((cached_rev, cached_preedit_rev, cached_sel, cached_code, map)) = &e.cached_map {
-            if *cached_rev == rev
-                && *cached_preedit_rev == preedit_rev
-                && *cached_code == code
-                && (*cached_sel == display_sel || !raw.contains('$'))
-            {
+        let reveal = e.reveal();
+        if let Some((cached_rev, cached_preedit_rev, cached_reveal, cached_code, map)) = &e.cached_map {
+            if *cached_rev == rev && *cached_preedit_rev == preedit_rev && *cached_code == code && *cached_reveal == reveal {
                 return std::borrow::Cow::Borrowed(map);
             }
         }
-        std::borrow::Cow::Owned(EditMap::for_selection(&raw, code, &display_sel))
+        std::borrow::Cow::Owned(EditMap::revealing(&raw, code, reveal.as_ref()))
     }
 
     /// `raw` with the side of any hidden markers a moved caret takes. At a soft wrap the caret
     /// keeps its line.
     pub(super) fn settled_caret(&self, raw: usize, cx: &App) -> usize {
-        let to = self.edit_map(cx).settle(raw);
+        let map = self.edit_map(cx);
+        // Past the last visible character is the end of the text, not inside a style that ends there.
+        let to = if map.is_at_visual_end(raw) {
+            self.edit_text(cx).len()
+        } else {
+            // Syntax shows wherever a caret rests, so only what stays hidden there moves it.
+            let raw = map.snap(raw, true);
+            EditMap::revealing(self.input_text(cx), self.edit_is_code(cx), Some(&(raw..raw))).settle(raw)
+        };
         match self.edit.as_ref().and_then(|e| e.layout.as_ref()) {
             Some(EditLayout::Segmented(layout)) if !layout.same_line(raw, to) => raw,
             _ => to,
@@ -168,33 +158,33 @@ impl NodePage {
         cx.notify();
     }
 
-    pub(super) fn caret_foot(&self, map: &EditMap, cx: &App) -> CaretFoot {
+    pub(super) fn caret_foot(&self, cx: &App) -> CaretFoot {
         let Some(e) = self.edit.as_ref().filter(|e| e.sel.is_empty() && !self.is_composing()) else { return CaretFoot::None };
         if e.pending.is_some() && self.pending_styles(self.input_text(cx)).is_some() {
-            return CaretFoot::Both;
+            return CaretFoot::Pending;
         }
-        map.caret_foot(e.sel.start)
+        CaretFoot::None
     }
 
     pub(super) fn ensure_edit_map(&mut self, cx: &App) -> &EditMap {
-        let target = self.edit.as_ref().expect("ensure_edit_map requires active edit").target;
-        let (rev, preedit_rev, display_sel, code, built) = {
+        let edit = self.edit.as_mut().expect("ensure_edit_map requires active edit");
+        edit.note_rest();
+        let target = edit.target;
+        let (rev, preedit_rev, reveal, code, built) = {
             let s = self.session.read(cx);
             let (rev, preedit_rev, code, raw) = self.edit_state(s, target);
             let e = self.edit.as_ref().expect("checked above");
-            let display_sel = e.display_sel();
-            if e.cached_map.as_ref().is_some_and(|(r, pr, sel, c, _)| {
-                *r == rev && *pr == preedit_rev && *c == code && (*sel == display_sel || !raw.contains('$'))
-            }) {
-                (rev, preedit_rev, display_sel, code, None)
+            let reveal = e.reveal();
+            if e.cached_map.as_ref().is_some_and(|(r, pr, at, c, _)| *r == rev && *pr == preedit_rev && *c == code && *at == reveal) {
+                (rev, preedit_rev, reveal, code, None)
             } else {
-                let built = EditMap::for_selection(&raw, code, &display_sel);
-                (rev, preedit_rev, display_sel, code, Some(built))
+                let built = EditMap::revealing(&raw, code, reveal.as_ref());
+                (rev, preedit_rev, reveal, code, Some(built))
             }
         };
         let e = self.edit.as_mut().expect("checked above");
         if let Some(map) = built {
-            e.cached_map = Some((rev, preedit_rev, display_sel, code, map));
+            e.cached_map = Some((rev, preedit_rev, reveal, code, map));
         }
         &e.cached_map.as_ref().expect("filled above").4
     }
@@ -216,7 +206,7 @@ impl NodePage {
     /// [`Self::replace_edit_text`]; `line_break` keeps newlines in a bullet's text, where pasted
     /// newlines otherwise become spaces.
     pub(super) fn replace_edit_text_with(&mut self, range: Range<usize>, new: &str, mark: bool, line_break: bool, cx: &mut Context<Self>) {
-        self.replace_edit_text_opts(range, new, mark, line_break, false, None, cx);
+        self.replace_edit_text_opts(range, new, mark, line_break, false, None, false, cx);
     }
 
     /// Replace edited text as an isolated (non-coalescing) history step, optionally landing the
@@ -229,7 +219,7 @@ impl NodePage {
         line_break: bool,
         cx: &mut Context<Self>,
     ) {
-        self.replace_edit_text_opts(range, new, false, line_break, true, final_sel, cx);
+        self.replace_edit_text_opts(range, new, false, line_break, true, final_sel, false, cx);
     }
 
     pub(super) fn sanitize_edit_input<'a>(
@@ -431,6 +421,8 @@ impl NodePage {
         }
     }
 
+    /// With `whole`, syntax goes with the text it wraps even where it shows: deleting a word or
+    /// the rest of a line leaves no stray half of a pair.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn replace_edit_text_opts(
         &mut self,
@@ -440,6 +432,7 @@ impl NodePage {
         line_break: bool,
         seal: bool,
         final_sel: Option<Range<usize>>,
+        whole: bool,
         cx: &mut Context<Self>,
     ) {
         if self.reading_mode {
@@ -475,22 +468,16 @@ impl NodePage {
         }
         let types = !is_code && !composing && !line_break && final_sel.is_none() && range.is_empty() && !new.contains('\n');
         let pending = if types { self.pending_styles(&old).cloned() } else { None };
-        let (mut styles, color) = pending.map_or((Vec::new(), None), |p| (p.styles, p.color));
+        let (styles, color) = pending.map_or((Vec::new(), None), |p| (p.styles, p.color));
         // Spaces have no visible style: they pass by the markers, and the next letter takes it.
         let spaces = types && !new.is_empty() && new.trim().is_empty();
-        let mut range = range;
-        if spaces && styles.is_empty() && color.is_none() {
-            if let Some(exit) = rich_edit::italic_space_exit(&old, range.start) {
-                range = exit..exit;
-                styles = vec![("*", "*")];
-            }
-        }
+        let reveal = self.edit.as_ref().filter(|_| !whole).and_then(Edit::reveal);
         let marked = self.edit.as_ref().and_then(|e| e.marked.clone());
         let rich_edit = if composing && !new.is_empty() && marked.as_ref() == Some(&range) {
             // The composed text is already in place: changing it must not move it across a marker.
             rich_edit::apply_rich_edit(&old, range, &new, true)
         } else if styles.is_empty() || spaces {
-            rich_edit::apply_rich_edit(&old, range, &new, is_code)
+            rich_edit::apply_revealed_edit(&old, range, &new, is_code, reveal.as_ref())
         } else {
             rich_edit::insert_styled(&old, range.start, &new, &styles)
         };
@@ -513,6 +500,9 @@ impl NodePage {
         };
         if let Some(e) = self.edit.as_mut() {
             e.formatted = None;
+            if !sel.is_empty() {
+                e.rested = None;
+            }
             // Styles outlive a composition in case it is cancelled.
             if !mark {
                 let waits = spaces && (!styles.is_empty() || color.is_some());
@@ -652,9 +642,6 @@ impl NodePage {
         self.model.block = None;
         self.close_inline();
         self.capsule_panel = None;
-        if self.math_bar.as_ref().is_some_and(|b| b.capsule.target != target) {
-            self.math_bar = None;
-        }
         self.math_menu = None;
         self.popover.close();
         let len = {
@@ -716,6 +703,7 @@ impl NodePage {
         self.commit_composition(cx);
         let len = self.edit_text(cx).len();
         let Some(caret) = self.edit.as_ref().map(Edit::caret) else { return };
+        self.passing_math = !select;
         let mut offset = self.ensure_edit_map(cx).snap(offset.min(len), offset >= caret);
         if !select {
             offset = self.settled_caret(offset, cx);
@@ -1008,10 +996,10 @@ impl NodePage {
             let preview = rich_edit::apply_rich_edit(&text, start..end, "", false);
             let tail_from_caret = text.len() - caret;
             let raw_pos = preview.text.floor_char_boundary(preview.text.len().saturating_sub(tail_from_caret));
-            let pos = EditMap::for_selection(&preview.text, false, &(raw_pos..raw_pos)).snap(raw_pos, true);
+            let pos = EditMap::folded(&preview.text, false).snap(raw_pos, true);
             pos..pos
         });
-        self.replace_edit_text_opts(start..end, "", false, false, false, final_sel, cx);
+        self.replace_edit_text_opts(start..end, "", false, false, false, final_sel, true, cx);
     }
 
     pub fn kill_line(&mut self, cx: &mut Context<Self>) {
@@ -1025,7 +1013,7 @@ impl NodePage {
         }
         let code = self.edit_is_code(cx);
         self.kill_buffer = rich_edit::copy_rich_range(&text, start..len, code);
-        self.replace_edit_text(start..len, "", false, cx);
+        self.replace_edit_text_opts(start..len, "", false, false, false, None, true, cx);
     }
 
     pub fn yank(&mut self, cx: &mut Context<Self>) {
@@ -1382,6 +1370,9 @@ impl NodePage {
         }
         if self.popover.close() {
             cx.notify();
+            return;
+        }
+        if self.hide_math_preview(cx) {
             return;
         }
         if self.inline.is_some() {

@@ -956,15 +956,6 @@ fn page_depth_step_keeps_the_edit_on_a_visible_parent_and_never_cancels_a_draft(
                 assert_eq!(p.edit_text(cx), "zhongab $x$");
                 p.cancel_composition(Some(window), cx);
                 p.start_edit(target, 3, window, cx);
-                p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
-                p.math_bar.as_ref().unwrap().field.clone().update(cx, |f, cx| f.select_all_text(cx));
-                p.replace_text_in_range(None, "y", window, cx);
-                assert!(!p.command_state(&less, &json!({}), cx).enabled);
-                p.handle_command(&less, &json!({}), window, cx).unwrap();
-                assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "y");
-                assert!(p.model.row_index(child).is_some());
-                assert!(p.cancel_math_bar(window, cx));
-                p.start_edit(target, 1, window, cx);
             });
         })
         .unwrap();
@@ -2849,14 +2840,14 @@ fn edit_map_cache_seeds_on_render_and_invalidates_on_edit_or_kind_change(cx: &mu
         assert!(matches!(p.edit_map(cx), std::borrow::Cow::Borrowed(_)));
     });
 
-    // Moving into **bold** reuses the cached folded map directly without expanding `**`.
+    // Moving into **bold** shows its markers; render caches that map for the next reader.
     let bold_in = raw.find("bold").unwrap() + 1;
     page.update(cx, |p, cx| p.move_caret(bold_in, false, cx));
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
         let map = p.edit_map(cx);
         assert!(matches!(map, std::borrow::Cow::Borrowed(_)));
-        assert_eq!(map.to_display(raw.len()), "see bold and docs end".len());
+        assert_eq!(map.to_display(raw.len()), "see **bold** and docs end".len());
     });
 
     // Switching the row to Code invalidates the cached non-code map immediately, even before render.
@@ -3020,7 +3011,7 @@ fn input_read_view_reuses_long_text_notes_and_mirrored_preedit(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn math_stays_rendered_with_atomic_cursor_selection_utf16_and_two_stage_delete(cx: &mut TestAppContext) {
+fn a_formula_is_one_thing_until_the_caret_reaches_it_and_then_plain_text(cx: &mut TestAppContext) {
     use flowie_ui::text::editor::EditLayout;
     use gpui::{point, px, size, Bounds, EntityInputHandler};
 
@@ -3088,27 +3079,27 @@ fn math_stays_rendered_with_atomic_cursor_selection_utf16_and_two_stage_delete(c
     });
     cx.run_until_parked();
 
-    // 4. Right arrow steps onto 3 ("😀"), then 7 (before `$x^2$`), then atomically jumps across `$x^2$` to 12, then 15.
-    // Formula stays rendered (`EditLayout::Segmented`) at every step.
-    for expected in [3, 7, 12, 15] {
+    // 4. The arrows walk the source character by character, drawn as text while the caret touches it.
+    let segmented = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext| {
+        page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))))
+    };
+    for expected in [3, 7, 8, 9, 10, 11, 12, 15] {
         run_cmd(&page, cx, "edit.right");
         assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), expected..expected);
-        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+        assert_eq!(segmented(&page, cx), !(7..=12).contains(&expected), "at {expected}");
     }
-
-    // Left arrow steps back atomically (`15 -> 12 -> 7 -> 3 -> 0`) while keeping `$x^2$` rendered.
-    for expected in [12, 7, 3, 0] {
+    for expected in [12, 11, 10, 9, 8, 7, 3, 0] {
         run_cmd(&page, cx, "edit.left");
         assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), expected..expected);
-        assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
     }
 
-    // 5. Shift-selection and Select All select across `$x^2$` atomically while keeping it rendered.
-    page.update(cx, |p, cx| p.move_caret(7, false, cx));
+    // 5. A selection that starts away from the formula takes it whole.
+    page.update(cx, |p, cx| p.move_caret(3, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.select_right");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
-    assert!(page.read_with(cx, |p, _| matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_)))));
+    run_cmd(&page, cx, "edit.select_right");
+    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 3..12);
+    assert!(segmented(&page, cx));
 
     run_cmd(&page, cx, "edit.select_all");
     assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 0..15);
@@ -3128,34 +3119,27 @@ fn math_stays_rendered_with_atomic_cursor_selection_utf16_and_two_stage_delete(c
         );
     }
 
-    // 7. Two-stage Backspace/Delete on `$x^2$` and `$$b$$` (1st press selects capsule, 2nd press deletes it),
-    // while escaped `\$` still deletes normally.
+    // 7. Backspace and Delete take the character beside the caret, delimiters included.
     page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 12, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), raw);
-    run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀后");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀$x^2后");
     run_cmd(&page, cx, "edit.undo");
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), raw);
-
     page.update(cx, |p, cx| p.begin_edit(Target::Text(row), 7, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.delete");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 7..12);
-    run_cmd(&page, cx, "edit.delete");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀后");
-
-    page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_display_row), 6, false, cx));
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "前😀x^2$后");
+    page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_display_row), 4, false, cx));
     cx.run_until_parked();
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(page.read_with(cx, |p, _| p.edit.as_ref().unwrap().sel.clone()), 1..6);
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "a$$$$c");
     run_cmd(&page, cx, "edit.backspace");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "ac");
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_display_row).text.clone()), "ac", "an empty pair goes at once");
 
     page.update(cx, |p, cx| p.begin_edit(Target::Text(bs_esc_row), 3, false, cx));
     cx.run_until_parked();
+    run_cmd(&page, cx, "edit.backspace");
     run_cmd(&page, cx, "edit.backspace");
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bs_esc_row).text.clone()), "ab");
 }
@@ -4232,7 +4216,7 @@ fn template_notice_shortens_only_the_confirmation_not_the_slash_result(cx: &mut 
 fn styles_switched_on_at_the_caret_wait_for_text(cx: &mut TestAppContext) {
     use flowie_ui::text::rich::CaretFoot;
     let h = Harness::new(cx);
-    let foot = |p: &NodePage, cx: &gpui::App| p.caret_foot(&p.edit_map(cx), cx);
+    let foot = |p: &NodePage, cx: &gpui::App| p.caret_foot(cx);
     let caret = |p: &NodePage| p.edit.as_ref().unwrap().sel.clone();
     let start = |raw: &str, at: usize, cx: &mut TestAppContext| {
         h.session.update(cx, |s, cx| {
@@ -4248,10 +4232,10 @@ fn styles_switched_on_at_the_caret_wait_for_text(cx: &mut TestAppContext) {
     h.page.update(cx, |p, cx| {
         p.wrap("**", "**", cx);
         assert_eq!(p.edit_text(cx), "甲");
-        assert_eq!(foot(p, cx), CaretFoot::Both);
+        assert_eq!(foot(p, cx), CaretFoot::Pending);
         p.replace_edit_text(3..3, "乙", false, cx);
         assert_eq!(p.edit_text(cx), "甲**乙**");
-        assert_eq!(foot(p, cx), CaretFoot::Before);
+        assert_eq!(foot(p, cx), CaretFoot::None);
         // The same key at the end steps out, and back in.
         p.wrap("**", "**", cx);
         assert_eq!((caret(p), foot(p, cx)), (10..10, CaretFoot::None));
@@ -4284,16 +4268,14 @@ fn styles_switched_on_at_the_caret_wait_for_text(cx: &mut TestAppContext) {
         assert_eq!(p.edit_text(cx), "a ***b***");
     });
 
-    // Words typed in italics never show their asterisks.
+    // Words typed in italics go on inside the asterisks in sight.
     start("", 0, cx);
     h.page.update(cx, |p, cx| {
         p.wrap("*", "*", cx);
         for ch in ["a", " ", "b"] {
             p.replace_edit_text(caret(p), ch, false, cx);
-            let raw = p.edit_text(cx);
-            assert_eq!(p.edit_map(cx).display_len(), raw.replace('*', "").len(), "{raw:?}");
         }
-        assert_eq!(p.edit_text(cx), "*a* *b*");
+        assert_eq!(p.edit_text(cx), "*a b*");
     });
 
     // Switching a style off inside it splits it.
@@ -4378,75 +4360,6 @@ fn the_format_bar_takes_one_key(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(text(cx).0, "{red}中{/}");
-}
-
-/// The formula field keeps what is there: the caret starts at the end and Tab walks the brackets.
-#[gpui::test]
-fn the_formula_field_opens_at_its_end_beside_the_formula(cx: &mut TestAppContext) {
-    let raw = "see $\\frac{a}{b}$ here";
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let row = session.update(cx, |s, cx| {
-        let row = s.ws.tree.create_at(ROOT, 0, raw);
-        s.commit_structure(None, None, None, false, false, cx);
-        row
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(700.)));
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(row), 0, window, cx);
-        p.open_math_bar(p.capsule_for_raw(Target::Text(row), 5, cx).unwrap(), window, cx);
-    });
-    cx.run_until_parked();
-    let field = page.read_with(cx, |p, _| p.math_bar.as_ref().unwrap().field.clone());
-    for (keys, caret) in [("", 11), ("shift-tab", 9), ("shift-tab shift-tab tab", 6), ("tab tab tab", 11)] {
-        cx.simulate_keystrokes(keys);
-        assert_eq!(field.read_with(cx, |f, _| f.selection()), caret..caret, "{keys:?}");
-    }
-    page.read_with(cx, |p, cx| {
-        assert_eq!(p.edit_text(cx), raw, "Tab stays in the field");
-        let anchor = p.math_bar_anchor(cx).expect("the formula is on screen");
-        let row = p.edit.as_ref().unwrap().bounds.unwrap();
-        assert!(anchor.left > row.left() && anchor.bottom <= row.bottom() + gpui::px(1.));
-    });
-}
-
-/// A formula in the last row scrolls up until its bar fits below, and a formula has no format bar.
-#[gpui::test]
-fn the_formula_bar_gets_room_below_the_last_row(cx: &mut TestAppContext) {
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let row = session.update(cx, |s, cx| {
-        for i in 0..40 {
-            s.ws.tree.create_at(ROOT, i, "row");
-        }
-        let row = s.ws.tree.create_at(ROOT, 40, "last $x$");
-        s.commit_structure(None, None, None, false, false, cx);
-        row
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(500.)));
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 5, window, cx));
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        p.set_edit_only(Some(Edit { sel: 5..8, ..Edit::new(Target::Text(row), 5) }), cx);
-        p.toggle_format_bar(window, cx);
-        assert_eq!(p.toolbar_open(), None);
-        p.open_math_bar(p.capsule_for_raw(Target::Text(row), 6, cx).unwrap(), window, cx);
-    });
-    for _ in 0..8 {
-        page.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-    }
-    page.read_with(cx, |p, cx| {
-        let anchor = p.math_bar_anchor(cx).expect("the formula is on screen");
-        let bar = gpui::px(40.);
-        assert!(matches!(anchor.place(gpui::px(240.), bar, gpui::px(4.)), Some((_, false))), "{anchor:?}");
-    });
 }
 
 #[gpui::test]
@@ -8874,7 +8787,7 @@ fn displayed_cjk_drag_across_a_soft_wrap_preserves_raw_offsets(cx: &mut TestAppC
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
     let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
     cx.simulate_resize(size(px(440.), px(720.)));
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), raw.len(), window, cx));
     cx.run_until_parked();
 
     // Obtain independent hit coordinates from the editor, not the display listener.
@@ -9412,7 +9325,7 @@ fn capsule_panel_real_scroll_and_on_scroll_preserve_drafts_focus_and_ime_composi
 }
 
 #[gpui::test]
-fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx: &mut TestAppContext) {
+fn rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_undo(cx: &mut TestAppContext) {
     use super::capsule::CapsuleField;
     use gpui::{point, px, size, Modifiers, MouseButton};
 
@@ -9450,48 +9363,32 @@ fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_
         cx.run_until_parked();
     };
 
-    // 1. Stepping right and left across every span keeps markers hidden at every stop with zero dead steps.
+    // 1. Walking the row shows only the syntax at the caret, never stalls, and stops at the same places both ways.
     page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
     cx.run_until_parked();
-    // Target is one atomic internal link, so cursor stops = chars("see bold it del hi co cd Docs ") + 1 (atom) + chars(" * end")
-    let expected_stops = "see bold it del hi co cd Docs ".chars().count() + 1 + " * end".chars().count();
-    let mut stops = 0;
-    loop {
-        let (caret, disp_len, at_end) = page.read_with(cx, |p, cx| {
-            let e = p.edit.as_ref().unwrap();
-            let map = p.edit_map(cx);
-            (e.caret(), map.display_len(), map.is_at_visual_end(e.caret()))
-        });
-        assert_eq!(disp_len, expected_plain.len(), "marker leaked at caret {caret}");
-        if at_end {
-            break;
+    let mut walk = |command: &str| {
+        let mut stops = Vec::new();
+        loop {
+            let (caret, extra) = page.read_with(cx, |p, cx| {
+                let caret = p.edit.as_ref().unwrap().caret();
+                (caret, p.edit_map(cx).display_len() - expected_plain.len())
+            });
+            assert!(extra <= "{red}{/}".len(), "more than the syntax at {caret} shows");
+            if stops.last() == Some(&caret) {
+                break stops;
+            }
+            stops.push(caret);
+            if caret == if command == "edit.right" { initial_raw.len() } else { 0 } {
+                break stops;
+            }
+            run(&page, cx, command);
         }
-        let before = caret;
-        run(&page, cx, "edit.right");
-        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
-        assert!(after > before, "edit.right stalled at {before}");
-        stops += 1;
-    }
-    assert_eq!(stops, expected_stops);
-
-    let mut back_stops = 0;
-    loop {
-        let (caret, disp_len, at_start) = page.read_with(cx, |p, cx| {
-            let e = p.edit.as_ref().unwrap();
-            let map = p.edit_map(cx);
-            (e.caret(), map.display_len(), map.is_at_visual_start(e.caret()))
-        });
-        assert_eq!(disp_len, expected_plain.len(), "marker leaked on reverse step at {caret}");
-        if at_start {
-            break;
-        }
-        let before = caret;
-        run(&page, cx, "edit.left");
-        let after = page.read_with(cx, |p, _| p.edit.as_ref().unwrap().caret());
-        assert!(after < before, "edit.left stalled at {before}");
-        back_stops += 1;
-    }
-    assert_eq!(back_stops, expected_stops);
+    };
+    let forward = walk("edit.right");
+    let mut back = walk("edit.left");
+    back.reverse();
+    assert_eq!(forward, back);
+    assert_eq!((forward[0], forward[forward.len() - 1]), (0, initial_raw.len()));
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), initial_raw);
 
     // 2. Mouse drag across "**bold** *it*" selects balanced rich text; Copy preserves Markdown, Copy Plain strips it.
@@ -9577,7 +9474,7 @@ fn always_rich_editing_preserves_data_across_cursor_mouse_delete_copy_split_and_
 }
 
 #[gpui::test]
-fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyphs(cx: &mut TestAppContext) {
+fn composing_beside_syntax_does_not_move_it(cx: &mut TestAppContext) {
     use gpui::{px, size, Bounds, EntityInputHandler};
 
     let cfg = AppConfig::default();
@@ -9614,7 +9511,7 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
         let caret_bounds = p.bounds_for_range(sel16, Bounds::default(), window, cx).unwrap();
         (disp_len, caret_bounds.origin.x)
     });
-    assert_eq!(pre_disp_len, "加粗边界".len(), "** must stay hidden before IME starts");
+    assert_eq!(pre_disp_len, "**加粗边界**".len());
 
     // Step 1a: Pinyin composition `nihao`
     page.update_in(cx, |p, window, cx| {
@@ -9626,7 +9523,7 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
         let comp_bounds = p.bounds_for_range(marked16.start..marked16.start, Bounds::default(), window, cx).unwrap();
         (p.edit_map(cx).display_len(), comp_bounds.origin.x)
     });
-    assert_eq!(mid_disp_len, "加粗边界nihao".len(), "** must stay hidden during IME composition");
+    assert_eq!(mid_disp_len, "**加粗边界**nihao".len(), "what shows stays while composing");
     assert!((mid_comp_x - pre_caret_x).abs() < px(0.5), "composition anchor jumped horizontally: {pre_caret_x:?} -> {mid_comp_x:?}");
 
     // Step 1b: Multi-step pinyin update `nihao,ceshi` then commit `，测试`
@@ -9634,22 +9531,16 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
         p.replace_and_mark_text_in_range(None, "nihao,ceshi", None, window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加粗边界nihao,ceshi".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "**加粗边界**nihao,ceshi".len());
 
     page.update_in(cx, |p, window, cx| {
         p.replace_text_in_range(None, "，测试", window, cx);
     });
     cx.run_until_parked();
-    let (post_disp_len, post_commit_x) = page.update_in(cx, |p, window, cx| {
-        assert!(p.marked_text_range(window, cx).is_none());
-        // The caret at the end is inside the bold, and so is what is composed there.
-        let comma_utf16 = "**加粗边界".encode_utf16().count();
-        let comma_bounds = p.bounds_for_range(comma_utf16..comma_utf16, Bounds::default(), window, cx).unwrap();
-        (p.edit_map(cx).display_len(), comma_bounds.origin.x)
-    });
-    assert_eq!(post_disp_len, "加粗边界，测试".len(), "** must remain hidden after IME commit");
-    assert!((post_commit_x - pre_caret_x).abs() < px(0.5), "committed text shifted horizontally: {pre_caret_x:?} -> {post_commit_x:?}");
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界，测试**");
+    page.update_in(cx, |p, window, cx| assert!(p.marked_text_range(window, cx).is_none()));
+    // The caret was after the markers, so the text is too, and they fold behind it.
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加粗边界，测试".len());
+    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_end_row).text.clone()), "**加粗边界**，测试");
 
     // Case 2: Leading bold boundary `|**加粗边界**` and trailing link capsule boundary `[外部链接](https://flowie.org)|`
     page.update_in(cx, |p, window, cx| {
@@ -9657,10 +9548,10 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
         p.replace_and_mark_text_in_range(None, "qian", None, window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "qian加粗边界".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "qian**加粗边界**".len());
     page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "前缀", window, cx));
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀加粗边界".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀**加粗边界**".len());
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(bold_start_row).text.clone()), "前缀**加粗边界**");
 
     let link_len = "[外部链接](https://flowie.org)".len();
@@ -9687,10 +9578,10 @@ fn ime_composition_at_formatting_boundaries_never_exposes_markers_or_shifts_glyp
         p.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加zhong体".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "**加**zhong*体*".len());
     page.update_in(cx, |p, window, cx| p.replace_text_in_range(None, "中", window, cx));
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加中体".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "加中*体*".len());
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(cross_row).text.clone()), "**加**中*体*");
 }
 
@@ -9919,13 +9810,10 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     cx.simulate_resize(size(px(800.), px(600.)));
     cx.run_until_parked();
 
-    // 1. At `**加粗**|`: markers stay folded throughout marked text (no fold jump),
-    //    and Chinese punctuation `，测试` commits cleanly without exposing asterisks.
+    // 1. At `**加粗**|`: the markers in sight stay while composing, and fold once `，测试` is in.
     let bold_end = "**加粗**".len();
     page.update_in(cx, |p, window, cx| {
         p.start_edit(Target::Text(row_a), bold_end, window, cx);
-        // The row's end is inside the bold; the Bold command steps out of it.
-        p.wrap("**", "**", cx);
         assert_eq!(p.edit.as_ref().unwrap().sel, bold_end..bold_end);
     });
     cx.run_until_parked();
@@ -9933,7 +9821,7 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     let x_before_ime = page.read_with(cx, |p, cx| {
         let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
         let map = p.edit_map(cx);
-        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden before IME");
+        assert_eq!(map.to_display(bold_end), bold_end);
         layout.position_for_raw(bold_end, &map).unwrap().0.x
     });
 
@@ -9947,7 +9835,7 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     let x_during_ime = page.read_with(cx, |p, cx| {
         let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
         let map = p.edit_map(cx);
-        assert_eq!(map.to_display(bold_end), "加粗".len(), "** markers stay hidden while composing");
+        assert_eq!(map.to_display(bold_end), bold_end, "the markers stay while composing");
         layout.position_for_raw(bold_end, &map).unwrap().0.x
     });
     assert_eq!(x_before_ime, x_during_ime, "bold boundary must not jump horizontally during composition");
@@ -9960,14 +9848,13 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
         assert_eq!(p.edit_text(cx), "**加粗**，测试");
         assert!(p.edit.as_ref().unwrap().marked.is_none());
         let map = p.edit_map(cx);
-        assert_eq!(map.to_display(bold_end), "加粗".len(), "markers stay folded after commit");
+        assert_eq!(map.to_display(bold_end), "加粗".len());
     });
 
-    // 2. The rendered formula stays atomic before, during and after composition.
-    //    Its trailing edge must not move when the preedit appears or commits.
+    // 2. A formula's source at the caret must not move or fold while composing after it.
     let math_edge = |p: &NodePage, cx: &gpui::App| {
         let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
-        assert!(matches!(layout, EditLayout::Segmented(_)), "formula must never unfold to source text");
+        assert!(matches!(layout, EditLayout::Plain { .. }), "the source shows");
         layout.position_for_raw("$x^2$".len(), &p.edit_map(cx)).unwrap().0.x
     };
     page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row_math), "$x^2$".len(), window, cx));
@@ -9993,7 +9880,7 @@ fn ime_composition_at_formatting_math_link_and_punctuation_boundaries_keeps_char
     cx.run_until_parked();
     page.read_with(cx, |p, cx| {
         assert_eq!(p.edit_text(cx), "$x^2$、");
-        assert_eq!(math_edge(p, cx), edge_before, "formula edge shifted on commit");
+        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))), "and closes behind the caret");
         assert!(!p.is_composing());
         assert!(p.inline.is_none(), "ideographic comma after math must not falsely open slash menu");
     });
@@ -10059,7 +9946,7 @@ fn input_bounds_use_the_painted_map_until_the_next_frame(cx: &mut TestAppContext
     });
 
     for (row, segmented) in [(plain, false), (math, true)] {
-        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), 0, window, cx));
+        page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(row), usize::MAX, window, cx));
         cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
             let e = p.edit.as_ref().unwrap();
@@ -10104,6 +9991,7 @@ fn input_bounds_use_the_painted_map_until_the_next_frame(cx: &mut TestAppContext
             p.edit.as_mut().unwrap().layout_map = Some(painted);
 
             // Without another frame, UTF-16 2 now means byte 4 in the live buffer.
+            p.edit.as_mut().unwrap().sel = 0..0;
             // The painted layout still hides **, so it must use display byte 2, not 4.
             p.replace_and_mark_text_in_range(None, "😀", Some(2..2), window, cx);
             assert_eq!(p.edit_map(cx).to_display(4), 4);
@@ -10819,28 +10707,28 @@ fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket
                 p.replace_and_mark_text_in_range(Some(0..0), "", Some(0..0), window, cx);
                 let t = p.edit_text(cx);
                 let sel = p.edit.as_ref().unwrap().sel.clone();
-                assert_eq!(t, "🎉");
-                assert_eq!(sel, 0..0);
+                assert_eq!(t, "****🎉");
+                assert_eq!(sel, 2..2);
                 assert!(t.is_char_boundary(sel.start) && sel.end <= t.len());
-                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(2..2));
 
                 p.start_edit(Target::Text(r_ime_b), 3, window, cx);
                 p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
-                assert_eq!(p.edit_text(cx), "🎉");
-                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
-                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(0..0));
+                assert_eq!(p.edit_text(cx), "****🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
+                assert_eq!(p.selected_text_range(false, window, cx).map(|s| s.range), Some(2..2));
 
                 p.start_edit(Target::Text(r_ime_c), 2, window, cx);
                 p.edit.as_mut().unwrap().sel = 2..3;
                 p.replace_and_mark_text_in_range(None, "a", Some(1..1), window, cx);
                 p.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
-                assert_eq!(p.edit_text(cx), "🎉");
-                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert_eq!(p.edit_text(cx), "****🎉");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
 
                 p.start_edit(Target::Text(r_ime_d), 3, window, cx);
                 p.replace_and_mark_text_in_range(Some(2..3), "", Some(0..0), window, cx);
-                assert_eq!(p.edit_text(cx), "");
-                assert_eq!(p.edit.as_ref().unwrap().sel, 0..0);
+                assert_eq!(p.edit_text(cx), "****");
+                assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
             });
         })
         .unwrap();
@@ -10866,19 +10754,22 @@ fn rich_counterexamples_ime_empty_mark_delete_word_escape_step_split_and_bracket
         })
         .unwrap();
 
-    // 3. `price \$5` after `$` (byte 8): `edit.left` steps before `\$` (byte 6) so typing `x` does not tear the escape.
+    // 3. An escape in sight is two characters: `price \$|5` walks back over `$`, then `\`.
     h.window
         .update(cx, |_, window, cx| {
             page.update(cx, |p, cx| {
                 p.start_edit(Target::Text(r_esc), 8, window, cx);
+                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                assert_eq!(p.edit.as_ref().unwrap().sel, 7..7);
                 p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
                 assert_eq!(p.edit.as_ref().unwrap().sel, 6..6);
                 p.replace_text_in_range(None, "x", window, cx);
                 assert_eq!(p.edit_text(cx), "price x\\$5");
 
                 p.start_edit(Target::Text(r_esc_bold), 6, window, cx);
-                p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
-                // At the start of the bold, typing continues the text before it.
+                for _ in 0..3 {
+                    p.handle_command(&CommandId::new("edit.left"), &json!({}), window, cx).unwrap();
+                }
                 assert_eq!(p.edit.as_ref().unwrap().sel, 2..2);
                 p.replace_text_in_range(None, "x", window, cx);
                 assert_eq!(p.edit_text(cx), "a x**\\$5**");
@@ -11011,9 +10902,8 @@ fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_c
         page.update_in(cx, |p, window, cx| {
             assert!(p.is_composing());
             let expected_raw = format!("前缀 **加粗**{preedit_str}*片段* 后缀");
-            let expected_disp = format!("前缀 加粗{preedit_str}片段 后缀");
             assert_eq!(p.edit_text(cx), expected_raw);
-            assert_eq!(p.edit_map(cx).display_len(), expected_disp.len(), "markers must stay hidden during preedit");
+            assert_eq!(p.edit_map(cx).display_len(), expected_raw.len(), "both neighbors stay in sight");
 
             let e = p.edit.as_ref().unwrap();
             assert!(matches!(e.layout, Some(EditLayout::Plain { .. })));
@@ -11062,7 +10952,7 @@ fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_c
 
     let committed_plain = "前缀 **加粗**跨格式🎯完成*片段* 后缀";
     assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(plain_cross).text.clone()), committed_plain);
-    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀 加粗跨格式🎯完成片段 后缀".len());
+    assert_eq!(page.read_with(cx, |p, cx| p.edit_map(cx).display_len()), "前缀 加粗跨格式🎯完成*片段* 后缀".len());
 
     // Single Undo restores the entire pre-IME cross-format text in one step; Redo reapplies it.
     run(&page, cx, "edit.undo");
@@ -11214,237 +11104,8 @@ fn ime_and_always_rich_combined_regression_cjk_emoji_cross_style_lifecycle_and_c
 }
 
 #[gpui::test]
-fn paper_math_bar_covers_click_drag_arrows_preview_errors_ime_and_undo(cx: &mut TestAppContext) {
-    use super::capsule::{CapsuleError, CapsuleKind};
-    use super::math_bar::MathMenuAction;
-    use flowie_ui::components::outline::math_bar::MathBarMetrics;
-    use flowie_ui::text::editor::EditLayout;
-    use gpui::{point, px, size, ClipboardItem, EntityInputHandler, Modifiers, MouseButton};
-
-    let cfg = AppConfig::default();
-    let host_plat = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
-    });
-
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let (inline_row, display_row, create_row, code_row) = session.update(cx, |s, cx| {
-        let inline_row = s.ws.tree.create_at(ROOT, 0, "公式 $x^2$ 与 $unclosed");
-        let display_row = s.ws.tree.create_at(ROOT, 1, "$$\\int_0^1 x\\,dx$$");
-        let create_row = s.ws.tree.create_at(ROOT, 2, "推导 y^2");
-        let code_row = s.ws.tree.create_at(ROOT, 3, "code $x$");
-        s.ws.tree.set_kind(code_row, flowie_core::BlockKind::Code);
-        s.commit_structure(None, None, None, false, false, cx);
-        (inline_row, display_row, create_row, code_row)
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(size(px(960.), px(700.)));
-    cx.run_until_parked();
-
-    let math_bounds = |page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext, raw_start: usize| {
-        page.read_with(cx, |p, app| {
-            let e = p.edit.as_ref().expect("editing row");
-            let layout = e.layout.as_ref().expect("edit layout");
-            let map = p.edit_map(app);
-            let (left, lh) = layout.position_for_raw(raw_start, &map).expect("math left");
-            let end = p.capsule_for_raw(e.target, raw_start, app).expect("math capsule").raw_range.end;
-            let (right, _) = layout.position_for_raw(end, &map).expect("math right");
-            (left, right, lh)
-        })
-    };
-
-    // 1. Arrow keys passing across a formula and multi-text drag selection never open bottom bar.
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(inline_row), 0, window, cx));
-    cx.run_until_parked();
-    let m_start = page.read_with(cx, |p, cx| p.edit_text(cx).find("$x^2$").unwrap());
-    let m_end = m_start + "$x^2$".len();
-    page.update_in(cx, |p, window, cx| {
-        p.right(window, cx);
-        p.right(window, cx);
-        p.right(window, cx);
-        p.right(window, cx);
-    });
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| assert!(p.math_bar.is_none(), "arrow traversal must never open MathBar"));
-
-    let (left, right, lh) = math_bounds(&page, cx, m_start);
-    let cy = left.y + lh * 0.5;
-    // Cross-text drag selection ("式 $x^2$") keeps focus in NodePage.
-    cx.simulate_mouse_down(point(left.x - px(10.), cy), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(point(right.x + px(4.), cy), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(point(right.x + px(4.), cy), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, _cx| {
-        assert!(p.math_bar.is_none(), "cross-text multi-selection must not steal focus");
-        assert!(p.focus.is_focused(window));
-    });
-
-    // Drag-selecting ONLY the complete math capsule opens MathBar on release.
-    cx.simulate_mouse_down(point(left.x - px(1.), cy), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(point(right.x + px(1.), cy), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(point(right.x + px(1.), cy), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        let bar = p.math_bar.as_ref().expect("drag-selecting whole math opens MathBar");
-        assert_eq!(bar.capsule.kind, CapsuleKind::Math { source: "x^2".into(), display: false });
-        assert!(matches!(p.edit.as_ref().unwrap().layout, Some(EditLayout::Segmented(_))));
-    });
-
-    // Esc restores bullet and NodePage focus; caret lands after the capsule.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.math_bar.is_none());
-        assert!(p.focus.is_focused(window));
-        assert_eq!(p.edit_text(cx), "公式 $x^2$ 与 $unclosed");
-        assert_eq!(p.edit.as_ref().unwrap().sel, m_end..m_end);
-    });
-
-    // 2. Single left-click enters bottom bar; invalid preview preserves draft + last valid layout + concise warning.
-    let m_mid = point((left.x + right.x) * 0.5, cy);
-    cx.simulate_mouse_down(m_mid, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(m_mid, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    let field = page.read_with(cx, |p, _| {
-        let bar = p.math_bar.as_ref().expect("click opens MathBar");
-        assert!(bar.last_valid.is_some());
-        bar.field.clone()
-    });
-    let prior_layout = page.read_with(cx, |p, _| p.math_bar.as_ref().unwrap().last_valid.as_ref().unwrap().clone());
-
-    field.update_in(cx, |f, window, cx| {
-        let len = f.text().len();
-        f.replace_text_in_range(Some(0..len), "a + $b", window, cx);
-    });
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        let bar = p.math_bar.as_ref().expect("bar stays open on invalid preview");
-        assert!(bar.live_warning.is_some());
-        assert!(std::sync::Arc::ptr_eq(bar.live_layout.as_ref().unwrap(), &prior_layout));
-    });
-    // Click outside & scroll must never drop invalid draft!
-    cx.simulate_mouse_down(point(px(24.), px(24.)), MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(point(px(24.), px(24.)), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        let bar = p.math_bar.as_ref().expect("click outside keeps invalid draft");
-        assert_eq!(bar.field.read(cx).text(), "a + $b");
-    });
-
-    // Submitting invalid delimiter sets commit_error and keeps draft + field focused.
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        let bar = p.math_bar.as_ref().unwrap();
-        assert_eq!(bar.commit_error.as_ref().map(|e| e.0), Some(CapsuleError::InvalidFormulaDelimiter { display: false }));
-        assert_eq!(bar.field.read(cx).text(), "a + $b");
-    });
-
-    // 3. Chinese IME composition inside MathBar: Enter during composition must not commit,
-    // and committing `\text{你好}` updates in ONE undo step.
-    field.update_in(cx, |f, window, cx| {
-        f.set_text("\\text{", false, cx);
-        f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
-        assert!(f.is_composing());
-    });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| assert!(p.math_bar.is_some(), "Enter during IME must not close bar"));
-    field.update_in(cx, |f, window, cx| {
-        f.replace_text_in_range(None, "你好", window, cx);
-        let end = f.text().len();
-        f.replace_text_in_range(Some(end..end), "}", window, cx);
-        assert!(!f.is_composing());
-    });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.math_bar.is_none());
-        assert!(p.focus.is_focused(window));
-        assert_eq!(p.edit_text(cx), "公式 $\\text{你好}$ 与 $unclosed");
-    });
-    session.update(cx, |s, cx| s.undo(cx));
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 $x^2$ 与 $unclosed"));
-
-    // 4. Right-click opens math context menu (`Unwrap` strips delimiters in one undo step).
-    cx.simulate_mouse_down(m_mid, MouseButton::Right, Modifiers::none());
-    cx.simulate_mouse_up(m_mid, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
-    page.read_with(cx, |p, _| {
-        assert!(p.math_menu.is_some(), "right click on math opens context menu");
-        assert!(p.math_bar.is_none());
-    });
-    page.update_in(cx, |p, window, cx| p.run_math_menu_action(MathMenuAction::Unwrap, window, cx));
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 x^2 与 $unclosed"));
-    session.update(cx, |s, cx| s.undo(cx));
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(inline_row).text, "公式 $x^2$ 与 $unclosed"));
-
-    // 5. Alt-click selects display math; Enter opens MathBar; long formula & narrow window 320x320 stay bounded.
-    cx.simulate_resize(size(px(320.), px(320.)));
-    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(display_row), 0, window, cx));
-    cx.run_until_parked();
-    let (dl, dr, dlh) = math_bounds(&page, cx, 0);
-    let d_pt = point((dl.x + dr.x) * 0.5, dl.y + dlh * 0.5);
-    cx.simulate_mouse_down(d_pt, MouseButton::Left, Modifiers::alt());
-    cx.simulate_mouse_up(d_pt, MouseButton::Left, Modifiers::alt());
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.math_bar.is_none());
-        assert_eq!(p.edit.as_ref().unwrap().sel, 0.."$$\\int_0^1 x\\,dx$$".len());
-        p.newline(window, cx);
-    });
-    cx.run_until_parked();
-    let d_field = page.read_with(cx, |p, _| {
-        let bar = p.math_bar.as_ref().expect("Enter on selected math opens MathBar");
-        assert!(bar.display);
-        bar.field.clone()
-    });
-    let long_src = "a_1 + a_2 + a_3 + a_4 + a_5 + \\frac{\\sum_{i=1}^n x_i}{\\sqrt{1 + x_i^2}} + \\alpha + \\beta + \\gamma";
-    d_field.update_in(cx, |f, window, cx| {
-        let len = f.text().len();
-        f.replace_text_in_range(Some(0..len), long_src, window, cx);
-    });
-    cx.run_until_parked();
-    let narrow = MathBarMetrics::compute(px(900.), true, px(320.), px(320.), 1.0);
-    assert!(narrow.width <= px(304.));
-    assert!(narrow.max_field_height <= px(112.));
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(display_row).text, format!("$${long_src}$$")));
-
-    // 6. `format.wrap("$", "$")` on selection creates new math via MathBar; Esc restores plain text cleanly.
-    page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(create_row), 0, window, cx);
-        if let Some(e) = p.edit.as_mut() {
-            let start = "推导 ".len();
-            e.sel = start..start + "y^2".len();
-        }
-        p.math_or_edit_capsule(false, window, cx);
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(create_row).text, "推导 y^2"));
-
-    // 7. Code block / escaped \$ / paste preserve literal `$` cleanly without hijacking to MathBar.
-    page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(code_row), 0, window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        assert!(p.math_bar.is_none(), "code block must keep `$` literal");
-        p.start_edit(Target::Text(create_row), "推导 y^2".len(), window, cx);
-        <_ as EntityInputHandler>::paste(&mut *p, ClipboardItem::new_string(" $5".into()), window, cx);
-        assert!(p.math_bar.is_none(), "paste must keep `$5` literal");
-    });
-    session.read_with(cx, |s, _| assert_eq!(s.ws.tree.node(create_row).text, "推导 y^2 $5"));
-}
-
-#[gpui::test]
 fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut TestAppContext) {
-    use super::math_bar::MathMenuAction;
+    use super::math::MathMenuAction;
     use flowie_core::tree::Remote;
     use gpui::{point, px, size, Modifiers, MouseButton};
 
@@ -11482,7 +11143,6 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
         cx.simulate_mouse_up(pos, MouseButton::Right, Modifiers::none());
         cx.run_until_parked();
         page.update_in(cx, |p, window, cx| {
-            assert!(p.math_bar.is_none());
             let cap = p.math_menu.as_ref().unwrap().capsule.clone();
             assert_eq!(cap.target, target);
 
@@ -11509,7 +11169,7 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
     // A fresh menu may still edit its own note after the title changes.
     page.update_in(cx, |p, window, cx| {
         let cap = p.capsule_for_raw(Target::Note(mirror), 3, cx).unwrap();
-        p.open_math_context_menu(cap, point(px(40.), px(40.)), false, cx);
+        p.open_math_context_menu(cap, point(px(40.), px(40.)), cx);
         session.update(cx, |s, _| {
             let mut changed = s.ws.tree.node(a).clone();
             changed.text = "new title".into();
@@ -11526,237 +11186,263 @@ fn math_menu_checks_mirror_source_before_unwrapping_text_and_notes(cx: &mut Test
     });
 }
 
-#[gpui::test]
-fn math_menu_keeps_bar_drafts_when_the_mirror_source_changes(cx: &mut TestAppContext) {
-    use super::math_bar::MathMenuAction;
-    use flowie_core::tree::Remote;
-    use gpui::EntityInputHandler as _;
-
-    cx.update(|cx| flowie_ui::platform::install_platform(flowie_ui::platform::create_host(), cx));
-    let h = Harness::new(cx);
-    let raw = "ab $x$";
-    let mirror = h.session.update(cx, |s, cx| {
-        s.ws.tree.set_note(h.a, raw);
-        s.ws.tree.set_note(h.b, raw);
-        let mirror = s.ws.tree.create_mirror(h.a, h.zoomed, 2).unwrap();
-        s.commit_structure(None, None, None, false, false, cx);
-        mirror
-    });
-    cx.run_until_parked();
-    h.window
-        .update(cx, |_, window, cx| {
-            h.page.update(cx, |p, cx| {
-                let target = Target::Note(mirror);
-                for (action, other) in [(MathMenuAction::Unwrap, h.b), (MathMenuAction::KeepLiteralDollar, h.a)] {
-                    p.start_edit(target, 0, window, cx);
-                    if action == MathMenuAction::Unwrap {
-                        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
-                    } else {
-                        p.replace_text_in_range(None, "$", window, cx);
-                    }
-                    p.replace_text_in_range(None, "9", window, cx);
-                    let cap = p.math_bar.as_ref().unwrap().capsule.clone();
-                    p.open_math_context_menu(cap, Default::default(), true, cx);
-                    h.session.update(cx, |s, _| {
-                        let mut changed = s.ws.tree.node(mirror).clone();
-                        changed.mirror = other;
-                        s.ws.tree.apply_remote([Remote::Put(changed)]);
-                    });
-                    p.run_math_menu_action(action, window, cx);
-                    for id in [h.a, h.b] {
-                        assert_eq!(h.session.read(cx).ws.tree.node(id).note, raw);
-                    }
-                    assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), if other == h.b { "x9" } else { "9" });
-                    p.cancel_math_bar(window, cx);
-                }
-            });
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn stale_math_bar_refuses_changed_text_but_preserves_the_draft(cx: &mut TestAppContext) {
-    use gpui::{px, size, EntityInputHandler};
+/// A page with `rows` in a window with the app's own keys.
+fn typing_page<'a>(rows: &[&str], cx: &'a mut TestAppContext) -> (Entity<NodePage>, Vec<NodeId>, &'a mut gpui::VisualTestContext) {
     let host = flowie_ui::platform::create_host();
     cx.update(|cx| {
         flowie_ui::platform::install_platform(host.clone(), cx);
         crate::actions::keymap::KeymapEngine::install(&AppConfig::default(), host.as_ref(), cx);
     });
     let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let (row, other) = session.update(cx, |s, cx| {
-        let row = s.ws.tree.create_at(ROOT, 0, "ab $x$");
-        let other = s.ws.tree.create_at(ROOT, 1, "other");
+    let ids = session.update(cx, |s, cx| {
+        let ids = rows.iter().enumerate().map(|(i, text)| s.ws.tree.create_at(ROOT, i, text)).collect();
         s.commit_structure(None, None, None, false, false, cx);
-        (row, other)
+        ids
     });
     let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(size(px(960.), px(700.)));
+    let (page, cx) = cx.add_window_view(|_, cx| NodePage::new(session, config, ROOT, Default::default(), cx).with_ephemeral("Home"));
+    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        let target = Target::Text(row);
-        p.start_edit(target, 3, window, cx);
-        p.open_math_bar(p.capsule_for_raw(target, 3, cx).unwrap(), window, cx);
-        p.replace_text_in_range(None, "y", window, cx);
-        // A different writer replaced the row before its session event arrived.
-        // The old 3..6 is still valid UTF-8, but now addresses the middle character.
-        session.update(cx, |s, _| s.ws.tree.set_text(row, "新数据"));
-        assert!(p.live_math_preview(cx).is_none(), "do not hide the new text behind an old preview");
-        p.commit_math_bar(window, cx);
-        assert_eq!(p.edit_text(cx), "新数据", "a stale formula must not overwrite unrelated text");
-        let bar = p.math_bar.as_ref().expect("keep the draft available to copy");
-        assert_eq!(bar.field.read(cx).text(), "xy");
-        p.open_math_context_menu(bar.capsule.clone(), gpui::point(px(20.), px(20.)), true, cx);
-        p.run_math_menu_action(super::math_bar::MathMenuAction::Unwrap, window, cx);
-        assert_eq!(p.edit_text(cx), "新数据");
-        assert!(p.cancel_math_bar(window, cx));
+    (page, ids, cx)
+}
 
-        // Cancelling an insertion with a stale byte offset must not strand the caret inside an emoji.
-        p.start_edit(target, 3, window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        p.replace_text_in_range(None, "z", window, cx);
-        session.update(cx, |s, _| s.ws.tree.set_text(row, "😀 test"));
-        p.commit_math_bar(window, cx);
-        assert_eq!(p.edit_text(cx), "😀 test");
-        assert_eq!(p.math_bar.as_ref().unwrap().field.read(cx).text(), "z");
-        p.cancel_math_bar(window, cx);
-        assert!(p.edit_text(cx).is_char_boundary(p.edit.as_ref().unwrap().caret()));
+/// The edited text with `|` at the caret, or `[…]` around the selection.
+fn typed(page: &Entity<NodePage>, cx: &gpui::VisualTestContext) -> String {
+    page.read_with(cx, |p, cx| {
+        let (mut text, sel) = (p.edit_text(cx), p.edit.as_ref().unwrap().sel.clone());
+        if sel.is_empty() {
+            text.insert(sel.start, '|');
+        } else {
+            text.insert(sel.end, ']');
+            text.insert(sel.start, '[');
+        }
+        text
+    })
+}
 
-        // An unrelated change in the same document is not a conflict.
-        p.start_edit(target, "😀".len(), window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        p.replace_text_in_range(None, "v", window, cx);
-        session.update(cx, |s, _| s.ws.tree.set_text(other, "changed"));
-        p.commit_math_bar(window, cx);
-        assert_eq!(p.edit_text(cx), "😀$v$ test");
-        assert!(p.math_bar.is_none());
-    });
+/// What the edited line shows, formulas drawn as `∎`.
+fn shown(page: &Entity<NodePage>, cx: &mut gpui::VisualTestContext) -> String {
+    cx.run_until_parked();
+    page.read_with(cx, |p, cx| {
+        let (raw, map) = (p.edit_text(cx), p.edit_map(cx));
+        let mut out = String::new();
+        let mut at = 0;
+        while at < raw.len() {
+            let next = map.next_cursor(&raw, at);
+            let (from, to) = (map.to_display(at), map.to_display(next));
+            let step = &raw[at..next];
+            if from == to && step.starts_with('$') {
+                out.push('∎');
+            } else {
+                // The visible part of the step: what is left once the hidden markers go.
+                out.extend((at..next).filter(|i| raw.is_char_boundary(*i)).filter_map(|i| {
+                    let c = raw[i..].chars().next()?;
+                    (map.to_display(i + c.len_utf8()) > map.to_display(i)).then_some(c)
+                }));
+            }
+            at = next;
+        }
+        out
+    })
+}
+
+/// Run what each of `keys` is bound to in the outline. The bindings themselves belong to the shell.
+fn keys(page: &Entity<NodePage>, keys: &str, cx: &mut gpui::VisualTestContext) {
+    for key in keys.split(' ') {
+        let (id, args) = match key {
+            "enter" => ("edit.newline", json!({})),
+            "tab" => ("edit.indent", json!({})),
+            "shift-tab" => ("edit.outdent", json!({})),
+            "escape" => ("search.escape", json!({})),
+            "math" => ("format.wrap", json!({ "open": "$", "close": "$" })),
+            "left" => ("edit.left", json!({})),
+            "right" => ("edit.right", json!({})),
+            "home" => ("edit.home", json!({})),
+            "end" => ("edit.end", json!({})),
+            "backspace" => ("edit.backspace", json!({})),
+            "delete" => ("edit.delete", json!({})),
+            "select_right" => ("edit.select_right", json!({})),
+            "select_home" => ("edit.select_home", json!({})),
+            "select_all" => ("edit.select_all", json!({})),
+            "copy" => ("edit.copy", json!({})),
+            other => panic!("no such key: {other}"),
+        };
+        page.update_in(cx, |p, window, cx| {
+            assert!(p.handle_command(&CommandId::new(id), &args, window, cx).unwrap(), "unhandled {key}");
+        });
+        cx.run_until_parked();
+    }
+}
+
+fn put_caret(page: &Entity<NodePage>, id: NodeId, at: usize, cx: &mut gpui::VisualTestContext) {
+    page.update_in(cx, |p, window, cx| p.start_edit(Target::Text(id), at, window, cx));
+    cx.run_until_parked();
 }
 
 #[gpui::test]
-fn paper_math_bar_direct_dollar_typing_display_switch_backspace_and_continue_writing(cx: &mut TestAppContext) {
-    use super::math_bar::MathMenuAction;
-    use gpui::{px, size, EntityInputHandler};
-
-    let cfg = AppConfig::default();
-    let host_plat = flowie_ui::platform::create_host();
-    cx.update(|cx| {
-        flowie_ui::platform::install_platform(host_plat.clone(), cx);
-        crate::actions::keymap::KeymapEngine::install(&cfg, host_plat.as_ref(), cx);
-    });
-
-    let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
-    let row = session.update(cx, |s, cx| {
-        let row = s.ws.tree.create_at(ROOT, 0, "设 ");
-        s.commit_structure(None, None, None, false, false, cx);
-        row
-    });
-    let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
-    let (page, cx) =
-        cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, ROOT, Default::default(), cx).with_ephemeral("Home"));
-    cx.simulate_resize(size(px(800.), px(600.)));
+fn a_formula_opens_into_its_source_at_the_caret_and_closes_behind_it(cx: &mut TestAppContext) {
+    let (page, ids, cx) = typing_page(&["式 $x^2$ 后"], cx);
+    let card = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("math-preview").is_some();
+    put_caret(&page, ids[0], 0, cx);
+    assert_eq!(shown(&page, cx), "式 ∎ 后");
+    assert!(!card(cx));
+    // Coming from the left the source opens before the caret enters it.
+    keys(&page, "right right", cx);
+    assert_eq!((typed(&page, cx).as_str(), shown(&page, cx).as_str()), ("式 |$x^2$ 后", "式 $x^2$ 后"));
+    assert!(!card(cx), "passing by does not flash the result");
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
     cx.run_until_parked();
+    assert!(card(cx));
+    // Every character of the source is a step, and typing changes the result in place.
+    keys(&page, "right right right right", cx);
+    assert_eq!(typed(&page, cx), "式 $x^2|$ 后");
+    let before = cx.debug_bounds("math-preview").unwrap();
+    cx.simulate_input("+y");
+    cx.run_until_parked();
+    let after = cx.debug_bounds("math-preview").unwrap();
+    assert_eq!(typed(&page, cx), "式 $x^2+y|$ 后");
+    assert_eq!(before.origin, after.origin, "the result stays put while it grows");
+    assert!(after.size.width > before.size.width);
+    // Escape hides only the result; the caret stays.
+    keys(&page, "escape", cx);
+    cx.run_until_parked();
+    assert!(!card(cx));
+    assert_eq!(typed(&page, cx), "式 $x^2+y|$ 后");
+    keys(&page, "right right", cx);
+    assert_eq!(shown(&page, cx), "式 ∎ 后");
+    // Coming back shows it again.
+    keys(&page, "left", cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(150));
+    cx.run_until_parked();
+    assert!(card(cx));
+}
 
-    // 1. Typing single `$` directly in bullet text opens MathBar without dropping burst-typed characters;
-    // pressing Enter commits `$x^2$` without splitting the bullet, puts caret AFTER capsule, and continues typing!
+#[gpui::test]
+fn dollars_enter_and_tab_work_inside_a_formula(cx: &mut TestAppContext) {
+    let (page, ids, cx) = typing_page(&["", "", "", "code"], cx);
+    put_caret(&page, ids[0], 0, cx);
+    cx.simulate_input("a $x$");
+    assert_eq!(typed(&page, cx), "a $x$|");
+    keys(&page, "left", cx);
+    cx.simulate_input("$");
+    assert_eq!(typed(&page, cx), "a $x$|", "a dollar before the closing one steps over it");
+    // Right before the closing dollar a line break would end the formula: Enter leaves it.
+    keys(&page, "left enter", cx);
+    assert_eq!(typed(&page, cx), "a $x$|");
+    keys(&page, "left left", cx);
+    cx.simulate_input(r"\frac{a}{b}+");
+    assert_eq!(typed(&page, cx), r"a $\frac{a}{b}+|x$");
+    keys(&page, "shift-tab", cx);
+    assert_eq!(typed(&page, cx), r"a $\frac{a}{b}|+x$");
+    keys(&page, "tab tab", cx);
+    assert_eq!(typed(&page, cx), r"a $\frac{a}{b}+x$|", "past the last bracket Tab leaves the formula");
+    keys(&page, "left left enter", cx);
+    assert_eq!(typed(&page, cx), "a $\\frac{a}{b}+\n|x$", "a formula has more than one line");
+    keys(&page, "end enter", cx);
+    page.read_with(cx, |p, _| assert_ne!(p.editing_node(), Some(ids[0]), "outside it Enter starts a bullet"));
+
+    // Two dollars bring their pair; Enter gives the source its own lines.
+    put_caret(&page, ids[1], 0, cx);
+    cx.simulate_input("$$");
+    assert_eq!(typed(&page, cx), "$$|$$");
+    keys(&page, "enter", cx);
+    cx.simulate_input("a=b");
+    assert_eq!(typed(&page, cx), "$$\na=b|$$");
+    cx.simulate_input("$");
+    assert_eq!(typed(&page, cx), "$$\na=b$|$");
+    cx.simulate_input("$");
+    assert_eq!(typed(&page, cx), "$$\na=b$$|");
+
+    // The shortcut: an empty pair, a selection, and the formula already there.
+    put_caret(&page, ids[2], 0, cx);
+    keys(&page, "math", cx);
+    assert_eq!(typed(&page, cx), "$|$");
+    keys(&page, "backspace", cx);
+    assert_eq!(typed(&page, cx), "|", "an empty pair goes at once");
+    cx.simulate_input("y^2");
+    keys(&page, "select_home math", cx);
+    assert_eq!(typed(&page, cx), "$y^2|$");
+    keys(&page, "end math", cx);
+    assert_eq!(typed(&page, cx), "$y^2|$");
+
+    // Prices, escapes and code keep their dollars.
+    put_caret(&page, ids[3], 4, cx);
+    cx.simulate_input(r" $5, \$");
+    assert_eq!(typed(&page, cx), r"code $5, \$|");
     page.update_in(cx, |p, window, cx| {
-        p.start_edit(Target::Text(row), "设 ".len(), window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        // Immediate keystrokes arriving even before next paint frame must go straight into MathBar!
-        p.replace_text_in_range(None, "x^2", window, cx);
+        p.set_kind_of_ids(&ids[3..], flowie_core::BlockKind::Code, cx);
+        p.start_edit(Target::Text(ids[3]), 0, window, cx);
     });
-    cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        let bar = p.math_bar.as_ref().expect("typing `$` opened MathBar");
-        assert!(!bar.display);
-        assert!(bar.is_new);
-        assert_eq!(bar.field.read(cx).text(), "x^2");
-        assert_eq!(bar.live_source.as_ref(), "x^2");
-    });
+    cx.simulate_input("$$");
+    assert_eq!(typed(&page, cx), r"$$|code $5, \$");
+}
 
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        assert!(p.math_bar.is_none());
-        assert!(p.focus.is_focused(window));
-        assert_eq!(p.edit_text(cx), "设 $x^2$");
-        let after = "设 $x^2$".len();
-        assert_eq!(p.edit.as_ref().unwrap().sel, after..after);
-        // Continue writing normal prose immediately after capsule without reopening MathBar!
-        p.replace_text_in_range(None, " 成立", window, cx);
-        assert!(p.math_bar.is_none());
-    });
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立");
+#[gpui::test]
+fn a_click_on_a_formula_puts_the_caret_in_its_source(cx: &mut TestAppContext) {
+    use gpui::{point, px, Modifiers, MouseButton};
+    let (page, ids, cx) = typing_page(&["ab $x+y+z$ cd", "other"], cx);
+    let spot = |cx: &mut gpui::VisualTestContext, raw_start: usize, raw_end: usize| {
+        page.read_with(cx, |p, cx| {
+            let layout = p.edit.as_ref().unwrap().layout.as_ref().unwrap();
+            let map = p.edit_map(cx);
+            let (left, height) = layout.position_for_raw(raw_start, &map).unwrap();
+            let (right, _) = layout.position_for_raw(raw_end, &map).unwrap();
+            (left, right, height)
+        })
+    };
+    put_caret(&page, ids[0], 0, cx);
+    let (left, right, height) = spot(cx, 3, 10);
+    let end = point(right.x - px(3.), right.y + height * 0.5);
+    cx.simulate_click(end, Modifiers::none());
+    assert_eq!(typed(&page, cx), "ab $x+y+z$| cd");
+    assert_eq!(shown(&page, cx), "ab $x+y+z$ cd");
+    // While the button is down nothing opens, so text doesn't move under the pointer.
+    put_caret(&page, ids[0], 0, cx);
+    cx.simulate_mouse_down(end, MouseButton::Left, Modifiers::none());
+    assert_eq!(shown(&page, cx), "ab ∎ cd");
+    cx.simulate_mouse_move(point(left.x - px(14.), left.y + height * 0.5), MouseButton::Left, Modifiers::none());
+    assert_eq!(shown(&page, cx), "ab ∎ cd");
+    cx.simulate_mouse_up(point(left.x - px(14.), left.y + height * 0.5), MouseButton::Left, Modifiers::none());
+    assert_eq!((typed(&page, cx).as_str(), shown(&page, cx).as_str()), ("a[b $x+y+z$] cd", "ab ∎ cd"));
+    // A source in sight stays while Shift selects in it, and copies as typed.
+    put_caret(&page, ids[0], 5, cx);
+    keys(&page, "select_right select_right copy", cx);
+    assert_eq!((typed(&page, cx).as_str(), shown(&page, cx).as_str()), ("ab $x[+y]+z$ cd", "ab $x+y+z$ cd"));
+    let copied = cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("+y"));
+    // Selecting everything doesn't open what was closed.
+    put_caret(&page, ids[0], 0, cx);
+    keys(&page, "select_all", cx);
+    assert_eq!(shown(&page, cx), "ab ∎ cd");
+    // A press on a row at rest edits it, inside the formula's nearer end.
+    put_caret(&page, ids[1], 0, cx);
+    cx.simulate_click(end, Modifiers::none());
+    assert_eq!(typed(&page, cx), "ab $x+y+z$| cd");
+}
 
-    // 2. Typing `$` then a second `$` when bar is empty switches to block `$$` formula.
-    page.update_in(cx, |p, window, cx| {
-        let len = p.edit_text(cx).len();
-        p.start_edit(Target::Text(row), len, window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        p.replace_text_in_range(None, "a = b", window, cx);
-    });
+#[gpui::test]
+fn a_formula_says_why_it_is_wrong_only_after_a_pause(cx: &mut TestAppContext) {
+    let (page, ids, cx) = typing_page(&["$x$", "$$y$$"], cx);
+    let height = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("math-preview").map(|b| b.size.height)
+    };
+    put_caret(&page, ids[0], 2, cx);
+    cx.simulate_input(r"\fooo");
+    let typing = height(cx).expect("a wrong formula still has a result");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    let paused = height(cx).unwrap();
+    assert!(paused > typing + gpui::px(12.), "{typing} {paused}");
+    cx.simulate_input("o");
+    assert_eq!(height(cx), Some(typing), "typing on takes the message away");
+    // A display formula's result belongs to the page, not to a card over the next rows.
+    let row = |cx: &mut gpui::VisualTestContext| page.read_with(cx, |p, _| p.list.bounds_for_item(p.list_item(ids[1]).unwrap()).unwrap());
+    let rest = row(cx).size.height;
+    put_caret(&page, ids[1], 3, cx);
     cx.run_until_parked();
-    page.read_with(cx, |p, cx| {
-        let bar = p.math_bar.as_ref().expect("second `$` stayed open in MathBar");
-        assert!(bar.display, "second `$` on empty input switches to block display math");
-        assert_eq!(bar.field.read(cx).text(), "a = b");
-    });
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
-
-    // Now let the field mount before pressing the second dollar. This dispatches
-    // via GPUI rather than forwarding two updates through a still-active NodePage.
-    page.update_in(cx, |p, window, cx| {
-        p.replace_text_in_range(None, "$", window, cx);
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("$");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, cx| {
-        let bar = p.math_bar.as_ref().expect("formula field survives a second dollar after paint");
-        assert!(bar.display && bar.field.read(cx).allow_newlines);
-        assert!(bar.field.read(cx).text().is_empty(), "the mode key is not part of the source");
-        assert!(bar.field.read(cx).is_focused(window));
-    });
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
-
-    // 3. Backspace on empty newly-opened MathBar exits cleanly back to bullet without leaving `$`.
-    page.update_in(cx, |p, window, cx| {
-        let len = p.edit_text(cx).len();
-        p.start_edit(Target::Text(row), len, window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("backspace");
-    cx.run_until_parked();
-    page.update_in(cx, |p, window, _cx| {
-        assert!(p.math_bar.is_none());
-        assert!(p.focus.is_focused(window));
-    });
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$");
-
-    // 4. Escaped `\$` and Keep-literal-`$` fallback preserve literal prices (`\$5`).
-    page.update_in(cx, |p, window, cx| {
-        let len = p.edit_text(cx).len();
-        p.start_edit(Target::Text(row), len, window, cx);
-        p.replace_text_in_range(None, " \\", window, cx);
-        p.replace_text_in_range(None, "$", window, cx);
-        assert!(p.math_bar.is_none(), "escaped \\$ must stay literal");
-        p.replace_text_in_range(None, "5 ", window, cx);
-        // Also verify context menu KeepLiteralDollar converts typed `$9` -> `\$9`.
-        p.replace_text_in_range(None, "$", window, cx);
-        p.replace_text_in_range(None, "9", window, cx);
-        let cap = p.math_bar.as_ref().unwrap().capsule.clone();
-        p.open_math_context_menu(cap, gpui::point(gpui::px(40.), gpui::px(40.)), true, cx);
-        p.run_math_menu_action(MathMenuAction::KeepLiteralDollar, window, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(session.read_with(cx, |s, _| s.ws.tree.node(row).text.clone()), "设 $x^2$ 成立$$a = b$$ \\$5 \\$9");
+    assert_eq!(height(cx), None);
+    assert!(row(cx).size.height > rest + gpui::px(10.), "the source and its result are both on screen");
 }
 
 #[gpui::test]

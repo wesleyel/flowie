@@ -10,6 +10,8 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+## [1.3.0-rc.2] - 2026-12-28
+
 ### Changed
 
 - **Editor**

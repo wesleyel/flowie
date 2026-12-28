@@ -1,6 +1,8 @@
 //! Classify unfinished formulas consistently for multiline edits and the format bar.
 
-use flowie_core::markup::{Kind, Markup, SpanKind};
+use std::ops::Range;
+
+use flowie_core::markup::{self, Kind, Markup, SpanKind};
 
 /// Closed formulas have already been classified by the markup parser. For an
 /// unmatched dollar, keep ordinary prices as prose without mistaking "$2^n"
@@ -92,9 +94,138 @@ pub fn bracket_stop(source: &str, caret: usize, back: bool) -> usize {
     }
 }
 
+/// A key that means something of its own at a formula.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathKey {
+    /// `one_line`: the text can't hold a line break.
+    Enter {
+        one_line: bool,
+    },
+    Tab {
+        back: bool,
+    },
+    Dollar,
+}
+
+/// What a [`MathKey`] does: replace `range` and put the caret at `caret`. Only the caret moves
+/// when both are empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MathKeyEdit {
+    pub range: Range<usize>,
+    pub insert: &'static str,
+    pub caret: usize,
+}
+
+/// `None` when `key` with `sel` selected is an ordinary key.
+pub fn math_key(raw: &str, sel: &Range<usize>, key: MathKey) -> Option<MathKeyEdit> {
+    if !raw.contains('$') {
+        return None;
+    }
+    let go = |caret| Some(MathKeyEdit { range: caret..caret, insert: "", caret });
+    match key {
+        MathKey::Enter { one_line } => {
+            let (range, source, display) = source_around(raw, sel)?;
+            // Right before the closing `$` a break would stop it being a formula.
+            let next = [&raw[..sel.start], "\n", &raw[sel.end..]].concat();
+            let holds = raw[source].trim().is_empty() && display
+                || markup::parse_markup(&next)
+                    .spans
+                    .iter()
+                    .any(|sp| sp.range.start == range.start && matches!(sp.kind, SpanKind::Math { .. }) && sp.range.end > sel.start);
+            if one_line || !holds {
+                return go(range.end);
+            }
+            Some(MathKeyEdit { range: sel.clone(), insert: "\n", caret: sel.start + 1 })
+        }
+        MathKey::Tab { back } => {
+            let (range, source, _) = source_around(raw, sel).filter(|_| sel.is_empty())?;
+            let at = sel.start.clamp(source.start, source.end) - source.start;
+            let stop = bracket_stop(&raw[source.clone()], at, back);
+            go(match (stop != at, back) {
+                (true, _) => source.start + stop,
+                (false, true) => range.start,
+                (false, false) => range.end,
+            })
+        }
+        MathKey::Dollar => {
+            let at = sel.is_empty().then_some(sel.start)?;
+            let spans = markup::parse_markup(raw).spans;
+            let mut closes = spans.iter().filter(|sp| matches!(sp.kind, SpanKind::Math { .. })).filter_map(|sp| sp.close.as_ref());
+            if closes.any(|close| close.contains(&at)) {
+                return go(at + 1);
+            }
+            let (before, after) = raw.split_at(at);
+            let lone = before.ends_with('$') && !before.ends_with("$$") && !before.ends_with("\\$");
+            if !lone || spans.iter().any(|sp| sp.kind != SpanKind::Style && sp.range.start < at && at <= sp.range.end) {
+                return None;
+            }
+            // `$|$` from a shortcut becomes `$$|$$`, the same as `$` typed twice.
+            match after.bytes().take_while(|b| *b == b'$').count() {
+                0 => Some(MathKeyEdit { range: at..at, insert: "$$$", caret: at + 1 }),
+                1 => Some(MathKeyEdit { range: at..at + 1, insert: "$$$", caret: at + 1 }),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The formula whose source holds all of `sel`: its whole range and its source. Counts a pair of
+/// `$$` with nothing in it yet.
+fn source_around(raw: &str, sel: &Range<usize>) -> Option<(Range<usize>, Range<usize>, bool)> {
+    let inside = |s: &Range<usize>| s.start <= sel.start && sel.end <= s.end;
+    let spans = markup::parse_markup(raw).spans;
+    let found = spans.iter().find_map(|sp| match &sp.kind {
+        SpanKind::Math { source, display } if inside(source) => Some((sp.range.clone(), source.clone(), *display)),
+        _ => None,
+    });
+    found.or_else(|| {
+        let (before, after) = (&raw[..sel.start], &raw[sel.end..]);
+        let open = before.trim_end().strip_suffix("$$")?.len();
+        let close = raw.len() - after.trim_start().strip_prefix("$$")?.len();
+        // Between two formulas is not inside one.
+        if spans.iter().any(|sp| sp.range.end == open + 2 || sp.range.start == close - 2) {
+            return None;
+        }
+        Some((open..close, open + 2..close - 2, true))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::bracket_stop;
+    use super::{bracket_stop, math_key, MathKey};
+
+    #[test]
+    fn keys_at_a_formula() {
+        let press = |marked: &str, key| {
+            let at = marked.find('|').unwrap();
+            let raw = marked.replace('|', "");
+            math_key(&raw, &(at..at), key).map(|edit| {
+                let text = [&raw[..edit.range.start], edit.insert, &raw[edit.range.end..]].concat();
+                [&text[..edit.caret], "|", &text[edit.caret..]].concat()
+            })
+        };
+        let enter = MathKey::Enter { one_line: false };
+        for (from, key, to) in [
+            ("a $x|+y$", enter, Some("a $x\n|+y$")),
+            ("a $x+y|$ b", enter, Some("a $x+y$| b")),
+            ("a $x|+y$ b", MathKey::Enter { one_line: true }, Some("a $x+y$| b")),
+            ("$$|$$", enter, Some("$$\n|$$")),
+            ("a| $x$", enter, None),
+            ("$x$|$y$", enter, None),
+            ("$\\sqrt{|x}+1$ b", MathKey::Tab { back: false }, Some("$\\sqrt{x}|+1$ b")),
+            ("$x|$ b", MathKey::Tab { back: false }, Some("$x$| b")),
+            ("a $x|$", MathKey::Tab { back: true }, Some("a $|x$")),
+            ("a| b", MathKey::Tab { back: false }, None),
+            ("$x|$ b", MathKey::Dollar, Some("$x$| b")),
+            ("a $|", MathKey::Dollar, Some("a $$|$$")),
+            ("a $|$", MathKey::Dollar, Some("a $$|$$")),
+            ("a \\$|", MathKey::Dollar, None),
+            ("a $$|", MathKey::Dollar, None),
+            ("价格|", MathKey::Dollar, None),
+        ] {
+            assert_eq!(press(from, key).as_deref(), to, "{from:?} {key:?}");
+        }
+    }
     use crate::{clipboard::inside_math_span, selection_format::inspect_selection_formats};
 
     #[test]

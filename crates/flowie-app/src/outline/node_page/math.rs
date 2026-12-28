@@ -1,10 +1,10 @@
 //! Formulas edited in the text: the floating result, and Enter, Tab and `$` inside a formula.
 
-use std::ops::Range;
 use std::time::Duration;
 
 use flowie_core::markup::{self, SpanKind};
 use flowie_editor::capsule::{CapsuleKind, CapsuleSpan};
+use flowie_editor::math_context::{self, MathKey, MathKeyEdit};
 use gpui::{px, AnyElement, App, Context, SharedString, Task, Window};
 
 use flowie_ui::components::outline::math_preview::{math_preview, LineAnchor, MathPreviewMetrics, MathPreviewProps, LINE_GAP};
@@ -259,110 +259,54 @@ impl NodePage {
         self.replace_edit_text_sealed(0..text.len(), &next, Some(edit.sel.end..edit.sel.end), display, cx);
     }
 
-    /// The formula whose source holds all of `sel`: its whole range and its source. Counts a pair
-    /// of `$$` with nothing in it yet.
-    fn math_source_around(raw: &str, sel: &Range<usize>) -> Option<(Range<usize>, Range<usize>, bool)> {
-        let inside = |s: &Range<usize>| s.start <= sel.start && sel.end <= s.end;
-        let spans = markup::parse_markup(raw).spans;
-        let found = spans.iter().find_map(|sp| match &sp.kind {
-            SpanKind::Math { source, display } if inside(source) => Some((sp.range.clone(), source.clone(), *display)),
-            _ => None,
-        });
-        found.or_else(|| {
-            let (before, after) = (&raw[..sel.start], &raw[sel.end..]);
-            let open = before.trim_end().strip_suffix("$$")?.len();
-            let close = raw.len() - after.trim_start().strip_prefix("$$")?.len();
-            // Between two formulas is not inside one.
-            if spans.iter().any(|sp| sp.range.end == open + 2 || sp.range.start == close - 2) {
-                return None;
-            }
-            Some((open..close, open + 2..close - 2, true))
-        })
-    }
-
-    /// Enter inside a formula starts a new line of LaTeX. Where a break would stop it being a
-    /// formula (right before the closing `$`), Enter leaves it instead.
+    /// Enter inside a formula starts a new line of LaTeX, or leaves the formula where a break
+    /// would stop it being one.
     pub(super) fn math_newline(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((target, sel)) = self.edit.as_ref().map(|e| (e.target, e.sel.clone())) else { return false };
-        if self.edit_is_code(cx) {
-            return false;
-        }
-        let raw = self.edit_text(cx);
-        if !raw.contains('$') {
-            return false;
-        }
-        let Some((range, source, display)) = Self::math_source_around(&raw, &sel) else { return false };
         // The page title stays one line.
-        let title = target == Target::Text(self.model.zoom);
-        let next = [&raw[..sel.start], "\n", &raw[sel.end..]].concat();
-        let holds = raw[source].trim().is_empty() && display
-            || markup::parse_markup(&next)
-                .spans
-                .iter()
-                .any(|sp| sp.range.start == range.start && matches!(sp.kind, SpanKind::Math { .. }) && sp.range.end > sel.start);
-        if title || !holds {
-            self.move_caret(range.end, false, cx);
+        let title = self.edit.as_ref().is_some_and(|e| e.target == Target::Text(self.model.zoom));
+        let Some(edit) = self.math_key(MathKey::Enter { one_line: title }, cx) else { return false };
+        if edit.insert.is_empty() {
+            self.move_caret(edit.caret, false, cx);
         } else {
-            self.replace_edit_text_with(sel, "\n", false, true, cx);
+            self.replace_edit_text_with(edit.range, edit.insert, false, true, cx);
         }
         true
     }
 
     /// Tab inside a formula goes to the next bracket, and out of the formula past the last one.
     pub(super) fn math_tab(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        let Some(sel) = self.edit.as_ref().map(|e| e.sel.clone()).filter(Range::is_empty) else { return false };
-        if self.edit_is_code(cx) || self.is_composing() {
+        if self.is_composing() {
             return false;
         }
-        let raw = self.edit_text(cx);
-        if !raw.contains('$') {
-            return false;
-        }
-        let Some((range, source, _)) = Self::math_source_around(&raw, &sel) else { return false };
-        let at = sel.start.clamp(source.start, source.end) - source.start;
-        let stop = flowie_editor::math_context::bracket_stop(&raw[source.clone()], at, back);
-        let to = if stop != at {
-            source.start + stop
-        } else if back {
-            range.start
-        } else {
-            range.end
-        };
-        self.move_caret(to, false, cx);
+        let Some(edit) = self.math_key(MathKey::Tab { back }, cx) else { return false };
+        self.move_caret(edit.caret, false, cx);
         true
     }
 
-    /// `$` typed at a bare caret, where it means more than the character: over a closing `$`, or
-    /// as the second of `$$`, which brings its closing pair.
-    pub(super) fn type_dollar(&mut self, at: usize, cx: &mut Context<Self>) -> bool {
-        if !self.edit_allows_inline_formatting(cx) || self.is_composing() || self.edit.as_ref().is_none_or(|e| !e.sel.is_empty()) {
+    /// `$` typed at a bare caret, where it means more than the character.
+    pub(super) fn type_dollar(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.edit_allows_inline_formatting(cx) || self.is_composing() {
             return false;
         }
-        let raw = self.edit_text(cx);
-        let spans = markup::parse_markup(&raw).spans;
-        let closes = spans.iter().any(|sp| {
-            matches!(sp.kind, SpanKind::Math { .. }) && sp.close.as_ref().is_some_and(|close| close.start <= at && at < close.end)
-        });
-        if closes {
+        let Some(edit) = self.math_key(MathKey::Dollar, cx) else { return false };
+        if edit.insert.is_empty() {
             if let Some(e) = self.edit.as_mut() {
-                e.sel = at + 1..at + 1;
+                e.sel = edit.caret..edit.caret;
                 e.pending = None;
             }
             self.reveal_input_caret = true;
             cx.notify();
-            return true;
+        } else {
+            self.replace_edit_text_sealed(edit.range, edit.insert, Some(edit.caret..edit.caret), false, cx);
         }
-        let before = &raw[..at];
-        let lone = before.ends_with('$') && !before.ends_with("$$") && !before.ends_with("\\$");
-        if !lone || spans.iter().any(|sp| !matches!(sp.kind, SpanKind::Style) && sp.range.start < at && at <= sp.range.end) {
-            return false;
-        }
-        // `$|$` from the shortcut becomes `$$|$$`, the same as `$` typed twice.
-        let end = if raw[at..].starts_with('$') && !raw[at..].starts_with("$$") { at + 1 } else { at };
-        if end == at && raw[at..].starts_with('$') {
-            return false;
-        }
-        self.replace_edit_text_sealed(at..end, "$$$", Some(at + 1..at + 1), false, cx);
         true
+    }
+
+    fn math_key(&self, key: MathKey, cx: &App) -> Option<MathKeyEdit> {
+        let sel = self.edit.as_ref()?.sel.clone();
+        if self.edit_is_code(cx) {
+            return None;
+        }
+        math_context::math_key(&self.edit_text(cx), &sel, key)
     }
 }

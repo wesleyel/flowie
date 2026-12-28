@@ -918,7 +918,7 @@ impl EntityInputHandler for NodePage {
         if range_utf16.is_none() && self.format_bar_key(text, window, cx) {
             return;
         }
-        if text == "$" && range.is_empty() && self.type_dollar(range.start, cx) {
+        if text == "$" && range.is_empty() && self.type_dollar(cx) {
             return;
         }
         self.replace_edit_text(range, text, false, cx);

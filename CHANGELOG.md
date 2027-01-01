@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Editor**
+  - **Clearer thin math rules** in fractions and overlines at small text sizes, without shifting the surrounding text.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

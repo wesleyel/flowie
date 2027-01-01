@@ -40,6 +40,8 @@ final class FormulaPicture: NSObject {
 
 enum MathAttachment {
     private static let cache = NSCache<NSString, UIImage>()
+    // Change when the paint-only rendering policy changes; never reuse a differently rasterized image.
+    private static let rasterRevision = 1
     /// How much bigger than the text a formula on its own shows.
     static let displayScale: CGFloat = 1.12
 
@@ -83,7 +85,7 @@ enum MathAttachment {
 
         let lightFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let darkFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-        let key = "\(math.raw)|\(math.display ? 1 : 0)|\(Int(round(ptSize * 100)))|\(Int(renderScale))|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))"
+        let key = "\(rasterRevision)|\(math.raw)|\(math.display ? 1 : 0)|\(Int(round(ptSize * 100)))|\(renderScale)|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))"
 
         let dynamicImage: UIImage
         if let cached = cache.object(forKey: key as NSString) {
@@ -169,10 +171,18 @@ enum MathAttachment {
 
                 case .rule(let x, let y, let width, let thickness, let dashed, let color):
                     let resolved = resolveColor(color, foreground: foreground)
-                    let h = max(CGFloat(thickness) * ptSize, 1.0 / scale)
+                    // The render target's scale (not the screen's nominal resolution)
+                    // determines its pixel grid. Share the rule policy with GPUI.
+                    guard let span = mathRuleRasterSpan(
+                        center: Double(CGFloat(y) * ptSize),
+                        thickness: Double(CGFloat(thickness) * ptSize),
+                        scale: Double(scale)
+                    ) else { continue }
+                    let top = CGFloat(span.top)
+                    let h = CGFloat(span.height)
                     let x0 = CGFloat(x) * ptSize + padX
                     let w = CGFloat(width) * ptSize
-                    let cy = CGFloat(y) * ptSize
+                    let cy = top + h / 2
                     cg.saveGState()
                     if dashed {
                         cg.setStrokeColor(resolved.cgColor)
@@ -183,7 +193,7 @@ enum MathAttachment {
                         cg.strokePath()
                     } else {
                         cg.setFillColor(resolved.cgColor)
-                        cg.fill(CGRect(x: x0, y: cy - h / 2, width: w, height: h))
+                        cg.fill(CGRect(x: x0, y: top, width: w, height: h))
                     }
                     cg.restoreGState()
 

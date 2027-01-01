@@ -280,7 +280,11 @@ fn build_pre_items(
                         }
                     }
                     if has_nl {
-                        let nl_raw = rich::display_to_raw(map, part_end);
+                        let nl_raw = map
+                            .iter()
+                            .find(|&&(d, _, len)| part_end >= d && part_end < d + len)
+                            .map(|&(d, r, _)| r + (part_end - d))
+                            .unwrap_or_else(|| map.last().map_or(0, |&(_, r, len)| r + len));
                         items.push(PreItem::Newline { raw_offset: nl_raw });
                         part_start = part_end + 1;
                     }
@@ -1632,6 +1636,53 @@ mod tests {
                         assert_eq!(wrapped.index_for_point(hit, true, &map, raw.len()), offset, "{raw}");
                         assert_eq!(wrapped.display_index_at_point(hit), Some(map.to_display(offset)));
                     }
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn home_and_end_respect_hard_breaks_after_hidden_markers(cx: &mut gpui::TestAppContext) {
+        use crate::text::editor::EditLayout;
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let theme = crate::ui::theme::Theme::light();
+        let font = gpui::font("Inter");
+        let style = rich::Style {
+            theme: &theme,
+            font: font.clone(),
+            color: theme.colors.text,
+            completed: false,
+            highlights: &[],
+            code: false,
+            overdue_before: None,
+        };
+        // Inline math forces the segmented editor; the bold closing markers are folded away.
+        for raw in ["**a**\nb $x$", "**甲**\n乙 $x$", "a\nb $x$", "**a**\n\nb $x$"] {
+            let newline_offsets = raw.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>();
+            let caret = newline_offsets.last().unwrap() + 1;
+            cx.update(|window, _| {
+                let ev = rich::build_edit(raw, &(caret..caret), None, &style);
+                for (pieces, map) in [rich::build_display(raw, &style), (ev.pieces, ev.map)] {
+                    let pre = build_pre_items(&pieces, &map, &font, px(15.), px(24.), &Badges::default(), window);
+                    let mapped_newlines = pre
+                        .iter()
+                        .filter_map(|item| match item {
+                            PreItem::Newline { raw_offset } => Some(*raw_offset),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(mapped_newlines, newline_offsets, "newline bytes in {raw:?}");
+                    let layout = SegmentedLayout::build(&pre, &map, raw.len(), &font, px(15.), px(24.), MathAlign::Center, None, window);
+                    let editor = EditLayout::Segmented(Rc::new(layout));
+                    // Exercise the same visual-line-edge operation used by the Home/End handlers.
+                    let mut start = 0;
+                    for &newline in &newline_offsets {
+                        assert_eq!(editor.visual_line_edge(raw, start, &map, true), newline, "End in {raw:?}");
+                        start = newline + 1;
+                        assert_eq!(editor.visual_line_edge(raw, start, &map, false), start, "Home in {raw:?}");
+                    }
+                    let after_first_char = caret + raw[caret..].chars().next().unwrap().len_utf8();
+                    assert_eq!(editor.visual_line_edge(raw, after_first_char, &map, false), caret, "Home from text in {raw:?}");
                 }
             });
         }

@@ -280,7 +280,11 @@ fn build_pre_items(
                         }
                     }
                     if has_nl {
-                        let nl_raw = rich::display_to_raw(map, part_end);
+                        let nl_raw = map
+                            .iter()
+                            .find(|&&(d, _, len)| part_end >= d && part_end < d + len)
+                            .map(|&(d, r, _)| r + (part_end - d))
+                            .unwrap_or_else(|| map.last().map_or(0, |&(_, r, len)| r + len));
                         items.push(PreItem::Newline { raw_offset: nl_raw });
                         part_start = part_end + 1;
                     }

@@ -10,6 +10,11 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Editor**
+  - **Home and End** stay on the current line when navigating multiline text with folded formatting and formulas.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

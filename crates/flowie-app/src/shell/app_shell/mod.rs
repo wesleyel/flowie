@@ -156,6 +156,22 @@ impl AppShell {
             }
         });
 
+        // An explicit browser link must not create an unrelated journal entry.
+        #[cfg(target_family = "wasm")]
+        let linked = super::web_host::zoom_from_location_hash(true).is_some();
+        #[cfg(not(target_family = "wasm"))]
+        let linked = false;
+        if !linked && !background && load_error.is_none() && !first_outline {
+            use crate::config::StartupPage;
+            initial_zoom = match &initial_cfg.startup_page {
+                StartupPage::Resume => initial_zoom,
+                StartupPage::Home => ROOT,
+                StartupPage::Pinned(raw) => {
+                    raw.parse::<NodeId>().ok().filter(|id| !id.is_virtual() && session.read(cx).ws.tree.contains(*id)).unwrap_or(ROOT)
+                }
+                StartupPage::Today => session.update(cx, |s, cx| s.open_day(&flowie_core::search::today(), cx)),
+            };
+        }
         let mut whats_new_after: Option<String> = None;
         let mut whats_new_pending_record: Option<String> = None;
         let mut start_on_whats_new = false;
@@ -193,7 +209,7 @@ impl AppShell {
             );
             host.node_page.update(cx, |np, cx| {
                 np.show_first_capture = first_outline;
-                if !first_outline {
+                if !linked && !first_outline && initial_cfg.startup_page == crate::config::StartupPage::Resume {
                     if let Some((_, saved)) = meta.iter().find(|(key, _)| key == "caret") {
                         np.resume_caret(saved, cx);
                     }

@@ -15,6 +15,37 @@ const FEEDBACK_EMAIL: &str = "wesleyel@icloud.com";
 pub(super) fn register(reg: &mut CommandRegistry) {
     let edit_cap = CommandCapability::TREE_MUTATING | CommandCapability::SCRIPT_SAFE;
     let ui_cap = CommandCapability::UI_ONLY;
+    use crate::config::StartupPage;
+    macro_rules! startup_option {
+        ($id:literal, $choice:expr) => {
+            reg.register(CommandSpec {
+                id: CommandId::new($id),
+                capability: ui_cap,
+                undo: CommandUndoPolicy::None,
+                evaluate: |host, _, cx| {
+                    let choice: Option<StartupPage> = ($choice)(host.current_zoom());
+                    let enabled = choice.is_some()
+                        && (!matches!(choice, Some(StartupPage::Pinned(_))) || host.route_kind() == crate::commands::ActiveRouteKind::Node);
+                    CommandState {
+                        enabled,
+                        checked: enabled && choice.as_ref() == Some(&host.config().read(cx).config().startup_page),
+                        label_override: None,
+                    }
+                },
+                run: |host, _, _, cx| {
+                    if let Some(page) = ($choice)(host.current_zoom()) {
+                        host.config().update(cx, |store, cx| store.update(cx, |cfg| cfg.startup_page = page));
+                    }
+                    Ok(CommandOutput::Void)
+                },
+            });
+        };
+    }
+    startup_option!("app.startup_resume", |_| Some(StartupPage::Resume));
+    startup_option!("app.startup_home", |_| Some(StartupPage::Home));
+    startup_option!("app.startup_today", |_| Some(StartupPage::Today));
+    startup_option!("app.startup_pinned", |id: flowie_core::NodeId| (id != flowie_core::ROOT && !id.is_virtual())
+        .then(|| StartupPage::Pinned(id.to_string())));
 
     reg.register(CommandSpec {
         id: CommandId::new("file.import"),

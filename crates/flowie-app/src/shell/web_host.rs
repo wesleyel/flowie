@@ -49,7 +49,7 @@ fn add_web_fonts(cx: &App, fonts: Vec<Cow<'static, [u8]>>) -> bool {
     true
 }
 
-fn zoom_from_location_hash(on_launch: bool) -> Option<NodeId> {
+pub(super) fn zoom_from_location_hash(on_launch: bool) -> Option<NodeId> {
     let hash = web_sys::window()?.location().hash().ok()?;
     let raw = hash.strip_prefix('#').unwrap_or(&hash).trim();
     if raw.is_empty() {

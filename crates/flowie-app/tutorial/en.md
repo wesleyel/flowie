@@ -1,6 +1,6 @@
 <!-- Outline MD — bullets end with […] tag blocks; see crates/outlinemd/SPEC.md. Shortcut and day: placeholders are filled on insertion; bare template variables stay literal. -->
 - Flowie tutorial — start here  [id:tutorial, star]
-  Start with File → New Page or the + beside Outline. Use File → Quick Capture for a passing thought.
+  Start with File → New Page or the + beside Outline. Use File → Quick Capture for a passing thought. Choose File → On startup to resume, open Home, open today’s journal or pin the current page.
   Four parts: "Quick start" takes five minutes; "Interactive labs" gives you live playgrounds to click and edit; "Example setups" are ready-made workflows to zoom into; "Reference & full documentation" stays separate for look-ups. Bullets with an arrow are folded ({{key:expand}} to open). Delete this page when you're done — Help → Flowie Tutorial brings it back.
   - # Quick start
     - [ ] Click the end of this line and press Enter to add a bullet; Tab indents, Shift-Tab outdents

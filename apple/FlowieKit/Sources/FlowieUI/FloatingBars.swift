@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import FlowieFFI
 
 /// Subtle tactile press-scale feedback (`0.95`) for floating chrome controls.
@@ -669,8 +670,9 @@ private enum BottomDestination: Int, CaseIterable {
 }
 
 /// UIKit owns the thumb, touch tracking, spring/drag transition, accessibility, pointer
-/// and reduced-motion behavior. No overlay or competing long-press recognizer intercepts
-/// the thumb. The top title's menu keeps Choose Date and full ancestor navigation available.
+/// and reduced-motion behavior. The only observer checks whether a finger releases inside
+/// the control, so an out-of-bounds native selection cannot run an app command. It never
+/// recognizes a gesture or draws a thumb. The top title's menu keeps secondary actions.
 private struct NativeBottomNavigation: UIViewRepresentable {
     let selection: BottomDestination?
     let themeRevision: Int
@@ -691,6 +693,10 @@ private struct NativeBottomNavigation: UIViewRepresentable {
         control.isMomentary = false
         control.tintColor = FlowieTheme.accent
         control.addTarget(coordinator, action: #selector(Coordinator.cancelSelection), for: [.touchCancel, .touchUpOutside])
+        control.addGestureRecognizer(NavigationTouchBoundary(
+            began: { [weak coordinator] in coordinator?.touchBegan() },
+            ended: { [weak coordinator] inside in coordinator?.touchEnded(inside: inside) }
+        ))
         control.selectedSegmentIndex = selection?.rawValue ?? UISegmentedControl.noSegment
         coordinator.control = control
         coordinator.renderedSelection = selection
@@ -716,6 +722,8 @@ private struct NativeBottomNavigation: UIViewRepresentable {
         var renderedSelection: BottomDestination?
         var renderedThemeRevision: Int?
         private var pending: BottomDestination?
+        private var touching = false
+        private var cancelling = false
         private var commitScheduled = false
         private var dispatching = false
         private var desiredSelection: BottomDestination?
@@ -739,7 +747,7 @@ private struct NativeBottomNavigation: UIViewRepresentable {
         func update(selection: BottomDestination?, themeRevision: Int) {
             desiredSelection = selection
             desiredThemeRevision = themeRevision
-            guard let control, !control.isTracking, pending == nil, !dispatching else { return }
+            guard let control, !control.isTracking, !touching, !cancelling, pending == nil, !dispatching else { return }
             if renderedSelection != selection || renderedThemeRevision != themeRevision {
                 // Reuse segment identities; never replace the control or its actions during touch tracking.
                 for destination in BottomDestination.allCases {
@@ -755,20 +763,30 @@ private struct NativeBottomNavigation: UIViewRepresentable {
             }
         }
 
-        @objc func cancelSelection() {
+        func touchBegan() {
+            touching = true
+            cancelling = false
             pending = nil
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.update(selection: self.desiredSelection, themeRevision: self.desiredThemeRevision)
-            }
+        }
+
+        func touchEnded(inside: Bool) {
+            touching = false
+            if !inside { cancelSelection() } else { scheduleCommit() }
+        }
+
+        @objc func cancelSelection() {
+            cancelling = true
+            pending = nil
+            scheduleCommit()
         }
 
         private func selected(_ destination: BottomDestination) {
-            // UIKit's action is the source of selection. If it reports intermediate
-            // values while tracking, coalesce until tracking ends so passing over
-            // Up or Jump never navigates or opens a sheet on its own.
+            // UIKit's action is the sole source of the selected segment. Some SDKs
+            // report a segment even when the finger releases outside the control.
+            // Do not perform intermediate actions or honor an out-of-bounds release.
+            guard !cancelling else { return }
             pending = destination
-            scheduleCommit()
+            if !touching { scheduleCommit() }
         }
 
         private func scheduleCommit(after delay: TimeInterval = 0) {
@@ -782,12 +800,25 @@ private struct NativeBottomNavigation: UIViewRepresentable {
         }
 
         private func commitWhenReady() {
-            guard let destination = pending, let control, control.window != nil else {
+            guard let control, control.window != nil else {
                 pending = nil
                 return
             }
+            // The observer sees the actual release even when UISegmentedControl uses an
+            // internal recognizer rather than UIControl's isTracking/touchUpOutside.
+            if touching { return }
             if control.isTracking {
                 scheduleCommit(after: 0.02)
+                return
+            }
+            if cancelling {
+                pending = nil
+                cancelling = false
+                update(selection: desiredSelection, themeRevision: desiredThemeRevision)
+                return
+            }
+            guard let destination = pending else {
+                update(selection: desiredSelection, themeRevision: desiredThemeRevision)
                 return
             }
             pending = nil
@@ -804,6 +835,62 @@ private struct NativeBottomNavigation: UIViewRepresentable {
             // from history, a sidebar or a deep link. Show the actual page, never the last command.
             update(selection: selection, themeRevision: FlowieTheme.revision)
         }
+    }
+}
+
+/// A passive boundary observer: it remains possible and fails at the end of each
+/// touch sequence. Neither it nor UIKit's native recognizers can prevent each other.
+/// It observes release/cancellation only; selection, dragging and Liquid Glass are
+/// still implemented entirely by UISegmentedControl.
+@MainActor
+private final class NavigationTouchBoundary: UIGestureRecognizer {
+    private let began: () -> Void
+    private let ended: (Bool) -> Void
+    private var tracked: UITouch?
+
+    init(began: @escaping () -> Void, ended: @escaping (Bool) -> Void) {
+        self.began = began
+        self.ended = ended
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard tracked == nil, let touch = touches.first else { return }
+        tracked = touch
+        began()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        // The native selector owns movement; only the final release location matters.
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked, touches.contains(tracked) else { return }
+        let inside = view.map { $0.bounds.contains(tracked.location(in: $0)) } ?? false
+        self.tracked = nil
+        ended(inside)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked, touches.contains(tracked) else { return }
+        self.tracked = nil
+        ended(false)
+        state = .failed
+    }
+
+    override func reset() {
+        if tracked != nil {
+            tracked = nil
+            ended(false)
+        }
+        super.reset()
     }
 }
 

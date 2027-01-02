@@ -23,9 +23,9 @@ cd apple/FlowieApp
 xcodebuild -workspace Flowie.xcworkspace -list -json
 xcrun simctl list devices available -j > "$out/devices.json"
 
-# Run the real app on both families. Build before recording, then retain a short
-# native-screen recording of the targeted hold/scrub test and xcresult stills.
-# Video capture can be unavailable on virtual runners; test failures never get ignored.
+# Run the real app on both families. XCTest records the actual screen for its UI tests;
+# the exported gesture attachments contain the video and explicitly named screenshots.
+# Keep full xcresult diagnostics separately on failure.
 status=0
 export_attachments() {
     local result="$1"
@@ -45,25 +45,15 @@ for family in iPhone iPad; do
         -derivedDataPath "$out/DerivedData" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO)
     xcodebuild "${args[@]}" build-for-testing
 
-    # Disable parallel testing so the video is from the very device executing XCTest.
-    xcrun simctl io "$simulator" recordVideo --codec=h264 "$out/$family-gesture.mov" > "$out/$family-recording.log" 2>&1 &
-    recorder=$!
-    if ! xcodebuild "${args[@]}" -resultBundlePath "$out/$family-gesture.xcresult"         -only-testing:ScreenshotTests/NavigationTests/testNativeBottomNavigationHoldAndScrub test-without-building; then
+    if ! xcodebuild "${args[@]}" -resultBundlePath "$out/$family-gesture.xcresult" \
+        -only-testing:ScreenshotTests/NavigationTests/testNativeBottomNavigationHoldAndScrub test-without-building; then
         status=1
     fi
-    kill -INT "$recorder" 2>/dev/null || true
-    for _ in 1 2 3 4 5; do
-        if ! kill -0 "$recorder" 2>/dev/null; then break; fi
-        sleep 1
-    done
-    kill -TERM "$recorder" 2>/dev/null || true
-    wait "$recorder" 2>/dev/null || true
     export_attachments "$out/$family-gesture.xcresult"
 
     if ! xcodebuild "${args[@]}" -resultBundlePath "$out/$family-navigation.xcresult"         -only-testing:ScreenshotTests/NavigationTests         -skip-testing:ScreenshotTests/NavigationTests/testNativeBottomNavigationHoldAndScrub test-without-building; then
         status=1
     fi
-    export_attachments "$out/$family-navigation.xcresult"
     xcrun simctl shutdown "$simulator"
 done
 exit "$status"

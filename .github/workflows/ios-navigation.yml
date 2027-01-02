@@ -39,11 +39,14 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ios-navigation-test-evidence
-          path: |
-            ${{ runner.temp }}/flowie-ios-navigation/*.xcresult
-            ${{ runner.temp }}/flowie-ios-navigation/*-attachments
-            ${{ runner.temp }}/flowie-ios-navigation/*-gesture.mov
-            ${{ runner.temp }}/flowie-ios-navigation/*-recording.log
+          name: ios-native-glass-visual
+          path: ${{ runner.temp }}/flowie-ios-navigation/*-gesture-attachments
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ios-navigation-test-diagnostics
+          path: ${{ runner.temp }}/flowie-ios-navigation/*.xcresult
           if-no-files-found: warn
           retention-days: 7

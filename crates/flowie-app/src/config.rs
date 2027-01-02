@@ -765,6 +765,7 @@ mod tests {
         let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
         let mut saved = serde_json::to_value(&cfg).unwrap();
         // Added since, each at its default.
+        assert_eq!(saved.as_object_mut().unwrap().remove("startup_page"), Some("resume".into()));
         assert_eq!(saved["fonts"].as_object_mut().unwrap().remove("heading"), Some("".into()));
         assert_eq!(saved.as_object_mut().unwrap().remove("sidebar_landscape"), Some(true.into()));
         assert_eq!(saved, old);

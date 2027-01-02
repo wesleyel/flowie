@@ -176,5 +176,13 @@ let project = Project(
             sources: ["ScreenshotTests/**"],
             dependencies: [.target(name: "Flowie")]
         ),
+    ],
+    schemes: [
+        .scheme(
+            name: "Flowie-NavigationTests",
+            shared: true,
+            buildAction: .buildAction(targets: [.target("Flowie")]),
+            testAction: .targets([.testableTarget(target: .target("ScreenshotTests"))], configuration: .debug)
+        ),
     ]
 )

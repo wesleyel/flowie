@@ -1,0 +1,49 @@
+name: iOS Navigation (Simulator)
+
+on:
+  pull_request:
+    paths:
+      - 'apple/FlowieKit/Sources/FlowieUI/**'
+      - 'apple/FlowieKit/Package.swift'
+      - 'apple/FlowieApp/**'
+      - 'scripts/apple/build-ios-ffi.sh'
+      - 'scripts/apple/gen-ffi.sh'
+      - 'scripts/devops/ci/ios-navigation-check.sh'
+      - 'scripts/devops/ci/select-ios-sim.py'
+      - '.github/workflows/ios-navigation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-navigation-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  navigation:
+    name: Native iPhone and iPad navigation
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ios-navigation
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build actual app and run navigation UI tests
+        run: bash scripts/devops/ci/ios-navigation-check.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ios-navigation-test-evidence
+          path: |
+            ${{ runner.temp }}/flowie-ios-navigation/*.xcresult
+            ${{ runner.temp }}/flowie-ios-navigation/*-attachments
+            ${{ runner.temp }}/flowie-ios-navigation/*-gesture.mov
+            ${{ runner.temp }}/flowie-ios-navigation/*-recording.log
+          if-no-files-found: warn
+          retention-days: 7

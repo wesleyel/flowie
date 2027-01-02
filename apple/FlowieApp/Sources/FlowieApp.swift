@@ -78,12 +78,18 @@ final class Launch: ObservableObject {
                let store = launch.store {
                 let home = store.page(.home)
                 for spec in pagesSpec.split(separator: ";") {
-                    let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
+                    let parts = spec.split(separator: ":").map(String.init)
                     guard let title = parts.first, !title.isEmpty else { continue }
                     home.add(title)
-                    if parts.count == 2, let parentID = home.rows.last(where: { $0.depth == 0 && $0.text == title })?.id {
-                        _ = try? store.outline.create(parent: parentID, index: 0, text: parts[1])
-                        _ = try? store.outline.setCollapsed(id: parentID, collapsed: true)
+                    // Each colon denotes one more nested page in this Simulator-only fixture.
+                    // Giving a child its own leaf lets Jump recognize it as a page.
+                    var parentID = home.rows.last(where: { $0.depth == 0 && $0.text == title })?.id
+                    for text in parts.dropFirst() {
+                        guard let id = parentID,
+                              let created = try? store.outline.create(parent: id, index: 0, text: text),
+                              let childID = created.focus?.id else { break }
+                        _ = try? store.outline.setCollapsed(id: id, collapsed: true)
+                        parentID = childID
                     }
                 }
                 try? store.flush()

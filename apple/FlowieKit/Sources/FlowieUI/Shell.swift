@@ -732,13 +732,7 @@ public struct FlowieShell: View {
                             focusedPage: nav.focusedPageModel,
                             safeAreaBottom: safeArea.bottom,
                             onToday: { nav.showToday() },
-                            onChooseDate: { nav.calendarPresented = true },
                             onUpLevel: { nav.upLevel() },
-                            onSelectAncestor: { target, reveal in
-                                let pos = nav.focusedPosition(.window)
-                                let opener: String? = if case .bullet(let pid) = target { pid } else { nil }
-                                nav.replace(at: pos, with: target, opener: opener, reveal: reveal, in: .window)
-                            },
                             onJump: { nav.presentJump() },
                             onCaptureTap: { nav.triggerCaptureTap() },
                             onCaptureLongPress: { nav.triggerCaptureLongPress() },

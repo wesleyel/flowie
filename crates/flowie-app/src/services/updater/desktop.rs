@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use flowie_sync::http;
+use flowie_ui::build_info::{nightly_build, UpdateChannel};
 use flowie_ui::platform::{UpdateKind, OS};
 use sha2::{Digest, Sha256};
 
-use super::{parse_app_store_lookup_json, parse_manifest_json, InstallKind, UpdateAsset, UpdateRelease};
+use super::{manifest_filenames, parse_app_store_lookup_json, parse_manifest_json, valid_sha256, InstallKind, UpdateAsset, UpdateRelease};
 
 const R2_BASE: &str = "https://media.flowie.org/updates";
 const SITE_BASE: &str = "https://flowie.org/updates";
@@ -27,10 +28,13 @@ fn install_kind() -> InstallKind {
 
 pub fn fetch_latest_release(
     running_version: &str,
-    include_prereleases: bool,
+    channel: UpdateChannel,
     update_kind: UpdateKind,
     locale: &str,
 ) -> Result<Option<UpdateRelease>, String> {
+    if (channel == UpdateChannel::Nightly) != nightly_build(running_version).is_some() {
+        return Err("Switching between Nightly and Stable/RC requires a compatible manual installation; back up first.".to_string());
+    }
     let agent = http::agent(Duration::from_secs(8), Duration::from_secs(15));
     let override_url = std::env::var("FLOWIE_UPDATE_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
@@ -60,10 +64,12 @@ pub fn fetch_latest_release(
         return if last_err.is_empty() { Ok(None) } else { Err(format!("couldn't check for updates: {last_err}")) };
     }
 
-    let filename = if include_prereleases { "candidate.json" } else { "latest.json" };
     let candidates: Vec<String> = match override_url {
         Some(url) => vec![url],
-        None => vec![format!("{R2_BASE}/{filename}"), format!("{SITE_BASE}/{filename}")],
+        None => manifest_filenames(channel)
+            .into_iter()
+            .flat_map(|filename| [format!("{R2_BASE}/{filename}"), format!("{SITE_BASE}/{filename}")])
+            .collect(),
     };
 
     let mut last_err = String::new();
@@ -72,7 +78,7 @@ pub fn fetch_latest_release(
     for url in candidates {
         match agent.get(&url).set("User-Agent", "flowie-desktop-updater").call() {
             Ok(resp) => match resp.into_string() {
-                Ok(body) => match parse_manifest_json(&body, running_version, include_prereleases, OS, std::env::consts::ARCH, install) {
+                Ok(body) => match parse_manifest_json(&body, running_version, channel, OS, std::env::consts::ARCH, install) {
                     Ok(res) => return Ok(res),
                     Err(err) => last_err = err,
                 },
@@ -96,6 +102,9 @@ pub fn download_and_install(
     installing: &AtomicBool,
 ) -> Result<(), String> {
     let asset = release.asset.as_ref().ok_or_else(|| "no installer package available for this platform".to_string())?;
+    if !valid_sha256(&asset.sha256) {
+        return Err("Update manifest has no valid SHA-256; download the package manually from flowie.org.".to_string());
+    }
 
     let tmp_dir =
         tempfile::Builder::new().prefix("flowie-update-").tempdir().map_err(|e| format!("couldn't create temporary directory: {e}"))?;
@@ -110,6 +119,9 @@ pub fn download_and_install(
             .or_else(|| asset.github_url.rsplit('/').next().filter(|s| !s.is_empty()))
             .unwrap_or("flowie-update.bin")
     };
+    if Path::new(archive_name).file_name().and_then(|name| name.to_str()) != Some(archive_name) {
+        return Err("Invalid update package filename.".to_string());
+    }
     let archive_path = tmp_dir.path().join(archive_name);
 
     download_with_fallback(asset, &archive_path, progress, total_bytes)?;
@@ -180,12 +192,10 @@ fn stream_and_verify(
     }
     file.flush().map_err(|e| format!("couldn't flush downloaded file: {e}"))?;
 
-    if !asset.sha256.trim().is_empty() {
-        let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        let expected = asset.sha256.trim().to_ascii_lowercase();
-        if actual != expected {
-            return Err(format!("checksum verification failed (expected {expected}, got {actual})"));
-        }
+    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let expected = asset.sha256.trim().to_ascii_lowercase();
+    if actual != expected {
+        return Err(format!("checksum verification failed (expected {expected}, got {actual})"));
     }
     Ok(())
 }

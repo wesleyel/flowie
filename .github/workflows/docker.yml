@@ -63,6 +63,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reject non-official version tags (including desktop Nightly)
+        if: github.ref_type == 'tag'
+        run: python3 scripts/release/channels.py classify "$GITHUB_REF_NAME"
+
       - name: Set lowercase image name
         id: repo
         run: echo "image=${REGISTRY}/$(echo "${GITHUB_REPOSITORY}-server" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"

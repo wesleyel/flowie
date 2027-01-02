@@ -7,7 +7,7 @@ use crate::command_schema::BindingTarget;
 use crate::page::PageEvent;
 use crate::services::updater::UpdateState;
 use crate::settings::SettingsPage;
-use flowie_ui::build_info::running_version;
+use flowie_ui::build_info::{running_version, UpdateChannel};
 use flowie_ui::components::settings::{
     AboutContactProps, AboutTabIntent, AboutTabProps, AboutToggleRowProps, AboutUpdateAction, AboutUpdatesProps,
 };
@@ -19,7 +19,7 @@ impl SettingsPage {
         let caps = platform::host(cx).capabilities().clone();
         let cfg = self.config.read(cx).config().clone();
 
-        let version = env!("CARGO_PKG_VERSION");
+        let version = running_version();
         let commit = flowie_ui::build_info::commit();
         let nodes = self.session.read(cx).ws.tree.len();
 
@@ -59,7 +59,12 @@ impl SettingsPage {
                 prereleases: caps.supports_prereleases().then(|| AboutToggleRowProps {
                     label: t!("settings.about.updates.prereleases").into(),
                     hint: t!("settings.about.updates.prereleases_hint").into(),
-                    on: cfg.update_prereleases,
+                    on: cfg.update_channel() == UpdateChannel::Rc,
+                }),
+                nightly: caps.supports_prereleases().then(|| AboutToggleRowProps {
+                    label: t!("settings.about.updates.nightly").into(),
+                    hint: t!("settings.about.updates.nightly_hint").into(),
+                    on: cfg.update_channel() == UpdateChannel::Nightly,
                 }),
                 status_label: t!("settings.about.updates.status").into(),
                 status_description,
@@ -96,10 +101,23 @@ impl SettingsPage {
             AboutTabIntent::ToggleAutoCheckUpdates => {
                 self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.auto_check_updates = !c.auto_check_updates));
             }
-            AboutTabIntent::TogglePrereleases => {
-                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.update_prereleases = !c.update_prereleases));
+            AboutTabIntent::TogglePrereleases | AboutTabIntent::ToggleNightly => {
+                if self
+                    .updater
+                    .as_ref()
+                    .is_some_and(|u| matches!(u.read(cx).state, UpdateState::Downloading { .. } | UpdateState::Installing { .. }))
+                {
+                    return;
+                }
+                let chosen = if intent == AboutTabIntent::ToggleNightly { UpdateChannel::Nightly } else { UpdateChannel::Rc };
+                self.config.update(cx, |store, cx| {
+                    store.update_mut(cx, |c| {
+                        let next = if c.update_channel() == chosen { UpdateChannel::Stable } else { chosen };
+                        c.set_update_channel(next);
+                    })
+                });
                 if let Some(updater) = self.updater.clone() {
-                    updater.update(cx, |svc, cx| svc.check(false, running_version(), cx));
+                    updater.update(cx, |svc, cx| svc.check_channel_change(running_version(), cx));
                 }
             }
             AboutTabIntent::CheckOrViewUpdates => {

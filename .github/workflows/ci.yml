@@ -173,6 +173,8 @@ jobs:
         with:
           key: lint-xtask
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check Stable and Beta release selection
+        run: python3 -m unittest discover -s scripts/release -p "test_*.py"
       - name: Check bilingual changelogs
         run: cargo xtask check-notes --check
       - name: Check database formats

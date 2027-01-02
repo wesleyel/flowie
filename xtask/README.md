@@ -113,7 +113,7 @@ cargo xtask checksum --version <version> <dir>
 
 ### `tap-update`
 
-Extract `arm64` and `x64` `.dmg` SHA-256 digests from `<sums-file>` and update `Casks/<cask>.rb` (defaults to `flowie`) in `$FLOWIE_TAP_REPO`.
+Extract `arm64` and `x64` `.dmg` SHA-256 digests from `<sums-file>` and update `Casks/<cask>.rb` (defaults to Stable `flowie`; RC is `flowie@rc`) in `$FLOWIE_TAP_REPO`. The Stable cask rejects RCs; neither cask may be downgraded by this command.
 
 ```bash
 cargo xtask tap-update <version> <sums-file> [cask]

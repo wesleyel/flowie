@@ -335,6 +335,9 @@ jobs:
       - name: Compile and run generated Swift FFI smoke (including math rule raster geometry)
         if: needs.lint.outputs.apple == 'true'
         run: sh scripts/apple/ffi-swift-smoke.sh
+      - name: Check FlowieKit Swift package and local preferences
+        if: needs.lint.outputs.apple == 'true'
+        run: sh scripts/apple/package-check.sh
 
   ci-pass:
     name: CI Pass

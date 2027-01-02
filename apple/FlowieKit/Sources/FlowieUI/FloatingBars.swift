@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import FlowieFFI
 
 /// Subtle tactile press-scale feedback (`0.95`) for floating chrome controls.
@@ -330,6 +331,9 @@ struct FloatingTopBar: View {
                     onReplacePage(.home, nil)
                 }
             }
+            Button(NSLocalizedString("Choose Date…", comment: "Menu item to open the calendar date picker"), systemImage: "calendar") {
+                onChooseDate()
+            }
         case .day(let day):
             if let info = page.info {
                 Section {
@@ -409,9 +413,7 @@ struct BottomNavigationPill: View {
     let focusedPage: PageModel?
     var safeAreaBottom: CGFloat = 0
     let onToday: () -> Void
-    let onChooseDate: () -> Void
     let onUpLevel: () -> Void
-    let onSelectAncestor: (PageRef, String?) -> Void
     let onJump: () -> Void
     let onCaptureTap: () -> Void
     let onCaptureLongPress: () -> Void
@@ -420,58 +422,11 @@ struct BottomNavigationPill: View {
 
     static let height: CGFloat = 62
 
-    @StateObject private var suppressedTodayTap = Local(false)
     @StateObject private var suppressedCaptureTap = Local(false)
     @State private var themeRevision = FlowieTheme.revision
 
-    private var activePageRef: PageRef {
-        nav.focusedPageRef
-    }
-
-    private var isTodayActive: Bool {
-        activePageRef == .day(LaunchMemory.today)
-    }
-
-    private var isAtRoot: Bool {
-        activePageRef == .home
-    }
-
-    /// Ancestors ordered from immediate parent at top down to **Home at the bottom closest to the thumb**.
-    private var thumbOrderedAncestors: [(title: String, symbol: String, target: PageRef, reveal: String?)] {
-        let _ = store.revision
-        switch activePageRef {
-        case .home, .stars, .search:
-            return []
-        case .bullet(let id):
-            guard let info = store.bullet(id) else {
-                return [(NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, id)]
-            }
-            var items: [(String, String, PageRef, String?)] = []
-            for (index, crumb) in info.path.enumerated().reversed() {
-                let name = crumb.text.isEmpty
-                    ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
-                    : crumb.text
-                let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                items.append((name, "smallcircle.filled.circle", store.pageRef(bullet: crumb.id), reveal))
-            }
-            items.append((NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, info.path.first?.id ?? info.id))
-            return items
-        case .day(let day):
-            if let dayID = (try? store.outline.journalDay(date: day)) ?? nil,
-               let info = store.bullet(dayID) {
-                var items: [(String, String, PageRef, String?)] = []
-                for (index, crumb) in info.path.enumerated().reversed() {
-                    let name = crumb.text.isEmpty
-                        ? NSLocalizedString("Untitled", comment: "Title of a page whose bullet has no text")
-                        : crumb.text
-                    let reveal = index + 1 < info.path.count ? info.path[index + 1].id : info.id
-                    items.append((name, "smallcircle.filled.circle", store.pageRef(bullet: crumb.id), reveal))
-                }
-                items.append((NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, info.path.first?.id ?? info.id))
-                return items
-            }
-            return [(NSLocalizedString("Home", comment: "Title of the outline's top page"), "house", .home, nil)]
-        }
+    private var selectedDestination: BottomDestination? {
+        BottomDestination.selected(for: nav.focusedPageRef)
     }
 
     var body: some View {
@@ -500,11 +455,21 @@ struct BottomNavigationPill: View {
     }
 
     private var threeIconPill: some View {
-        HStack(spacing: 4) {
-            todayButton
-            upButton
-            jumpButton
-        }
+        NativeBottomNavigation(
+            selection: selectedDestination,
+            themeRevision: themeRevision,
+            activate: { destination in
+                switch destination {
+                case .today: onToday()
+                case .up: onUpLevel()
+                case .jump: onJump()
+                }
+                // Actions operate on the single window history, not on three tabs.
+                return BottomDestination.selected(for: nav.focusedPageRef)
+            }
+        )
+        .frame(maxWidth: .infinity)
+        .frame(height: 50)
         .padding(6)
         .frame(width: 248, height: Self.height)
         .floatingGlass(Capsule())
@@ -533,91 +498,6 @@ struct BottomNavigationPill: View {
         }
     }
 
-    private var todayButton: some View {
-        Button {
-            if suppressedTodayTap.value {
-                suppressedTodayTap.value = false
-                return
-            }
-            onToday()
-        } label: {
-            pillSlot(
-                symbol: isTodayActive ? "sun.max.fill" : "sun.max",
-                active: isTodayActive
-            )
-        }
-        .buttonStyle(FloatingPressButtonStyle())
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                suppressedTodayTap.value = true
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onChooseDate()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    suppressedTodayTap.value = false
-                }
-            }
-        )
-        .hoverEffect()
-        .accessibilityIdentifier("pill.today")
-        .accessibilityLabel(NSLocalizedString("Today", comment: "Title of today's journal page"))
-    }
-
-    @ViewBuilder
-    private var upButton: some View {
-        let ancestors = thumbOrderedAncestors
-        if isAtRoot || ancestors.isEmpty {
-            Button {
-                onUpLevel()
-            } label: {
-                pillSlot(symbol: isAtRoot ? "house.fill" : "arrow.up", active: isAtRoot)
-            }
-            .buttonStyle(FloatingPressButtonStyle())
-            .hoverEffect()
-            .accessibilityIdentifier("pill.up")
-            .accessibilityLabel(NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level"))
-            .accessibilityValue(isAtRoot ? NSLocalizedString("Home", comment: "Title of the outline's top page") : "")
-        } else {
-            Menu {
-                ForEach(Array(ancestors.enumerated()), id: \.offset) { _, item in
-                    Button(item.title, systemImage: item.symbol) {
-                        onSelectAncestor(item.target, item.reveal)
-                    }
-                }
-            } label: {
-                pillSlot(symbol: "arrow.up", active: false)
-            } primaryAction: {
-                onUpLevel()
-            }
-            .hoverEffect()
-            .accessibilityIdentifier("pill.up")
-            .accessibilityLabel(NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level"))
-        }
-    }
-
-    private var jumpButton: some View {
-        Button(action: onJump) {
-            pillSlot(symbol: "magnifyingglass", active: false)
-        }
-        .buttonStyle(FloatingPressButtonStyle())
-        .hoverEffect()
-        .accessibilityIdentifier("pill.jump")
-        .accessibilityLabel(NSLocalizedString("Jump", comment: "Bottom pill button: opens Jump and Command Palette"))
-    }
-
-    private func pillSlot(symbol: String, active: Bool) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 20, weight: active ? .semibold : .medium))
-            .foregroundStyle(active ? Color(uiColor: FlowieTheme.accent) : Color(uiColor: FlowieTheme.muted))
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .background {
-                if active {
-                    Capsule().fill(Color(uiColor: FlowieTheme.accentSoft))
-                }
-            }
-            .contentShape(Capsule())
-    }
-
     private var captureButton: some View {
         Button {
             if suppressedCaptureTap.value {
@@ -630,7 +510,7 @@ struct BottomNavigationPill: View {
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Color(uiColor: FlowieTheme.onAccent))
                 .frame(width: Self.height, height: Self.height)
-                .glassEffect(.regular.tint(Color(uiColor: FlowieTheme.accent)), in: Circle())
+                .glassEffect(.regular.tint(Color(uiColor: FlowieTheme.accent)).interactive(), in: Circle())
         }
         .buttonStyle(FloatingPressButtonStyle())
         .simultaneousGesture(
@@ -741,6 +621,276 @@ struct BottomNavigationPill: View {
         .disabled(disabled)
         .hoverEffect()
         .accessibilityLabel(label)
+    }
+}
+
+// These are commands over one history, not persistent tab destinations. Use UIKit's
+// segmented control (WWDC25: its thumb adopts interactive Liquid Glass automatically)
+// instead of mounting three fake tab roots or drawing a replacement thumb.
+private enum BottomDestination: Int, CaseIterable {
+    case today, up, jump
+
+    static func selected(for page: PageRef) -> Self? {
+        if page == .day(LaunchMemory.today) { return .today }
+        if page == .home { return .up }
+        return nil
+    }
+
+    var identifier: String {
+        switch self {
+        case .today: return "pill.today"
+        case .up: return "pill.up"
+        case .jump: return "pill.jump"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .today: return NSLocalizedString("Today", comment: "Title of today's journal page")
+        case .up: return NSLocalizedString("Up a Level", comment: "Bottom pill button: zoom out one level")
+        case .jump: return NSLocalizedString("Jump", comment: "Bottom pill button: opens Jump and Command Palette")
+        }
+    }
+
+    func image(selected: Bool) -> UIImage? {
+        let name: String = switch self {
+        case .today: selected ? "sun.max.fill" : "sun.max"
+        case .up: selected ? "house.fill" : "arrow.up"
+        case .jump: "magnifyingglass"
+        }
+        let configuration = UIImage.SymbolConfiguration(pointSize: 20, weight: selected ? .semibold : .medium)
+        // Use UIKit's semantic tint (including light/dark, contrast and accessibility
+        // adjustments), rather than painting a custom selected capsule.
+        let image = UIImage(systemName: name, withConfiguration: configuration)?
+            .withRenderingMode(.alwaysTemplate)
+        image?.accessibilityIdentifier = identifier
+        image?.accessibilityLabel = title
+        return image
+    }
+}
+
+/// UIKit owns the thumb, touch tracking, spring/drag transition, accessibility, pointer
+/// and reduced-motion behavior. The only observer checks whether a finger releases inside
+/// the control, so an out-of-bounds native selection cannot run an app command. It never
+/// recognizes a gesture or draws a thumb. The top title's menu keeps secondary actions.
+private struct NativeBottomNavigation: UIViewRepresentable {
+    let selection: BottomDestination?
+    let themeRevision: Int
+    let activate: (BottomDestination) -> BottomDestination?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(activate: activate)
+    }
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let coordinator = context.coordinator
+        // UIAction supplies a localized accessible name even though the segment shows its image.
+        let control = UISegmentedControl(frame: .zero, actions: BottomDestination.allCases.map {
+            coordinator.action(for: $0, selected: selection)
+        })
+        control.accessibilityIdentifier = "pill.navigation"
+        control.apportionsSegmentWidthsByContent = false
+        control.isMomentary = false
+        control.tintColor = FlowieTheme.accent
+        control.addTarget(coordinator, action: #selector(Coordinator.cancelSelection), for: [.touchCancel, .touchUpOutside])
+        control.addGestureRecognizer(NavigationTouchBoundary(
+            began: { [weak coordinator] in coordinator?.touchBegan() },
+            ended: { [weak coordinator] inside in coordinator?.touchEnded(inside: inside) }
+        ))
+        control.selectedSegmentIndex = selection?.rawValue ?? UISegmentedControl.noSegment
+        coordinator.control = control
+        coordinator.renderedSelection = selection
+        coordinator.renderedThemeRevision = themeRevision
+        coordinator.update(selection: selection, themeRevision: themeRevision)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.activate = activate
+        coordinator.update(selection: selection, themeRevision: themeRevision)
+    }
+
+    static func dismantleUIView(_ control: UISegmentedControl, coordinator: Coordinator) {
+        coordinator.control = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var activate: (BottomDestination) -> BottomDestination?
+        weak var control: UISegmentedControl?
+        var renderedSelection: BottomDestination?
+        var renderedThemeRevision: Int?
+        private var pending: BottomDestination?
+        private var touching = false
+        private var cancelling = false
+        private var commitScheduled = false
+        private var dispatching = false
+        private var desiredSelection: BottomDestination?
+        private var desiredThemeRevision = FlowieTheme.revision
+
+        init(activate: @escaping (BottomDestination) -> BottomDestination?) {
+            self.activate = activate
+            super.init()
+        }
+
+        func action(for destination: BottomDestination, selected: BottomDestination?) -> UIAction {
+            UIAction(
+                title: destination.title,
+                image: destination.image(selected: selected == destination),
+                identifier: UIAction.Identifier(rawValue: destination.identifier)
+            ) { [weak self] _ in
+                self?.selected(destination)
+            }
+        }
+
+        func update(selection: BottomDestination?, themeRevision: Int) {
+            desiredSelection = selection
+            desiredThemeRevision = themeRevision
+            guard let control, !control.isTracking, !touching, !cancelling, pending == nil, !dispatching else { return }
+            if renderedSelection != selection || renderedThemeRevision != themeRevision {
+                // Reuse segment identities; never replace the control or its actions during touch tracking.
+                for destination in BottomDestination.allCases {
+                    control.setAction(action(for: destination, selected: selection), forSegmentAt: destination.rawValue)
+                }
+                control.tintColor = FlowieTheme.accent
+                renderedSelection = selection
+                renderedThemeRevision = themeRevision
+            }
+            let index = selection?.rawValue ?? UISegmentedControl.noSegment
+            if control.selectedSegmentIndex != index {
+                control.selectedSegmentIndex = index
+            }
+        }
+
+        func touchBegan() {
+            touching = true
+            cancelling = false
+            pending = nil
+        }
+
+        func touchEnded(inside: Bool) {
+            touching = false
+            if !inside { cancelSelection() } else { scheduleCommit() }
+        }
+
+        @objc func cancelSelection() {
+            cancelling = true
+            pending = nil
+            scheduleCommit()
+        }
+
+        private func selected(_ destination: BottomDestination) {
+            // UIKit's action is the sole source of the selected segment. Some SDKs
+            // report a segment even when the finger releases outside the control.
+            // Do not perform intermediate actions or honor an out-of-bounds release.
+            guard !cancelling else { return }
+            pending = destination
+            if !touching { scheduleCommit() }
+        }
+
+        private func scheduleCommit(after delay: TimeInterval = 0) {
+            guard !commitScheduled else { return }
+            commitScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.commitScheduled = false
+                self.commitWhenReady()
+            }
+        }
+
+        private func commitWhenReady() {
+            guard let control, control.window != nil else {
+                pending = nil
+                return
+            }
+            // The observer sees the actual release even when UISegmentedControl uses an
+            // internal recognizer rather than UIControl's isTracking/touchUpOutside.
+            if touching { return }
+            if control.isTracking {
+                scheduleCommit(after: 0.02)
+                return
+            }
+            if cancelling {
+                pending = nil
+                cancelling = false
+                update(selection: desiredSelection, themeRevision: desiredThemeRevision)
+                return
+            }
+            guard let destination = pending else {
+                update(selection: desiredSelection, themeRevision: desiredThemeRevision)
+                return
+            }
+            pending = nil
+            // A canceled native gesture may restore the previous selection.
+            guard control.selectedSegmentIndex == destination.rawValue else {
+                update(selection: desiredSelection, themeRevision: desiredThemeRevision)
+                return
+            }
+            guard !dispatching else { return }
+            dispatching = true
+            let selection = activate(destination)
+            dispatching = false
+            // Jump is a sheet, Up may still be inside the tree, and navigation can also change
+            // from history, a sidebar or a deep link. Show the actual page, never the last command.
+            update(selection: selection, themeRevision: FlowieTheme.revision)
+        }
+    }
+}
+
+/// A passive boundary observer: it remains possible and fails at the end of each
+/// touch sequence. Neither it nor UIKit's native recognizers can prevent each other.
+/// It observes release/cancellation only; selection, dragging and Liquid Glass are
+/// still implemented entirely by UISegmentedControl.
+@MainActor
+private final class NavigationTouchBoundary: UIGestureRecognizer {
+    private let began: () -> Void
+    private let ended: (Bool) -> Void
+    private var tracked: UITouch?
+
+    init(began: @escaping () -> Void, ended: @escaping (Bool) -> Void) {
+        self.began = began
+        self.ended = ended
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard tracked == nil, let touch = touches.first else { return }
+        tracked = touch
+        began()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        // The native selector owns movement; only the final release location matters.
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked, touches.contains(tracked) else { return }
+        let inside = view.map { $0.bounds.contains(tracked.location(in: $0)) } ?? false
+        self.tracked = nil
+        ended(inside)
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let tracked, touches.contains(tracked) else { return }
+        self.tracked = nil
+        ended(false)
+        state = .failed
+    }
+
+    override func reset() {
+        if tracked != nil {
+            tracked = nil
+            ended(false)
+        }
+        super.reset()
     }
 }
 

@@ -54,8 +54,12 @@ struct PageQuery: EntityStringQuery {
 struct OpenPage: OpenIntent {
     static let title: LocalizedStringResource = "Open Page"
     static let description = IntentDescription("Opens a page of your outline in Flowie.")
+    // IntentExecutionTargets itself is defined only by the iOS 27 SDK
+    // (Xcode 27 / Swift 6.4). Availability alone cannot hide the type from Xcode 26.
+    #if compiler(>=6.4)
     @available(iOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @Parameter(title: "Page", requestValueDialog: "Which page?")
     var target: PageEntity
@@ -83,8 +87,12 @@ struct SearchFlowie: AppIntent {
     static let title: LocalizedStringResource = "Search Flowie"
     static let description = IntentDescription("Searches your outline in Flowie, with the same filters as the Search tab.")
     static let supportedModes: IntentModes = .foreground(.immediate)
+    // IntentExecutionTargets itself is defined only by the iOS 27 SDK
+    // (Xcode 27 / Swift 6.4). Availability alone cannot hide the type from Xcode 26.
+    #if compiler(>=6.4)
     @available(iOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @Parameter(title: "Search For", requestValueDialog: "What do you want to search for?")
     var query: String

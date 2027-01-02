@@ -11,8 +11,12 @@ struct AddToJournal: AppIntent {
     static let title: LocalizedStringResource = "Add to Today’s Journal"
     static let description = IntentDescription("Adds text to the end of today’s journal in Flowie, one bullet a line.")
     static let supportedModes: IntentModes = .background
+    // IntentExecutionTargets itself is defined only by the iOS 27 SDK
+    // (Xcode 27 / Swift 6.4). Availability alone cannot hide the type from Xcode 26.
+    #if compiler(>=6.4)
     @available(iOS 27, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
+    #endif
 
     @Parameter(title: "Text", inputOptions: String.IntentInputOptions(multiline: true), requestValueDialog: "What do you want to add?")
     var text: String

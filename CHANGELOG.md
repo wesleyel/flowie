@@ -9,6 +9,11 @@ candidate; the final release summarizes all changes from its candidates. The `fl
 
 ## [Unreleased]
 
+### Changed
+
+- **iOS**
+  - **Native Liquid Glass navigation** — the Today, Up and Jump controls use iOS’s native interactive selector. Hold and slide between them; the top title menu offers the calendar and ancestor pages. Quick Capture stays separate.
+
 ## [1.3.1-rc.1] - 2027-01-02
 
 ### Added

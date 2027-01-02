@@ -13,6 +13,6 @@
   - Formatting & math  [collapsed]
     - Supports **bold**, *italic*, ~~strikethrough~~, `inline code`, ==highlight==, {blue}text colors{/}, and native LaTeX math like $e^{i\pi}+1=0$. Tap a formula to edit it in place with its result floating below; symbols show wherever the cursor is
   - Quick capture, search & sync  [collapsed]
-    - Use the bottom pill for **Today**, **Up a Level**, and **Jump & Search** (type `>` to run commands; external keyboards on iPad support `⌘K`, `⌘⇧K`, and more)
+    - Tap or hold and slide across the native bottom pill for **Today**, **Up a Level**, and **Jump & Search** (type `>` to run commands; external keyboards on iPad support `⌘K`, `⌘⇧K`, and more). Tap the top title to choose a journal date or an ancestor page
     - Tap **+** on any page to jot to Today's Journal without leaving where you are, or capture from Shortcuts, Siri, Control Center, and the Share Sheet
     - Everything saves automatically on this device and syncs across your Apple devices via iCloud; deleted bullets stay in Recently Deleted for 30 days (more at [flowie.org/docs](https://flowie.org/docs/))

@@ -6,25 +6,40 @@ Flowie 的重要变更记录于此。
 
 ## [Unreleased]
 
+## [1.3.1-rc.1] - 2027-01-02
+
 ### 新增
 
 - **编辑**
   - **启动时** 可从文件菜单选择恢复上次位置、首页、今日日记或指定页面。
   - **新建页面** 可从文件菜单或大纲旁的加号打开。首次使用时可直接快捷录入，空条目会提示当前层级和缩进快捷键。
+- **公式字体**
+  - **选择公式字体**，在「设置 → 外观」中切换。默认仍为 KaTeX Classic，内置采用开放字体许可证的 STIX Two Math 实验选项。Windows 原生客户端还可在本机已安装且通过验证时选择 Cambria Math，Flowie 不随安装包分发该字体。
+  - **安全回退**：遇到不支持的公式或不可用的字体，整条公式回退至 KaTeX Classic，不修改源码或已保存的偏好。字体选择仅在本设备生效。Apple 平台和浏览器版不使用 Windows 专属的 Cambria 字体。
 
 ### 变更
 
 - **界面**
   - **列表操作** 点击圆点和复选框旁的空隙也能选中控件。
-  - **浏览器版** 未指定页面时恢复上次保存的页面，启动失败时提供重试和下载入口。
+  - **浏览器版** 未指定页面时恢复上次保存的页面，启动失败时提供重试和桌面版下载入口。
+  - **代码字体** 的新选项仅提供通过验证的等宽字体；保留原有设置，并在字体无法验证时标明状态。
 - **更新**
-  - **正式版、RC 和 Nightly 渠道**，可在「设置 → 关于」中选择。正式版包括补丁更新，RC 接收最新的候选版与正式版，切回正式版不会降级。Nightly 是独立的实验性构建，进入或退出时需手动安装兼容版本。Homebrew 安装的版本通过对应 cask 更新。
+  - **正式版、RC 和 Nightly 渠道**，可在「设置 → 关于」中选择。正式版包括补丁更新，RC 接收最新的候选版与正式版，切回正式版不会降级。Homebrew 安装的版本通过对应 cask 更新（正式版 `flowie`、RC `flowie@rc`）。
+  - **Nightly** 使用独立的实验性构建源，目前尚未开放公共下载。进入或退出 Nightly 时需手动安装兼容版本。
+- **分发**
+  - 桌面发布与验证流程使用可独立测试的 DevOps 脚本，分别校验正式版和 RC 的分发文件、校验和及构建来源。macOS、Windows 与 Linux 的包管理器检查及清单试运行已纳入流程，尚未向更多包仓库正式提交。
+- **依赖**
+  - 更新 Tokio、flate2、Vite 及 CI 使用的安装 Action。
 
 ### 修复
 
 - **编辑**
   - **Home 和 End** 在含隐藏格式标记和公式的多行文字中定位时，不会跳到其他行。
   - **小字号公式细横线更清晰**，分数线和上划线更稳定，周围文字位置不变。
+
+### 安全
+
+- 更新 zbus 与 variant 相关依赖，修复 RustSec 安全公告 RUSTSEC-2026-0740、RUSTSEC-2026-0741、RUSTSEC-2026-0751 和 RUSTSEC-2026-0752 所列问题。
 
 ## [1.3.0] - 2026-12-28
 
@@ -905,7 +920,8 @@ Flowie 1.0.0 的首个候选版本，以 GPL-3.0-or-later 授权。1.0.0 正式�
 
 - **依赖**: 通过 rusqlite 0.43 内置 SQLite 3.54.1，修复 CVE-2026-119375。
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.0-rc.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.1-rc.1...HEAD
+[1.3.1-rc.1]: https://github.com/wesleyel/flowie/compare/v1.3.0...v1.3.1-rc.1
 [1.3.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.2.3...v1.3.0-rc.1
 [1.2.3]: https://github.com/wesleyel/flowie/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2

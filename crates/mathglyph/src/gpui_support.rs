@@ -5,8 +5,8 @@ use gpui::{
 };
 
 use crate::{
-    font_bytes, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, Color, DisplayItem, GlyphKey, GlyphLookup, MathLayout,
-    PathCommand, TwoGenCache, FONT_FILES,
+    font_bytes, katex_glyph_outline, katex_has_m_glyph, lock_unpoisoned, rule_raster_span, Color, DisplayItem, GlyphKey, GlyphLookup,
+    MathLayout, PathCommand, TwoGenCache, FONT_FILES,
 };
 
 /// Register the embedded KaTeX fonts with GPUI. Call once at startup.
@@ -152,11 +152,19 @@ pub fn paint(layout: &MathLayout, origin: Point<Pixels>, font_size: Pixels, colo
                 None => {}
             },
             DisplayItem::Line { x, y, width, thickness, color: c, .. } => {
-                // Keep rules at least one device pixel thick so fraction bars never vanish.
-                let min = 1.0 / window.scale_factor();
-                let h = (*thickness as f32 * fs).max(min);
-                let top = at(*x, *y) - point(px(0.), px(h / 2.));
-                window.paint_quad(gpui::fill(Bounds::new(top, gpui::size(px(*width as f32 * fs), px(h))), tint(c, color)));
+                // Align thin rules before GPUI rounds the two quad edges independently.
+                // This keeps a one-device-pixel bar from changing thickness or vanishing
+                // at fractional scroll/zoom positions. Use the window's absolute origin.
+                let center = at(*x, *y);
+                if let Some(span) =
+                    rule_raster_span(f64::from(center.y), f64::from(*thickness as f32 * fs), f64::from(window.scale_factor()))
+                {
+                    let top = point(center.x, px(span.top as f32));
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(top, gpui::size(px(*width as f32 * fs), px(span.height as f32))),
+                        tint(c, color),
+                    ));
+                }
             }
             DisplayItem::Rect { x, y, width, height, color: c } => {
                 window.paint_quad(gpui::fill(

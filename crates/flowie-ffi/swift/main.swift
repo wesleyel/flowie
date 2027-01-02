@@ -96,6 +96,14 @@ check(mathFormatted.text == "$x$", "math format")
 let frac = layoutMath(source: #"\frac{a}{b} + \text{中文}"#, display: true)
 check(frac != nil && frac!.width > 0 && frac!.height > 0, "layoutMath valid")
 check(frac!.items.contains { if case .rule = $0 { return true }; return false }, "layoutMath emits fraction rule")
+// The iOS renderer calls this shared paint-only geometry, including fractional display scales.
+for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+    let span = mathRuleRasterSpan(center: 2.3 / scale, thickness: 0.4 / scale, scale: scale)!
+    check(abs(span.top * scale - 2.0) < 1e-9 && abs(span.height * scale - 1.0) < 1e-9, "thin math rule covers one pixel")
+    let thick = mathRuleRasterSpan(center: 2.3 / scale, thickness: 1.4 / scale, scale: scale)!
+    check(abs(thick.height * scale - 1.4) < 1e-9, "thick math rule is unchanged")
+}
+check(mathRuleRasterSpan(center: 0, thickness: 0, scale: 1) == nil, "zero math rule is not painted")
 check(frac!.items.contains { if case .text(_, _, _, let s, _, _, _) = $0 { return s == "中" }; return false }, "layoutMath CJK fallback")
 check(layoutMath(source: #"\frac{1"#, display: false) != nil, "layoutMath repairs incomplete LaTeX")
 check(validateMath(source: #"\frac{1"#, display: false) != nil, "validateMath still flags invalid LaTeX")

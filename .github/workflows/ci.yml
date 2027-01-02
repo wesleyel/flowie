@@ -332,6 +332,9 @@ jobs:
       - name: Clippy and test flowie-ffi
         if: needs.lint.outputs.apple == 'true'
         run: bash scripts/devops/ci/check-apple-ffi.sh
+      - name: Compile and run generated Swift FFI smoke (including math rule raster geometry)
+        if: needs.lint.outputs.apple == 'true'
+        run: sh scripts/apple/ffi-swift-smoke.sh
 
   ci-pass:
     name: CI Pass

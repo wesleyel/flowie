@@ -81,6 +81,19 @@ fn transform_cmds(commands: &[PathCommand], ox: f64, oy: f64, scale: f64) -> Vec
         .collect()
 }
 
+/// Paint-only rule geometry in logical points of the current raster target.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct MathRuleRasterSpan {
+    pub top: f64,
+    pub height: f64,
+}
+
+/// The same horizontal-rule pixel policy used by native and web GPUI.
+#[uniffi::export]
+pub fn math_rule_raster_span(center: f64, thickness: f64, scale: f64) -> Option<MathRuleRasterSpan> {
+    mathglyph::rule_raster_span(center, thickness, scale).map(|span| MathRuleRasterSpan { top: span.top, height: span.height })
+}
+
 const MATH_ERROR_COLOR: &str = "#dc2626";
 
 /// Parse and lay out LaTeX `source` (without `$` delimiters), repairing incomplete or malformed
@@ -214,6 +227,29 @@ fn fault_span(source: &str, start: usize, end: usize) -> std::ops::Range<usize> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_rule_raster_matches_shared_geometry() {
+        let scene = layout_math(r"\frac{a}{b} + \sqrt{x} + \colorbox{red}{x}".into(), false).unwrap();
+        let before = scene.clone();
+        let mut rules = 0;
+        for item in &scene.items {
+            if let MathDrawItem::Rule { y, thickness, .. } = item {
+                rules += 1;
+                for scale in [1.0, 1.25, 2.0, 3.0] {
+                    let center = f64::from(*y) * 12.0;
+                    let thickness = f64::from(*thickness) * 12.0;
+                    let expected = mathglyph::rule_raster_span(center, thickness, scale).unwrap();
+                    let span = math_rule_raster_span(center, thickness, scale).unwrap();
+                    assert_eq!((span.top, span.height), (expected.top, expected.height));
+                }
+            }
+        }
+        assert!(rules > 0);
+        assert!(scene.items.iter().any(|item| matches!(item, MathDrawItem::Rect { .. })));
+        assert_eq!(scene, before); // The raster policy cannot change baseline or other scene items.
+        assert_eq!(math_rule_raster_span(0.0, 0.0, 1.0), None);
+    }
 
     #[test]
     fn faults_point_at_the_source_in_utf16() {

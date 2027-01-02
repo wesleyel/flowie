@@ -402,7 +402,9 @@ fn katex_glyph_outline_uncached(font: &str, char_code: u32) -> Option<Arc<Vec<Pa
 
 #[cfg(any(feature = "gpui", test))]
 mod face_style;
+mod raster;
 mod tolerant;
+pub use raster::{rule_raster_span, RuleRasterSpan};
 pub use tolerant::{layout_tolerant, RecoveryCode, RepairDiagnostic, ToleranceStatus, TolerantLayout};
 
 #[cfg(feature = "gpui")]

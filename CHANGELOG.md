@@ -27,6 +27,7 @@ candidate; the final release summarizes all changes from its candidates. The `fl
 
 - **Editor**
   - **Home and End** stay on the current line when navigating multiline text with folded formatting and formulas.
+  - **Clearer thin math rules** in fractions and overlines at small text sizes, without shifting the surrounding text.
 
 ## [1.3.0] - 2026-12-28
 

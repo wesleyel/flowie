@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Shared paint-only `rule_raster_span` helper for native, web, and FFI renderers.
 - Fault-tolerant live-editing layout (`layout_tolerant`, `TolerantLayout`, `ToleranceStatus`, `RecoveryCode`, `RepairDiagnostic`) built on RaTeX's single-pass `throwOnError: false` parser mode (`ratex_parser::parse_tolerant`): broken fragments become colored literal nodes with byte-spanned diagnostics (preserving each parser `ParseError` `message` alongside `code` and `span`) while the rest of the formula keeps its normal typesetting, plus an isolated ring cache for transient typing prefixes.
 - Public-corpus regression suite (`tests/tolerant_corpus.rs`, KaTeX and RaTeX test formulas): exact parity with strict layout on valid formulas, recovery of invalid ones, every typing prefix, mid-formula mutations and multi-threaded cache isolation.
 
@@ -19,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pixel-align semantic horizontal math rules at or below one device pixel without changing layout or thicker rules.
 - Resolved glyphs are no longer shared between GPUI apps in one process: a second app could paint a glyph from the wrong font, or panic on Linux.
 - Mark the embedded Italic and Bold KaTeX faces as italic/bold when `load_fonts` registers them (the upstream files flag every face as Regular), so text systems that match faces by style flags (cosmic-text, as on the web and Linux) no longer draw upright `KaTeX_Main` glyphs from the Italic face.
 - Skip control characters when resolving glyphs instead of handing them to GPUI's text shaper, which asserts on newlines.

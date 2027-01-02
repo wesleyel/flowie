@@ -45,7 +45,7 @@ when editing moves between fields, a composition is canceled, or a window closes
 
 ## Changed files
 
-Checked against the pristine crate by `scripts/ci/check-gpui-patches.sh --check`; keep this list in sync.
+Checked against the pristine crate by `scripts/devops/ci/check-gpui-patches.sh --check`; keep this list in sync.
 
 - `src/window.rs`
 
@@ -59,7 +59,7 @@ Checked against the pristine crate by `scripts/ci/check-gpui-patches.sh --check`
 3. Audit the new upstream `gpui_platform_macos` (and other macOS `gpui*` crates in `Cargo.lock`)
    for any newly introduced leading-underscore selectors or private frameworks.
 4. Update the version and hunk notes in this file, then run:
-   - `bash scripts/ci/check-gpui-patches.sh --check`
+   - `bash scripts/devops/ci/check-gpui-patches.sh --check`
    - `cargo test -p gpui_platform_macos --lib --locked -- ime_draw_handler ime_callback_internal ime_discard_decisions`
    - `cargo xtask check-private-apis`
    - Build a release macOS `flowie` binary and verify with `cargo xtask check-private-apis --binary <path>`

@@ -373,8 +373,9 @@ impl NodePage {
         }
         let typewriter = self.config.read(cx).config().typewriter_mode;
         let min_h = footer_min_height(f32::from(window.viewport_size().height), self.model.display.is_empty(), typewriter);
-        OutlineFooter { sections, inset, min_height: min_h, compact_capture: false }.paint(
+        OutlineFooter { sections, inset, min_height: min_h, compact_capture: false }.paint_with_hint(
             &theme,
+            (!self.reading_mode && self.model.query.is_empty()).then(|| t!("outline.append_hint").into()),
             cx.listener(|this, intent: &OutlineFooterIntent, window, cx| match *intent {
                 OutlineFooterIntent::ShowMore(kind) => {
                     this.show_more_footer_group(kind == FooterSectionKind::Mirrors, cx);

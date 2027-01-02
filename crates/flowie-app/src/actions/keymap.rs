@@ -503,7 +503,13 @@ pub fn app_menus_for(os: Os) -> Vec<AppMenu> {
 
     let app_menu = os == Os::Mac;
     let mut file_items = vec![
+        Item(NewPage),
         Item(QuickCapture),
+        Submenu {
+            label: t!("shortcut.startup"),
+            label_key: "shortcut.startup",
+            items: vec![Item(StartupResume), Item(StartupHome), Item(StartupToday), Item(StartupPinned)],
+        },
         Sep,
         Item(Import),
         Item(InsertImage),

@@ -179,6 +179,10 @@ impl CommandHost for AppShell {
         let mut sess = self.page_host.read(cx).active_session(cx);
         let active_np = self.page_host.read(cx).active_node_page(cx);
         let mode = match request {
+            PaletteRequest::NewPage => {
+                sess = self.session.clone();
+                PaletteMode::NewPage
+            }
             PaletteRequest::Jump => {
                 sess = self.session.clone();
                 PaletteMode::Jump

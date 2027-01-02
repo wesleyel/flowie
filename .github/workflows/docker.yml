@@ -15,6 +15,8 @@ on:
       - 'crates/treeloom/**'
       - 'crates/*/Cargo.toml'
       - 'xtask/**'
+      - 'scripts/devops/docker/**'
+      - 'scripts/devops/release/channels.py'
       - '.github/workflows/docker.yml'
   push:
     branches: [main]
@@ -31,6 +33,8 @@ on:
       - 'crates/treeloom/**'
       - 'crates/*/Cargo.toml'
       - 'xtask/**'
+      - 'scripts/devops/docker/**'
+      - 'scripts/devops/release/channels.py'
       - '.github/workflows/docker.yml'
     tags:
       - 'v*'
@@ -63,19 +67,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reject non-official version tags (including desktop Nightly)
+        if: github.ref_type == 'tag'
+        run: python3 scripts/devops/release/channels.py classify "$GITHUB_REF_NAME"
+
       - name: Set lowercase image name
         id: repo
-        run: echo "image=${REGISTRY}/$(echo "${GITHUB_REPOSITORY}-server" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/devops/docker/docker_ci.py image
 
       - name: Read Rust toolchain version
         id: toolchain
-        run: |
-          version=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
-          if [[ -z "$version" ]]; then
-            echo "::error::Failed to parse channel from rust-toolchain.toml" >&2
-            exit 1
-          fi
-          echo "rust_version=$version" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/devops/docker/docker_ci.py toolchain
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -93,6 +95,8 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.repo.outputs.image }}
+          # Only the explicit highest-stable rule may publish :latest.
+          flavor: latest=false
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
@@ -133,10 +137,9 @@ jobs:
 
       - name: Export digest
         if: github.event_name != 'pull_request'
-        run: |
-          mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+        run: python3 scripts/devops/docker/docker_ci.py export-digest /tmp/digests
 
       - name: Upload digest
         if: github.event_name != 'pull_request'
@@ -159,9 +162,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Set lowercase image name
         id: repo
-        run: echo "image=${REGISTRY}/$(echo "${GITHUB_REPOSITORY}-server" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/devops/docker/docker_ci.py image
 
       - name: Download digests
         uses: actions/download-artifact@v8
@@ -185,27 +192,15 @@ jobs:
         id: latest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          is_latest=false
-          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            highest=$({
-              printf '%s\n' "$GITHUB_REF_NAME"
-              gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-                --jq '.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | .tag_name'
-              gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
-                --jq '.[].ref | sub("^refs/tags/"; "") | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))'
-            } | sort -V | tail -n 1)
-            if [[ "$highest" == "$GITHUB_REF_NAME" ]]; then
-              is_latest=true
-            fi
-          fi
-          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/devops/docker/docker_ci.py latest
 
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.repo.outputs.image }}
+          # Only the explicit highest-stable rule may publish :latest.
+          flavor: latest=false
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
@@ -215,24 +210,10 @@ jobs:
 
       - name: Create and push manifest list
         id: manifest
-        run: |
-          TAGS=()
-          FIRST_TAG=""
-          while IFS= read -r tag; do
-            if [ -n "$tag" ]; then
-              TAGS+=(-t "$tag")
-              if [ -z "$FIRST_TAG" ]; then
-                FIRST_TAG="$tag"
-              fi
-            fi
-          done < <(printf '%s\n' "${{ steps.meta.outputs.tags }}")
-          SOURCES=()
-          for f in /tmp/digests/*; do
-            SOURCES+=("${{ steps.repo.outputs.image }}@sha256:$(basename "$f")")
-          done
-          docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
-          digest="sha256:$(docker buildx imagetools inspect "$FIRST_TAG" --raw | sha256sum | awk '{print $1}')"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        env:
+          IMAGE: ${{ steps.repo.outputs.image }}
+          METADATA_TAGS: ${{ steps.meta.outputs.tags }}
+        run: python3 scripts/devops/docker/docker_ci.py publish-manifest /tmp/digests
 
       - name: Attest build provenance for Docker image
         uses: actions/attest-build-provenance@v4

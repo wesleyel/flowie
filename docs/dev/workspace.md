@@ -23,7 +23,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-app` | The desktop app crate (`flowie` binary, browser wasm `cdylib` exports, and static `tests/` for `i18n_check`, `store_keys`, `layering`): owns all outline data, persistence, sync, app configuration/command schemas, domain actions, and host services, organized into internal layered modules (`command_schema` -> `config` -> `services`, `agent`, `actions` -> `page` -> `commands`, `outline`, `settings`, `share` -> `overlays` -> `shell`, `debug_hooks`). |
 | `flowie-debug` | Standalone debug & screenshot binary (`flowie-debug`, `shot`, `bench-ui`, `--headless`, `shot.*` IPC, `flowie_debug_*` MCP tools) powered by `gpui/test-support`. Plugs into `flowie-app` at startup via `flowie_app::debug_hooks`, keeping `gpui/test-support` and `image` out of the shipped `flowie` binary. |
 | `flowie-bench-support` | Internal benchmark support crate (`publish = false`): shared `CountingAllocator`, timing/reporting helpers, and deterministic outline text generators used by `flowie-core`, `flowie-doc`, and `flowie-app` benchmarks. |
-| `third_party/gpui_platform_macos` | Patched `gpui_platform_macos` (`0.3.0`) backend without private AppKit APIs, for the Mac App Store. Reapply the patch when bumping `gpui`; `scripts/ci/check-gpui-patches.sh --check` diffs it against its crates.io source. |
+| `third_party/gpui_platform_macos` | Patched `gpui_platform_macos` (`0.3.0`) backend without private AppKit APIs, for the Mac App Store. Reapply the patch when bumping `gpui`; `scripts/devops/ci/check-gpui-patches.sh --check` diffs it against its crates.io source. |
 
 ## Desktop crates & module layering
 

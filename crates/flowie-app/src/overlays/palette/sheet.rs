@@ -40,6 +40,7 @@ impl PaletteModal {
         let title = match &self.mode {
             PaletteMode::Commands => t!("palette.title.commands"),
             PaletteMode::Jump if commands => t!("palette.title.commands"),
+            PaletteMode::NewPage => t!("shortcut.new-page"),
             PaletteMode::Jump => t!("palette.title.jump"),
             PaletteMode::MoveTo(_) => t!("palette.title.move"),
             PaletteMode::MirrorTo(_) => t!("palette.title.mirror_to"),
@@ -60,7 +61,14 @@ impl PaletteModal {
         PaletteSheet {
             title,
             switch_label: can_switch.then(|| if commands { t!("palette.bullets") } else { t!("palette.title.commands") }),
-            input_icon: if commands { "command" } else { "search" }.into(),
+            input_icon: if self.mode == PaletteMode::NewPage {
+                "plus"
+            } else if commands {
+                "command"
+            } else {
+                "search"
+            }
+            .into(),
             save_search: save_search.flatten(),
             selected: self.selected,
             count: self.entries.len(),

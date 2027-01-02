@@ -90,6 +90,8 @@ impl PaletteModal {
         let status = (count == 0).then(|| {
             if self.search_task.is_some() {
                 t!("outline.searching")
+            } else if self.mode == PaletteMode::NewPage {
+                t!("palette.on_home")
             } else if commands {
                 t!("palette.no_commands")
             } else if self.query_field.read(cx).text().trim().is_empty() {

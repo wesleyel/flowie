@@ -1,21 +1,24 @@
 use std::sync::Arc;
 
+use flowie_ui::build_info::UpdateChannel;
 use flowie_ui::platform::Os;
 use futures::AsyncReadExt as _;
 use http_client::http::Request;
 use http_client::{AsyncBody, HttpClient};
 use wasm_bindgen::JsCast as _;
 
-use super::{parse_manifest_json, UpdateRelease};
+use super::{manifest_filenames, parse_manifest_json, UpdateRelease};
 
 pub async fn fetch_latest_release(
     http: Arc<dyn HttpClient>,
     running_version: String,
-    include_prereleases: bool,
+    _channel: UpdateChannel,
 ) -> Result<Option<UpdateRelease>, String> {
-    let filename = if include_prereleases { "candidate.json" } else { "latest.json" };
     let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_else(|| "https://flowie.org".to_string());
-    let urls = [format!("{}/updates/{filename}", origin.trim_end_matches('/')), format!("https://media.flowie.org/updates/{filename}")];
+    // Reload the existing rolling Web preview; do not promise a desktop RC or Nightly build.
+    let urls = manifest_filenames(UpdateChannel::Stable).iter().copied().flat_map(|filename| {
+        [format!("{}/updates/{filename}", origin.trim_end_matches('/')), format!("https://media.flowie.org/updates/{filename}")]
+    });
 
     let mut last_err = String::new();
     for url in urls {
@@ -33,7 +36,7 @@ pub async fn fetch_latest_release(
                 return parse_manifest_json(
                     &raw,
                     &running_version,
-                    include_prereleases,
+                    UpdateChannel::Stable,
                     Os::Web,
                     std::env::consts::ARCH,
                     super::InstallKind::Archive,

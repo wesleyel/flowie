@@ -25,7 +25,7 @@ impl AppShell {
         }
         match mode {
             PaletteMode::Commands => {}
-            PaletteMode::Jump => match choice {
+            PaletteMode::NewPage | PaletteMode::Jump => match choice {
                 PaletteChoice::Node(id) => self.navigate(ShellRoute::Node(id), window, cx),
                 PaletteChoice::Search(q) => {
                     self.navigate(ShellRoute::Node(ROOT), window, cx);

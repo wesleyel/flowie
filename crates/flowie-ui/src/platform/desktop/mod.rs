@@ -4,6 +4,7 @@ pub mod folder_access;
 pub mod hotkey;
 pub mod macos_titlebar;
 pub mod tray;
+mod update_owner;
 pub mod window_frame;
 pub mod window_place;
 
@@ -42,7 +43,13 @@ impl DesktopPlatform {
             supports_global_hotkey: true,
             supports_close_action_setting: matches!(OS, Os::Windows | Os::Linux),
             supports_window_frame: OS == Os::Linux,
-            update_kind: if is_mas { UpdateKind::AppStore } else { UpdateKind::Desktop },
+            update_kind: if is_mas {
+                UpdateKind::AppStore
+            } else if update_owner::package_managed() {
+                UpdateKind::None
+            } else {
+                UpdateKind::Desktop
+            },
             os_display_name: match OS {
                 Os::Mac => "macOS",
                 Os::Windows => "Windows",

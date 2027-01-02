@@ -165,10 +165,10 @@ fn generate_web_notices(root: &Path, augmented_path: &OsString) -> Result<()> {
                 "generate",
                 "--no-default-features",
                 "-c",
-                "scripts/release/about.toml",
+                "scripts/devops/web/about.toml",
                 "-m",
                 "crates/flowie-app/Cargo.toml",
-                "scripts/release/about.hbs",
+                "scripts/devops/web/about.hbs",
                 "-o",
             ])
             .arg(&notices_path)

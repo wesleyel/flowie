@@ -382,6 +382,15 @@ pub struct OutlineFooter {
 
 impl OutlineFooter {
     pub fn paint(self, theme: &Theme, on_intent: impl Fn(&OutlineFooterIntent, &mut Window, &mut App) + 'static) -> AnyElement {
+        self.paint_with_hint(theme, None, on_intent)
+    }
+
+    pub fn paint_with_hint(
+        self,
+        theme: &Theme,
+        hint: Option<SharedString>,
+        on_intent: impl Fn(&OutlineFooterIntent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let on_intent: Rc<dyn Fn(&OutlineFooterIntent, &mut Window, &mut App)> = Rc::new(on_intent);
         if self.compact_capture {
             return div()
@@ -464,7 +473,17 @@ impl OutlineFooter {
             .flex()
             .flex_col()
             .children(backlinks_block)
-            .child(div().flex_1().min_h(px((self.min_height - 40.).max(200.))))
+            .child(div().flex_1().min_h(px((self.min_height - 40.).max(200.))).when_some(hint, |d, label| {
+                d.group("append-space").cursor_text().child(
+                    div()
+                        .pl(px(inset))
+                        .pt_1()
+                        .text_color(theme.colors.muted)
+                        .opacity(0.)
+                        .group_hover("append-space", |s| s.opacity(1.))
+                        .child(label),
+                )
+            }))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 on_append(&OutlineFooterIntent::AppendAndEdit, window, cx);
             })

@@ -228,8 +228,34 @@ async function boot(): Promise<void> {
 
 boot().catch((err) => {
   console.error("Flowie failed to start:", err);
+  const zh = (new URLSearchParams(location.search).get("lang") || navigator.language).startsWith("zh");
+  const message = err instanceof Error ? err.message : String(err);
+  const details = [document.body.innerText.trim(), message].filter(Boolean).join("\n");
+  const graphics = /webgpu|webgl|graphics backend|graphics adapter/i.test(details);
+  const panel = document.createElement("main");
+  panel.lang = zh ? "zh-CN" : "en";
+  panel.style.cssText = "box-sizing:border-box;height:100%;overflow:auto;padding:8vh 6vw;font:16px/1.6 system-ui;color-scheme:light dark;background:Canvas;color:CanvasText";
+  const title = document.createElement("h1");
+  title.textContent = zh ? "Flowie 未能启动" : "Flowie couldn’t start";
+  const help = document.createElement("p");
+  help.textContent = graphics
+    ? (zh ? "请检查浏览器是否开启了图形加速，重启浏览器后再试。" : "Check that graphics acceleration is enabled, then restart your browser.")
+    : (zh ? "请检查网络连接和浏览器的网站存储权限后重试。" : "Check your connection and site storage permissions, then try again.");
+  const retry = document.createElement("button");
+  retry.textContent = zh ? "重新尝试" : "Try again";
+  retry.style.cssText = "min-height:44px;padding:0 16px;margin:0 16px 16px 0;font:inherit;cursor:pointer";
+  retry.onclick = () => location.reload();
+  const download = document.createElement("a");
+  download.href = "https://github.com/wesleyel/flowie/releases/latest";
+  download.textContent = zh ? "下载桌面版" : "Download desktop app";
+  const disclosure = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent = zh ? "技术详情" : "Technical details";
   const pre = document.createElement("pre");
-  pre.style.cssText = "margin:24px;font:14px/1.5 monospace;color:#c00;white-space:pre-wrap;";
-  pre.textContent = `Flowie failed to start: ${err instanceof Error ? err.message : String(err)}`;
-  document.body.appendChild(pre);
+  pre.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere";
+  pre.textContent = details;
+  disclosure.append(summary, pre);
+  panel.append(title, help, retry, download, disclosure);
+  document.body.replaceChildren(panel);
+  retry.focus();
 });

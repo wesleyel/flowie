@@ -122,6 +122,7 @@ pub struct AboutUpdatesProps {
     pub title: SharedString,
     pub auto_check: AboutToggleRowProps,
     pub prereleases: Option<AboutToggleRowProps>,
+    pub nightly: Option<AboutToggleRowProps>,
     pub status_label: SharedString,
     pub status_description: Option<SharedString>,
     pub status_action: AboutUpdateAction,
@@ -143,6 +144,7 @@ pub struct AboutContactProps {
 pub enum AboutTabIntent {
     ToggleAutoCheckUpdates,
     TogglePrereleases,
+    ToggleNightly,
     CheckOrViewUpdates,
     WriteFeedback,
     OpenGitHub,
@@ -183,6 +185,13 @@ impl AboutTabProps<'_> {
                 SettingRow::new(pre.label).description(pre.hint).inline_control(pre_switch)
             });
 
+            let nightly_row = u.nightly.map(|nightly| {
+                let on_nightly = emit.clone();
+                let switch = Switch::new("update-nightly", nightly.on)
+                    .on_click(move |_, window, cx| on_nightly(AboutTabIntent::ToggleNightly, window, cx));
+                SettingRow::new(nightly.label).description(nightly.hint).inline_control(switch)
+            });
+
             let on_check = emit.clone();
             let status_btn = match u.status_action {
                 AboutUpdateAction::Checking(label) => Button::secondary("check-updates", label).disabled(true),
@@ -201,6 +210,7 @@ impl AboutTabProps<'_> {
                 .title(u.title)
                 .child(SettingRow::new(u.auto_check.label).description(u.auto_check.hint).inline_control(auto_switch))
                 .when_some(pre_row, |group, row| group.child(row))
+                .when_some(nightly_row, |group, row| group.child(row))
                 .child(status_row)
         });
 

@@ -729,6 +729,7 @@ impl StandaloneAllTabsSettingsConsumer {
                         hint: "Test upcoming builds".into(),
                         on: self.prereleases,
                     }),
+                    nightly: None,
                     status_label: "Update status".into(),
                     status_description: Some("Up to date".into()),
                     status_action: AboutUpdateAction::CheckNow("Check now".into()),

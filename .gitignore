@@ -23,7 +23,7 @@ __pycache__/
 /apple/FlowieApp/*.xcodeproj/
 /apple/FlowieApp/*.xcworkspace/
 
-# Built by scripts/release/build-web.sh (icon.png copied from assets/ by web/vite.config.ts)
+# Built by cargo xtask web build (icon.png copied from assets/ by web/vite.config.ts)
 /web/pkg/
 /web/node_modules/
 /web/dist/

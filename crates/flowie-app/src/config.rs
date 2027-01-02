@@ -339,9 +339,24 @@ impl SyncConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartupPage {
+    #[default]
+    Resume,
+    Home,
+    Today,
+    Pinned(String),
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub startup_page: StartupPage,
     pub theme: ThemeMode,
     /// Theme ids used in light and dark appearance (empty = the built-in default).
     pub light_theme: String,
@@ -401,7 +416,11 @@ pub struct AppConfig {
     pub seen_version: Option<String>,
     pub whats_new_after_updates: bool,
     pub auto_check_updates: bool,
+    /// RC follows stable and release candidates. Keep this persisted key for older clients.
     pub update_prereleases: bool,
+    /// Nightly is a separate opt-in. It is never passed to legacy prerelease clients.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub update_nightly: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skipped_update_version: String,
     pub close_action: CloseAction,
@@ -433,6 +452,7 @@ impl Default for AppConfig {
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
             math_align: MathAlign::default(),
+            startup_page: StartupPage::Resume,
             sidebar_open: false,
             sidebar_width: 0,
             sidebar_starred_collapsed: false,
@@ -444,7 +464,8 @@ impl Default for AppConfig {
             seen_version: None,
             whats_new_after_updates: true,
             auto_check_updates: true,
-            update_prereleases: false,
+            update_prereleases: flowie_ui::build_info::official_prerelease(flowie_ui::build_info::running_version()) == Some(true),
+            update_nightly: flowie_ui::build_info::nightly_build(flowie_ui::build_info::running_version()).is_some(),
             skipped_update_version: String::new(),
             close_action: CloseAction::default(),
             paragraph_enter: ParagraphEnter::default(),
@@ -455,6 +476,23 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn update_channel(&self) -> flowie_ui::build_info::UpdateChannel {
+        use flowie_ui::build_info::UpdateChannel;
+        if self.update_nightly {
+            UpdateChannel::Nightly
+        } else if self.update_prereleases {
+            UpdateChannel::Rc
+        } else {
+            UpdateChannel::Stable
+        }
+    }
+
+    pub fn set_update_channel(&mut self, channel: flowie_ui::build_info::UpdateChannel) {
+        use flowie_ui::build_info::UpdateChannel;
+        self.update_nightly = channel == UpdateChannel::Nightly;
+        self.update_prereleases = channel == UpdateChannel::Rc;
+    }
+
     /// Parse JSON from disk/localStorage and migrate any legacy `"keys"` map into `bindings`.
     pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
         let mut cfg: Self = serde_json::from_str(raw)?;
@@ -753,6 +791,7 @@ mod tests {
         let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
         let mut saved = serde_json::to_value(&cfg).unwrap();
         // Added since, each at its default.
+        assert_eq!(saved.as_object_mut().unwrap().remove("startup_page"), Some("resume".into()));
         assert_eq!(saved["fonts"].as_object_mut().unwrap().remove("heading"), Some("".into()));
         assert_eq!(saved.as_object_mut().unwrap().remove("sidebar_landscape"), Some(true.into()));
         assert_eq!(saved, old);
@@ -772,6 +811,17 @@ mod tests {
         assert!(!saved.contains("\"keys\""), "{saved}");
         let reloaded = AppConfig::from_json_str(&saved).unwrap();
         assert_eq!(reloaded.bindings, cfg.bindings);
+    }
+
+    #[test]
+    fn startup_page_defaults_to_resume_and_round_trips() {
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.startup_page, StartupPage::Resume);
+        for choice in [StartupPage::Home, StartupPage::Today, StartupPage::Pinned("123".into())] {
+            let cfg = AppConfig { startup_page: choice.clone(), ..AppConfig::default() };
+            let after: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(after.startup_page, choice);
+        }
     }
 
     #[test]
@@ -916,7 +966,11 @@ mod tests {
     fn update_settings_default_and_round_trip() {
         let cfg = AppConfig::from_json_str("{}").unwrap();
         assert!(cfg.auto_check_updates);
-        assert!(!cfg.update_prereleases);
+        assert_eq!(
+            cfg.update_prereleases,
+            flowie_ui::build_info::official_prerelease(flowie_ui::build_info::running_version()) == Some(true)
+        );
+        assert!(!AppConfig::from_json_str(r#"{"update_prereleases":false}"#).unwrap().update_prereleases);
         assert!(cfg.skipped_update_version.is_empty());
         assert!(!serde_json::to_string(&cfg).unwrap().contains("skipped_update_version"));
 
@@ -924,6 +978,16 @@ mod tests {
         let parsed = AppConfig::from_json_str(raw).unwrap();
         assert!(!parsed.auto_check_updates);
         assert!(parsed.update_prereleases);
+        assert_eq!(parsed.update_channel(), flowie_ui::build_info::UpdateChannel::Rc);
+        let mut nightly = parsed.clone();
+        nightly.set_update_channel(flowie_ui::build_info::UpdateChannel::Nightly);
+        assert!(!nightly.update_prereleases);
+        assert_eq!(
+            AppConfig::from_json_str(&serde_json::to_string(&nightly).unwrap()).unwrap().update_channel(),
+            flowie_ui::build_info::UpdateChannel::Nightly
+        );
+        nightly.set_update_channel(flowie_ui::build_info::UpdateChannel::Stable);
+        assert!(!nightly.update_nightly && !nightly.update_prereleases);
         assert_eq!(parsed.skipped_update_version, "1.2.3");
         assert_eq!(AppConfig::from_json_str(&serde_json::to_string(&parsed).unwrap()).unwrap(), parsed);
     }

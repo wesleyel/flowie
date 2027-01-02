@@ -1,14 +1,14 @@
 # Distribution Channels & Packaging Tools
 
-Which channel and package format each platform should use, and why. Researched 2026-12-27; policies and prices change, so re-check the linked page before acting on a row. How releases are built today is in [releases.md](releases.md).
+Which channel and package format each platform should use, and why. Reviewed 2027-01-02; policies and prices change, so re-check the linked page before acting on a row. How releases are built today is in [releases.md](releases.md).
 
 ## Summary
 
 | Platform | Today | Best target | Packaging tool | Main blocker |
 |---|---|---|---|---|
-| macOS | Notarized DMG per architecture, own Homebrew tap, Mac App Store | Keep all three | `cargo xtask package` (`hdiutil`, `codesign`, `notarytool`) | None |
-| Windows | Unsigned per-user x64 installer and portable zip | winget, then signing or the Microsoft Store (MSIX) | Inno Setup; `makeappx` | Signing |
-| Linux | x86_64 AppImage + tar.gz | Add arm64, then an install script | `appimagetool` (existing) | None |
+| macOS | Notarized DMG per architecture, own Homebrew tap, Mac App Store | Split Stable/RC on tap; keep all three | `cargo xtask package` (`hdiutil`, `codesign`, `notarytool`) | None |
+| Windows | Unsigned per-user x64 installer and portable zip | Stable WinGet, signing; Scoop RC after ownership marker | Inno Setup; `makeappx` | Signing |
+| Linux | x86_64 AppImage + tar.gz | AUR stable, add arm64, then an install script | `appimagetool` (existing) | None |
 | Linux, Flathub | None | Later, written by hand | `flatpak-builder` | Generative-AI policy, app ID |
 | iPhone, iPad | App Store | Keep | Xcode, fastlane | None |
 | Browser, server | `flowie.org/app/`, GHCR | Keep | Vite; Docker Buildx | None |
@@ -23,6 +23,97 @@ Keep `xtask` as the one packaging entry point and call each platform's native to
 | [cargo-dist](https://github.com/axodotdev/cargo-dist) | Skip | Active, but would take over the release workflow instead of adding the missing formats |
 | [nFPM](https://nfpm.goreleaser.com/) | Only if `.deb` / `.rpm` are wanted | One config for both formats |
 
+## Three distinct channels: Stable / RC / Nightly
+
+Keep one app identity and packaging pipeline. Stable and RC select from immutable
+published releases, while Nightly is an explicitly separate main-branch opt-in.
+
+| Channel | Eligible version | Selection | Legacy endpoint | Canonical endpoint |
+|---|---|---|---|---|
+| Stable (default) | `vX.Y.Z` including patch releases, published prerelease=false | highest SemVer | `latest.json` | `stable.json` |
+| RC (opt-in) | Stable tags plus published `vX.Y.Z-rc.N`, prerelease=true for RC | highest SemVer including Stable | `candidate.json` | `rc.json` |
+| Nightly (experimental) | `X.Y.Z-nightly.YYYYMMDD.RUN_NUMBER.RUN_ATTEMPT` from main | CI run/attempt, nondecreasing core | none | `nightly.json` only |
+
+There is no Beta phase or `-beta.N` tag. RC covers both feature and fix testing;
+a minor/major batch can advance through RCs, preserving database schema freeze after
+RC1. Patch RCs contain fixes only; a verified stable patch/hotfix may skip RC.
+1.3.1 upgrades 1.3.0; 1.4.0-rc.10 > rc.2, final > rc.10.
+Stable 1.3.1 does not replace 1.4.0-rc.1: forward-port security fixes.
+See [versioning.md](versioning.md).
+
+- Publish all assets, verify SHA-256 and attestations, then finalize draft release.
+  Stable alone may be GitHub latest. Validate tag and prerelease flag; no draft,
+  malformed tag, nightly build, missing asset or outage permits cross-channel fallback.
+- Site and CDN publish `latest.json` and `candidate.json` byte-equivalent to the
+  canonical feeds. Stable history excludes RC. RC includes candidate and stable history.
+  Immutable asset URLs/checksums, assets before manifest.
+- Old `update_prereleases` maps false=Stable/true=RC. The new `update_nightly` is
+  independent, off for a legacy configuration. Switches are mutually exclusive (both off =
+  Stable); fresh direct RC/Nightly builds default to their channel. RC→Stable waits for a
+  final version newer than installed RC, no downgrade. In-flight checks are invalidated.
+- Nightly may contain incompatible data/schema: no automatic install across Nightly
+  until lineage/schema compatibility is established. Back up and use scratch
+  `FLOWIE_DB` or a proven compatible manual install, never data purge. Within Nightly
+  require strictly increasing run/attempt and nondecreasing marketing core; dates do
+  not determine upgrade ordering (reruns can arrive late).
+- Browser remains rolling Web preview, distinct from desktop RC/Nightly. App Store and
+  TestFlight use Apple-managed Stable/public and testing controls.
+
+### Nightly staging and future publication gate
+
+Daily workflow skips unless repository variable `FLOWIE_ENABLE_NIGHTLY_STAGING=true`;
+manual workflow_dispatch `nightly=true` on main stages the same six desktop assets,
+pinned to the current workflow SHA. Version is workspace core plus UTC date, run
+number/attempt; do not guess the next core (bump intentionally before public Nightly).
+Binary embeds the exact package version. macOS marketing version remains numeric
+triple, CFBundleVersion uses git build count; Windows Inno AppVersion contains full
+identity, VersionInfoVersion remains numeric.
+
+Stage checks six nonempty assets, emits SHA256SUMS and `nightly-staging.json` with
+`channel:nightly`, `published:false`, `prerelease:true`, `source:main`, version,
+full SHA, run number/attempt and exact asset names/sizes/digests, no URLs. Seven-day
+Actions artifacts, never a public update repository. Schedule no credentials/signing
+secrets; manual signing requires protected release approval. Attestations distinguish
+provenance from OS signatures. Stage does not create a tag/release, update package
+managers, or trigger site/R2 publication.
+
+A future explicitly authorized publisher requires approved native signing/notarization,
+Windows Authenticode, full platform tests and attestations, separate least-privilege R2
+token and protected approval. It must upload verified immutable
+`nightly/<version>/<filename>` objects before publishing `nightly.json`. Reader checks
+`channel:"nightly"`, `published:true`, `prerelease:true`, `source:"main"`, full
+lowercase 40-hex commit and run/attempt matching version, six exact platform assets
+with positive size, digest and `https://media.flowie.org/nightly/<version>/...` URL.
+No tag/GitHub fallback. Public pointer absent/invalid/partial = unavailable. Separate
+pipeline (not GitHub release list); use R2 conditional writes to prevent pointer
+rollback, reject duplicate SHA unless intentionally rerun, retain 30 days/recent 7–14
+approved builds while never deleting pointed-to objects. No Nightly cask yet.
+
+Sources: [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows),
+[immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases),
+[R2 conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/),
+[R2 lifecycle](https://developers.cloudflare.com/r2/buckets/object-lifecycles/),
+[Apple version number](https://developer.apple.com/help/glossary/version-number/),
+[Apple CFBundleVersion](https://developer.apple.com/documentation/BundleResources/Information-Property-List/CFBundleVersion),
+[Inno AppVersion](https://jrsoftware.org/ishelp/topic_setup_appversion.htm).
+
+### Rollout in order
+
+1. Website aliases plus independent Nightly unavailable/valid/partial checks first.
+2. New `flowie@rc` at latest approved release (1.3.0), same signed DMGs/digests.
+   Preserve the real legacy `flowie@beta -> flowie` rename: existing Stable users
+   stay Stable, do not resurrect Beta or remap to RC. Casks mutually exclusive,
+   same app/local data/ID; explicitly choose RC.
+3. App + release workflow + reusable [distribution CI](distribution-ci.md).
+   First workflow_dispatch test-package and Nightly staging; native tests ahead of
+   actual release. Never rerun pre-split tag workflow (it can write RC into Stable).
+4. Verify Intel/arm Homebrew audit/livecheck/install/uninstall (no zap) and safe
+   transitions, x64 Win/Linux updater, legacy aliases/check races. Old Homebrew
+   binaries should disable in-app checks and use brew.
+5. External package submissions after manager-specific validation/ownership.
+   Only after approval implement separate public Nightly publisher; staging schedule
+   does not publish.
+
 ## Constraint: the in-app updater
 
 `services/updater/desktop.rs` replaces the running executable in place. That works for the DMG, zip, AppImage and tar.gz, but not for files another package manager owns:
@@ -30,6 +121,24 @@ Keep `xtask` as the one packaging entry point and call each platform's native to
 - **winget with the current zip**: winget tracks portable packages and refuses to remove one that was modified unless `--force` is passed, so an in-app update would break the next winget operation. Ship an installer instead of submitting the zip.
 - **Microsoft Store, Flatpak, `.deb`, `.rpm`**: the install location isn't writable by the app. These builds must turn off self-update and point to their channel, as `UpdateKind::AppStore` does on the Mac.
 - **Windows installer**: an installed copy (recognized by `unins000.exe` next to `Flowie.exe`) downloads the new installer and runs it after quitting, so the version listed in Windows Settings (and read by winget) stays right. A portable copy keeps replacing `Flowie.exe`.
+
+The desktop host can disable self-update with compile-time `FLOWIE_PACKAGE_MANAGED=1`
+(source packages), runtime `FLOWIE_PACKAGE_MANAGED=1` (persistent launcher wrapper),
+or a sibling `flowie.package-managed` marker (installed by a package manager).
+Flatpak/Snap packaging is detected on Linux. On macOS, Homebrew app artifacts create a
+Caskroom symlink to the installed .app; we verify that exact path, the Stable/RC and historical Beta
+cask tokens, standard Intel/Apple Silicon Caskroom paths and configurable
+`HOMEBREW_CASKROOM` / `HOMEBREW_PREFIX`. No signed app bundle mutation.
+The native macOS test must verify the Caskroom layout, custom appdir and custom prefix
+under Finder launch; the latter may require explicit environment/configuration.
+Do not assume a process run from Finder inherited shell variables. An old app without
+this protection must use the package manager manually.
+
+A WinGet-managed installation of the Inno EXE needs an installation-time marker that
+persists through upgrades, e.g. a tested `/MANAGEDBY=winget` installer option. Direct
+installer copies retain self-update. Scoop/Arch binary packages must provide an
+equivalent marker or launcher. For future source-built packages prefer compile-time
+disablement. Provide a manager-specific update hint in a later UX pass.
 
 ## Windows
 
@@ -49,7 +158,7 @@ Any certificate outside the Store still shows SmartScreen warnings until downloa
 
 Order of work:
 
-1. Submit the installer to [winget](https://learn.microsoft.com/en-us/windows/package-manager/package/repository). The first manifest is submitted by hand; later ones can come from [winget-releaser](https://github.com/vedantmgoyal9/winget-releaser), which needs a classic token with `public_repo`.
+1. Define the manager marker and submit the Stable installer to [winget](https://learn.microsoft.com/en-us/windows/package-manager/package/repository). The first manifest is submitted by hand; later ones can come from [winget-releaser](https://github.com/vedantmgoyal9/winget-releaser), which needs a classic token with `public_repo`.
 2. Apply to SignPath, or publish an MSIX in the Store. The Store path also needs a self-update switch-off and a check of where packaged apps keep their data.
 3. ARM64 build on the `windows-11-arm` runner.
 
@@ -61,11 +170,36 @@ Order of work:
    - The manifest must not contain AI-generated or AI-assisted content, and AI tools must not open the pull request or write its text. **Coding agents must not prepare this submission**; the maintainer has to write it.
    - AI-generated code in the app itself must be disclosed, and reviewers may reject on that basis.
    - `flowie.spokey.cn` isn't in reverse-DNS order. An ID such as `org.flowie.Flowie`, verified through `flowie.org`, is needed, and the ID can't be changed later without resubmitting.
-4. **`.deb` / `.rpm`**: skip for now. Without a hosted package repository they don't update themselves.
+4. **`.deb` / `.rpm`**: defer until a signed repository is hosted. Without a hosted package repository they don't update themselves.
 
 ## macOS
 
 DMG, tap and App Store already cover the platform. The official `homebrew/cask` repository needs [225 stars, 90 forks or 90 watchers](https://docs.brew.sh/Package-Acceptance-Policy) for a self-submitted app; Flowie had 32 stars on 2026-12-27. Stay on the tap until then.
+
+## Package manager implementation priorities (beyond the first channel split)
+
+| Priority | Package/channel | Reuse | Requirements and acceptance |
+|---|---|---|---|
+| P0 | Homebrew private tap `flowie` / `flowie@rc` | arm64/x64 notarized DMGs | Dual checksums, mutually exclusive casks, independent heads, receipt-based ownership; keep private tap (41 stars/6 forks/1 watcher at review; below [official self-submission threshold](https://docs.brew.sh/Package-Acceptance-Policy)). |
+| P1 | WinGet Stable (proposed ID `Flowie.Flowie`, verify uniqueness) | x64 Inno Setup EXE | Do not change fixed Inno AppId `{69D14BEE-EAFF-4FE4-B125-071922C2D90F}`, per-user install, Publisher Flowie; validate ARP ProductCode, installer SHA-256, silent install/upgrade/uninstall. First submit [manifest](https://learn.microsoft.com/windows/package-manager/package/manifest) by hand; no RC ID pointing to the same ARP identity. RC continues direct through website/GitHub for now. |
+| P1 | Mac/iOS App Store, [TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/) Beta | Existing Apple targets | Keep Apple-controlled updates, same product; build numbers monotone; TestFlight time-limited review and external testers. |
+| P2 | [Scoop](https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests) private bucket `flowie` / `flowie-rc` | x64 zip | Hash, `architecture`, checkver/autoupdate canonical channel manifests, package-owned filesystem; no self-replace. Use [versions bucket](https://github.com/ScoopInstaller/Versions) only when eligible. |
+| P2 | [AUR](https://wiki.archlinux.org/title/AUR_submission_guidelines) `flowie-bin` / optional `flowie-rc-bin` | x86_64 tar.gz | PKGBUILD/.SRCINFO, SHA-256, dependencies, desktop/icon/mime install, conflicts/provides, clean chroot and version ordering `rc.10 > rc.2`; publish arm64 only after native artifacts and manifests exist. |
+| P3 | [Microsoft Store](https://learn.microsoft.com/windows/apps/publish/package-flights) MSIX, test flights for RC | Windows x64; arm64 later | MSIX packaging and identity, Store signing, update ownership, packaged data/URI support. |
+| P3 | [Chocolatey](https://docs.chocolatey.org/docs/create-packages/) `flowie` | Stable Inno, prerelease opt-in | SHA-256 and unattended installer/uninstaller, prerelease version mapping tested; support only if demand merits. |
+| P3 | apt/rpm/Snap | Native Linux package | Signed repository metadata (not just bare .deb/.rpm download), supported distro targets and dependency matrix; separate repo/track; Debian mapping `1.4.0~rc.10-1 < 1.4.0-1`. Snap [stable/beta tracks](https://snapcraft.io/docs/channels/) after sandbox/GPU tests. |
+| Hold | Flathub `org.flowie.Flowie` (proposed) | Source packaging | Verified app ID, desktop/metainfo, sandbox permissions/portals/GPU, no self-updating; [current Flathub rules](https://docs.flathub.org/docs/for-app-authors/requirements) prohibit AI-assisted submission manifest/PR/review content. Maintainer must write it personally and disclose AI-generated application code as required. |
+
+Signing: macOS Developer ID + notarization already exist. Windows Authenticode is an
+independent trust/signing task; confirm signing eligibility and costs from [Microsoft's
+current options](https://learn.microsoft.com/windows/apps/package-and-deploy/code-signing-options).
+GitHub artifact attestations establish build provenance, not OS code signatures;
+verify using `gh attestation verify <asset> --repo "$FLOWIE_REPO"`. Every package
+manifest pins the exact immutable artifact URL and SHA-256. The direct updater refuses
+installation without a full SHA-256, and verifies the downloaded file before replacement. Do not place package manager
+credentials in general CI jobs; separate environment/tokens and dry-run packaging before
+a real release. Linux and Windows native arm64 must be added end-to-end (build, exact
+manifest key, updater and website); never feed x64 packages to an arm64 native client.
 
 ## Release page and website
 

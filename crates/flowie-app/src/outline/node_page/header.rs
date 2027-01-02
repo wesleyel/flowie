@@ -334,7 +334,32 @@ impl NodePage {
         }
         let theme = cx.theme();
         let inset = crate::page::title_inset(self.content_width(window, cx), &theme.content);
-        let title = self.render_title(window, cx);
+        let title = if self.show_first_capture && self.model.zoom == ROOT && self.model.query.is_empty() && !self.reading_mode {
+            Some(
+                div()
+                    .pl(px(inset))
+                    .child(
+                        div()
+                            .id("first-capture")
+                            .role(gpui::Role::Button)
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .bg(theme.colors.hover)
+                            .text_color(theme.colors.accent)
+                            .child(t!("outline.first_capture"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_first_capture = false;
+                                cx.emit(PageEvent::Dispatch(crate::command_schema::BindingTarget::simple("app.quick_capture")));
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            self.render_title(window, cx)
+        };
         let auxiliary_title = title.is_none().then(|| self.root_title.clone()).flatten();
         let empty_hint =
             (self.model.rows.is_empty() && !self.model.query.is_empty()).then(|| t!("outline.no_match", query = self.model.query).into());

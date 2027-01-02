@@ -5,10 +5,23 @@ All notable changes to Flowie are documented in this file.
 Each version's section becomes its [GitHub release](https://github.com/wesleyel/flowie/releases)
 notes (`cargo xtask check-notes`). Release candidates (`X.Y.Z-rc.N`) are GitHub
 prereleases. Each release candidate lists only what changed since the previous
-candidate; the final release summarizes all changes from its candidates. The `flowie`
-Homebrew cask follows the newest version, including candidates.
+candidate; the final release summarizes all changes from its candidates. The `flowie` Homebrew cask follows Stable; `flowie@rc` follows the newest Stable or candidate.
 
 ## [Unreleased]
+
+### Added
+
+- **Editor**
+  - **On startup** in File lets you resume where you left off or open Home, today’s journal or a chosen page.
+  - **New Page** is available in File and beside Outline. Start writing from the first tutorial screen or follow the indentation hints on an empty bullet.
+
+### Changed
+
+- **UI**
+  - **List controls** are easier to click beside the dot or checkbox.
+  - **Browser** resumes the last saved page when opened without a link and offers help if startup fails.
+- **Updates**
+  - **Stable, RC and Nightly channels** are explicit in Settings → About. RC gets the newest official and candidate releases; Stable includes patch fixes. Returning to Stable from an RC never downgrades. Nightly is an experimental opt-in with a separate build feed; switching to or from it requires a compatible manual installation. Homebrew installations update through their own cask.
 
 ### Fixed
 

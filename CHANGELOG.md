@@ -10,6 +10,18 @@ Homebrew cask follows the newest version, including candidates.
 
 ## [Unreleased]
 
+### Added
+
+- **Editor**
+  - **On startup** in File lets you resume where you left off or open Home, today’s journal or a chosen page.
+  - **New Page** is available in File and beside Outline. Start writing from the first tutorial screen or follow the indentation hints on an empty bullet.
+
+### Changed
+
+- **UI**
+  - **List controls** are easier to click beside the dot or checkbox.
+  - **Browser** resumes the last saved page when opened without a link and offers help if startup fails.
+
 ### Fixed
 
 - **Editor**

@@ -339,9 +339,20 @@ impl SyncConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartupPage {
+    #[default]
+    Resume,
+    Home,
+    Today,
+    Pinned(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub startup_page: StartupPage,
     pub theme: ThemeMode,
     /// Theme ids used in light and dark appearance (empty = the built-in default).
     pub light_theme: String,
@@ -433,6 +444,7 @@ impl Default for AppConfig {
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
             math_align: MathAlign::default(),
+            startup_page: StartupPage::Resume,
             sidebar_open: false,
             sidebar_width: 0,
             sidebar_starred_collapsed: false,
@@ -753,6 +765,7 @@ mod tests {
         let cfg = AppConfig::from_json_str(&old.to_string()).unwrap();
         let mut saved = serde_json::to_value(&cfg).unwrap();
         // Added since, each at its default.
+        assert_eq!(saved.as_object_mut().unwrap().remove("startup_page"), Some("resume".into()));
         assert_eq!(saved["fonts"].as_object_mut().unwrap().remove("heading"), Some("".into()));
         assert_eq!(saved.as_object_mut().unwrap().remove("sidebar_landscape"), Some(true.into()));
         assert_eq!(saved, old);
@@ -772,6 +785,17 @@ mod tests {
         assert!(!saved.contains("\"keys\""), "{saved}");
         let reloaded = AppConfig::from_json_str(&saved).unwrap();
         assert_eq!(reloaded.bindings, cfg.bindings);
+    }
+
+    #[test]
+    fn startup_page_defaults_to_resume_and_round_trips() {
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.startup_page, StartupPage::Resume);
+        for choice in [StartupPage::Home, StartupPage::Today, StartupPage::Pinned("123".into())] {
+            let cfg = AppConfig { startup_page: choice.clone(), ..AppConfig::default() };
+            let after: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(after.startup_page, choice);
+        }
     }
 
     #[test]

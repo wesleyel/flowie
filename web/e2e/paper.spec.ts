@@ -308,7 +308,9 @@ for (const [os, platform, macLike] of [
 }
 
 test.describe("Paper inline query", () => {
-  test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, locale: "en-US", colorScheme: "light" });
+  // Keep the first two projected tasks and the hover tip visible below the
+  // first-run capture button and tutorial. Preserve the 1x pixel probes.
+  test.use({ viewport: { width: 1280, height: 1080 }, deviceScaleFactor: 1, locale: "en-US", colorScheme: "light" });
 
   test("Lab 1: the source rail opens the exact hit; its checkbox only changes that task", async ({ page }) => {
     await page.goto("/");

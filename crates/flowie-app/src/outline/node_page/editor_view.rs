@@ -114,6 +114,17 @@ impl NodePage {
         };
 
         let show_capture_placeholder = self.compact_capture && !note && raw.is_empty() && self.model.rows.len() <= 1;
+        let hint = if show_capture_placeholder {
+            Some(t!("quick_capture.placeholder"))
+        } else if editing_sel.is_some() && raw.is_empty() && !note && !is_title && !self.compact_capture && kind == BlockKind::Bullet {
+            Some(if self.session.read(cx).ws.tree.parent(id) == self.model.zoom {
+                t!("outline.top_hint")
+            } else {
+                t!("outline.child_hint")
+            })
+        } else {
+            None
+        };
         let capture_placeholder = || outline_editor_placeholder(&theme, t!("quick_capture.placeholder").into());
 
         if editing_sel.is_some() {
@@ -164,7 +175,7 @@ impl NodePage {
             return outline_editor_frame(
                 self.editor_mouse(cx)
                     .relative()
-                    .when(show_capture_placeholder, |d| d.child(capture_placeholder()))
+                    .when_some(hint, |d, label| d.child(outline_editor_placeholder(&theme, label.into())))
                     .child(editor)
                     .into_any_element(),
                 self.display_math_results(&raw, &math, math_align, font_size, color, cx),

@@ -503,6 +503,7 @@ pub fn app_menus_for(os: Os) -> Vec<AppMenu> {
 
     let app_menu = os == Os::Mac;
     let mut file_items = vec![
+        Item(NewPage),
         Item(QuickCapture),
         Sep,
         Item(Import),

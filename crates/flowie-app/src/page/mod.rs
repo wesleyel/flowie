@@ -136,6 +136,7 @@ pub enum OverlayRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaletteRequest {
     Jump,
+    NewPage,
     Commands,
     Link { editing_node: Option<NodeId> },
     Mirror,

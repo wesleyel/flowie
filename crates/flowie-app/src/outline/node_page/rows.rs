@@ -1252,6 +1252,36 @@ mod query_card_tests {
     }
 
     #[gpui::test]
+    fn resume_caret_rejects_wrong_page_and_split_utf8(cx: &mut TestAppContext) {
+        let Board { session, folder, tasks, .. } = board(cx, 1);
+        let id = tasks[0];
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let page = cx.new(|cx| NodePage::new(session, config, folder, Default::default(), cx));
+        page.update(cx, |p, cx| {
+            let before = p.caret();
+            for saved in [format!("{ROOT}:{id}:3:false"), format!("{folder}:{id}:1:false"), String::new()] {
+                p.resume_caret(&saved, cx);
+                assert_eq!(p.caret(), before);
+            }
+            p.resume_caret(&format!("{folder}:{id}:3:false"), cx);
+            assert_eq!(p.caret(), Some(flowie_core::Caret::text(id, 3)));
+        });
+    }
+
+    #[gpui::test]
+    fn outline_checkbox_accepts_a_click_ten_pixels_right_of_the_glyph(cx: &mut TestAppContext) {
+        let Board { session, folder, tasks, .. } = board(cx, 1);
+        let config = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let (_page, cx) = cx.add_window_view(|_, cx| NodePage::new(session.clone(), config, folder, Default::default(), cx));
+        cx.simulate_resize(size(px(960.), px(600.)));
+        cx.run_until_parked();
+        let marker = cx.debug_bounds("outline-box-101").unwrap();
+        cx.simulate_click(point(marker.left() + px(19.), marker.center().y), Modifiers::none());
+        cx.run_until_parked();
+        session.read_with(cx, |s, _| assert!(s.ws.tree.node(tasks[0]).completed));
+    }
+
+    #[gpui::test]
     fn outline_checkbox_toggles_the_same_mirror_again_after_repaint(cx: &mut TestAppContext) {
         let Board { session, folder, tasks, .. } = board(cx, 2);
         let (mirror, source) = (tasks[0], tasks[1]);

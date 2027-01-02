@@ -79,6 +79,7 @@ const SCHEMA: &str = include_str!("formats/v6.sql");
 /// content (like stars) goes on the nodes.
 pub const LOCAL_META: &[&str] = &[
     "actor.app",
+    "caret",
     "device",
     "hide_completed",
     "min_reader",

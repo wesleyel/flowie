@@ -18,6 +18,10 @@
     "show_less": "收起",
     "reading_mode_badge": "阅读模式",
     "resize_with_wheel": "按住 Ctrl 在大纲上滚动鼠标滚轮即可调整字号。",
+    "first_capture": "＋ 记下第一个想法",
+    "append_hint": "＋ 在当前页顶层添加条目",
+    "top_hint": "当前页顶层 · Tab 缩进 · / 查看命令",
+    "child_hint": "子条目 · Shift+Tab 减少缩进",
     "no_match": "没有匹配“{query}”的条目",
     "link_count": "引用来源 · {count}",
     "template_badge": "模板",
@@ -137,6 +141,7 @@
     "search_for": "搜索「{query}」",
     "filter_outline": "筛选大纲",
     "top_level": "顶层",
+    "page_name": "输入页面名称",
     "new_page": "新建页面「{name}」",
     "on_home": "在主页下"
   },
@@ -776,6 +781,7 @@
     "settings": "设置",
     "toggle-theme": "切换浅色/深色模式",
     "command-palette": "命令面板",
+    "new-page": "新建页面",
     "quick-capture": "快捷录入",
     "quit": "退出",
     "insert-image": "插入图片…"

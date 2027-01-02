@@ -420,10 +420,18 @@ pub struct OutlineMarkerProps {
 /// checkbox accessibility metadata, and unread indicator pip.
 pub fn outline_marker(theme: &Theme, props: OutlineMarkerProps) -> Stateful<Div> {
     let marker_width = outline_marker_width(&theme.content);
+    // Borrow only the trailing gutter. Keep the glyph and text origins fixed.
+    let extra = if props.side_mirror_color.is_none() && !props.align_end && !props.unread {
+        (24. - marker_width).clamp(0., OUTLINE_MARKER_GAP)
+    } else {
+        0.
+    };
     let base = div()
         .id(props.id)
         .flex_none()
-        .w(px(marker_width))
+        .w(px(marker_width + extra))
+        .pr(px(extra))
+        .mr(px(-extra))
         .h(px(props.line_h))
         .when(props.top_offset != 0., |d| d.mt(px(props.top_offset)))
         .flex()

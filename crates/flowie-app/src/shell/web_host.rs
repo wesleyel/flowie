@@ -49,11 +49,11 @@ fn add_web_fonts(cx: &App, fonts: Vec<Cow<'static, [u8]>>) -> bool {
     true
 }
 
-fn zoom_from_location_hash() -> Option<NodeId> {
+fn zoom_from_location_hash(on_launch: bool) -> Option<NodeId> {
     let hash = web_sys::window()?.location().hash().ok()?;
     let raw = hash.strip_prefix('#').unwrap_or(&hash).trim();
     if raw.is_empty() {
-        return Some(ROOT);
+        return (!on_launch).then_some(ROOT);
     }
     raw.parse::<NodeId>().ok()
 }
@@ -143,7 +143,7 @@ fn attach_browser_listeners(shell: WeakEntity<AppShell>, cx: AsyncApp) {
     let shell_hash = shell.clone();
     let mut cx_hash = cx.clone();
     let hashchange = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
-        if let Some(id) = zoom_from_location_hash() {
+        if let Some(id) = zoom_from_location_hash(false) {
             let _ = shell_hash.update(&mut cx_hash, |s, cx| {
                 s.overlays.update(cx, |ov, cx| ov.clear(None, cx));
                 s.page_host.update(cx, |ph, cx| {
@@ -384,7 +384,9 @@ pub async fn start(boot_fonts: js_sys::Array, deferred_fonts: Option<js_sys::Pro
         handle
             .update(cx, |s, window, cx| {
                 s.attach_window(window, cx);
-                if let Some(id) = zoom_from_location_hash() {
+                // Only explicit links override the workspace's saved page at launch.
+                // A later hashchange to an empty fragment still navigates Home.
+                if let Some(id) = zoom_from_location_hash(true) {
                     if id != s.current_zoom() {
                         s.navigate(ShellRoute::Node(id), window, cx);
                     }

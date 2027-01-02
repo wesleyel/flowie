@@ -22,6 +22,7 @@ use index::PaletteIndex;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteMode {
     Jump,
+    NewPage,
     Commands,
     MoveTo(Vec<NodeId>),
     MirrorTo(Vec<NodeId>),
@@ -183,12 +184,15 @@ impl PaletteModal {
     pub fn new(mode: PaletteMode, session: Entity<DocumentSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let entity = cx.weak_entity();
+        let creating = mode == PaletteMode::NewPage;
         let commands_only = matches!(mode, PaletteMode::Commands);
         let query_field = cx.new(|cx| {
             let entity_for_key = entity.clone();
             TextField::palette_query(cx)
                 .with_placeholder_fn(move || {
-                    if commands_only {
+                    if creating {
+                        t!("palette.page_name").into()
+                    } else if commands_only {
                         t!("palette.placeholder_commands").into()
                     } else {
                         t!("palette.placeholder").into()
@@ -436,6 +440,12 @@ impl PaletteModal {
         self.index.revision = self.index.revision.wrapping_add(1);
         self.search_task = None;
         let q = self.query(cx);
+        if self.mode == PaletteMode::NewPage {
+            self.entries = self.new_page_entry(&q, false).into_iter().collect();
+            self.selected = 0;
+            self.index.follow(0);
+            return;
+        }
         if let Some(cmd_q) = self.command_query(&q) {
             self.highlight_terms.clear();
             self.command_terms = search_highlight_terms(cmd_q);
@@ -554,7 +564,7 @@ impl PaletteModal {
         let mut parents: HashMap<NodeId, Vec<String>> = HashMap::new();
         let mut context = |id| parents.entry(session.ws.tree.parent(id)).or_insert_with(|| ancestor_segments(session, id)).clone();
         match &self.mode {
-            PaletteMode::Commands => {}
+            PaletteMode::Commands | PaletteMode::NewPage => {}
             PaletteMode::Jump => {
                 let append_saved = |rows: &mut Vec<PaletteEntry>| {
                     let start = rows.len();
@@ -662,6 +672,22 @@ mod tests {
         vcx.simulate_resize(size(px(900.), px(800.)));
         vcx.run_until_parked();
         (modal, vcx)
+    }
+
+    #[gpui::test]
+    fn explicit_new_page_offers_only_the_typed_title(cx: &mut TestAppContext) {
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let (modal, cx) = cx.add_window_view(|window, cx| PaletteModal::new(PaletteMode::NewPage, session, window, cx));
+        for (query, expected) in [("   ", None), (" 采购 ", Some("采购")), (">book", Some(">book")), ("", None)] {
+            modal.update(cx, |m, cx| m.set_query(query.into(), cx));
+            cx.run_until_parked();
+            modal.read_with(cx, |m, _| {
+                assert_eq!(m.entries.len(), usize::from(expected.is_some()));
+                if let Some(title) = expected {
+                    assert_eq!(m.entries[0].choice, PaletteChoice::NewPage(title.into()));
+                }
+            });
+        }
     }
 
     fn assert_selection_visible(modal: &Entity<PaletteModal>, cx: &gpui::VisualTestContext, expected: usize) {

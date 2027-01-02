@@ -358,6 +358,7 @@ pub struct NodePage {
     pub shares_host_sidebar: bool,
     pub compact_capture: bool,
     pub reference_session: Option<Entity<DocumentSession>>,
+    pub(crate) show_first_capture: bool,
     pub root_title: Option<gpui::SharedString>,
     updater: Option<Entity<crate::services::updater::UpdateService>>,
     _updater_sub: Option<gpui::Subscription>,
@@ -610,6 +611,7 @@ impl NodePage {
             shares_host_sidebar: false,
             compact_capture: false,
             reference_session: None,
+            show_first_capture: false,
             root_title: None,
             updater: None,
             _updater_sub: None,
@@ -1412,7 +1414,35 @@ impl NodePage {
         (title, items)
     }
 
+    // Restore only visible, editable occurrences. Sync may have moved a node or
+    // replaced its text since the last window closed.
+    pub(crate) fn resume_caret(&mut self, saved: &str, cx: &mut Context<Self>) {
+        let mut fields = saved.split(':');
+        let Some(zoom) = fields.next().and_then(|s| s.parse::<NodeId>().ok()) else { return };
+        let Some(id) = fields.next().and_then(|s| s.parse::<NodeId>().ok()) else { return };
+        let Some(offset) = fields.next().and_then(|s| s.parse::<usize>().ok()) else { return };
+        let Some(note) = fields.next().and_then(|s| s.parse::<bool>().ok()) else { return };
+        if zoom != self.model.zoom || id == flowie_core::ROOT || id.is_virtual() || self.reading_mode || fields.next().is_some() {
+            return;
+        }
+        let tree = &self.session.read(cx).ws.tree;
+        if !tree.contains(id) || !self.model.rows.iter().any(|r| r.id == id) {
+            return;
+        }
+        let content = tree.content(id);
+        let (target, raw) = if note { (Target::Note(id), &content.note) } else { (Target::Text(id), &content.text) };
+        if raw.is_char_boundary(offset) && !(note && raw.is_empty()) {
+            self.begin_edit(target, offset, false, cx);
+        }
+    }
+
     pub fn save_scroll_meta(&mut self, cx: &mut Context<Self>) {
+        let saved = self
+            .caret()
+            .filter(|_| self.model.query.is_empty())
+            .map(|c| format!("{}:{}:{}:{}", self.model.zoom, c.node, c.offset, c.in_note))
+            .unwrap_or_default();
+        self.session.update(cx, |sess, _| sess.ws.set_meta("caret", &saved));
         self.remember_scroll();
         if let Some(s) = self.page_scrolls.get(&self.model.zoom) {
             self.session.update(cx, |sess, _| sess.ws.set_meta("scroll", &s.encode(self.model.zoom)));

@@ -680,6 +680,8 @@ pub struct SidebarRail {
     secondary_ink: Option<Hsla>,
 }
 
+pub type CreatePageHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 impl SidebarRail {
     pub fn new(width: f32, scale: f32) -> Self {
         // List inset, marker offset/slot, gap, name, gap/star, right inset and divider.
@@ -795,6 +797,7 @@ impl SidebarRail {
         self,
         data: RailGroup,
         theme: Theme,
+        create: Option<CreatePageHandler>,
         on_intent: impl Fn(GroupIntent, &mut Window, &mut App) + Clone + 'static,
     ) -> (Div, bool) {
         let RailGroup { id, title, collapsed, has_actions, cursor } = data;
@@ -839,6 +842,22 @@ impl SidebarRail {
             .rounded_l(theme.radius.sm)
             .when_some(tone.fill, |d, fill| d.bg(fill))
             .child(heading)
+            .when_some(create.filter(|_| has_actions), |d, create| {
+                d.child(
+                    h_flex()
+                        .id("outline-sidebar-new-page")
+                        .size(theme.control.medium)
+                        .justify_center()
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .role(gpui::Role::Button)
+                        .aria_label(crate::i18n::t!("shortcut.new-page"))
+                        .hover(move |s| s.bg(theme.colors.hover))
+                        .tooltip(|_, cx| cx.new(|_| HistoryTip(crate::i18n::t!("shortcut.new-page").into())).into())
+                        .child(icon("plus", f32::from(theme.control.icon(ControlSize::Medium)), tone.action))
+                        .on_click(move |_, window, cx| create(window, cx)),
+                )
+            })
             .when(has_actions && !collapsed, |d| {
                 d.child(action("outline-sidebar-expand-all", "list-chevrons-up-down", true)).child(action(
                     "outline-sidebar-collapse-all",
@@ -857,7 +876,7 @@ impl SidebarRail {
         theme: Theme,
         on_intent: impl Fn(GroupIntent, &mut App) + Clone + 'static,
     ) -> AnyElement {
-        let (inner, cursor_stroke) = self.group_row(data, theme, move |intent, _window, cx| on_intent(intent, cx));
+        let (inner, cursor_stroke) = self.group_row(data, theme, None, move |intent, _window, cx| on_intent(intent, cx));
         self.line(inner.into_any_element(), None, cursor_stroke, item_h, theme).into_any_element()
     }
 
@@ -983,7 +1002,7 @@ impl SidebarRail {
                     RailRow::Group(group) => {
                         let emit = Rc::clone(&on_intent);
                         let (inner, cursor_stroke) =
-                            rail.group_row(group, theme, move |intent, window, cx| emit(RailIntent::Group(ix, intent), window, cx));
+                            rail.group_row(group, theme, None, move |intent, window, cx| emit(RailIntent::Group(ix, intent), window, cx));
                         rail.line(inner.into_any_element(), None, cursor_stroke, item_h, theme).into_any_element()
                     }
                     RailRow::Page(page) => {
@@ -1051,6 +1070,25 @@ impl SidebarRail {
     where
         R: IntoIterator<Item = RailRow>,
     {
+        self.panel_with_page_creation(scroll, item_count, chrome, active_dock, theme, None, rows, on_intent)
+    }
+
+    /// Opt in to a separate page-creation button without changing the group intent contract.
+    #[allow(clippy::too_many_arguments)]
+    pub fn panel_with_page_creation<R>(
+        self,
+        scroll: &UniformListScrollHandle,
+        item_count: usize,
+        chrome: SidebarChrome,
+        active_dock: Option<DockIntent>,
+        theme: Theme,
+        create: Option<CreatePageHandler>,
+        rows: impl Fn(Range<usize>, &App) -> R + 'static,
+        on_intent: impl Fn(RailIntent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div>
+    where
+        R: IntoIterator<Item = RailRow>,
+    {
         let rail = Self { secondary_ink: Some(self.secondary_ink(theme)), ..self };
         let k = rail.scale;
         let item_h = Self::item_height(theme);
@@ -1096,8 +1134,9 @@ impl SidebarRail {
                 .map(|(ix, row)| match row {
                     RailRow::Group(group) => {
                         let emit = Rc::clone(&list_intent);
-                        let (inner, cursor_stroke) =
-                            rail.group_row(group, theme, move |intent, window, cx| emit(RailIntent::Group(ix, intent), window, cx));
+                        let (inner, cursor_stroke) = rail.group_row(group, theme, create.clone(), move |intent, window, cx| {
+                            emit(RailIntent::Group(ix, intent), window, cx)
+                        });
                         rail.line(inner.into_any_element(), None, cursor_stroke, item_h, theme).into_any_element()
                     }
                     RailRow::Page(page) => {
@@ -1751,6 +1790,7 @@ mod tests {
                 let (group_inner, stroke) = rail.group_row(
                     RailGroup { id: "g", title: "Outline", collapsed: false, has_actions: true, cursor },
                     theme,
+                    None,
                     |_, _, _| {},
                 );
                 let group_style = resolved(group_inner);

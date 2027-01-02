@@ -91,6 +91,19 @@ async function openFreshPage(page: Page, url = "/"): Promise<void> {
   await page.locator("canvas").first().click();
 }
 
+test("a clean URL resumes the saved page while clearing a link still opens Home", async ({ page }) => {
+  await openFreshPage(page);
+  const saved = (await inspect(page)).zoomId;
+  await flush(page);
+  await page.evaluate(() => history.replaceState(null, "", location.pathname));
+  await page.reload();
+  await waitForCanvasReady(page);
+  await expect.poll(async () => (await inspect(page)).zoomId).toBe(saved);
+  await page.evaluate((id) => { location.hash = id; }, saved);
+  await page.evaluate(() => { location.hash = ""; });
+  await expect.poll(async () => (await inspect(page)).zoomId).not.toBe(saved);
+});
+
 test("a new outline starts with the tutorial rendered on the GPUI canvas", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

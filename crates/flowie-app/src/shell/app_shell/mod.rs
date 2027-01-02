@@ -145,11 +145,14 @@ impl AppShell {
 
         let initial_cfg = config.read(cx).config().clone();
         ThemeRegistry::with_custom(&initial_cfg.themes).install(cx);
-        session.update(cx, |s, _| {
+        let first_outline = session.update(cx, |s, _| {
             if s.ws.writer.is_some() && s.ws.tree.children(ROOT).is_empty() {
                 let _ = insert_tutorial(s, &initial_cfg, 0);
                 s.ws.tree.take_journal();
                 s.ws.persist();
+                true
+            } else {
+                false
             }
         });
 
@@ -188,6 +191,14 @@ impl AppShell {
                 whats_new_after.clone(),
                 cx,
             );
+            host.node_page.update(cx, |np, cx| {
+                np.show_first_capture = first_outline;
+                if !first_outline {
+                    if let Some((_, saved)) = meta.iter().find(|(key, _)| key == "caret") {
+                        np.resume_caret(saved, cx);
+                    }
+                }
+            });
             host.set_updater(updater.clone(), cx);
             host
         });

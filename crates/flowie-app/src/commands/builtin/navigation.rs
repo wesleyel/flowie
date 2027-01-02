@@ -100,6 +100,17 @@ pub(super) fn register(reg: &mut CommandRegistry) {
     });
 
     reg.register(CommandSpec {
+        id: CommandId::new("nav.new_page"),
+        capability: edit_cap,
+        undo: CommandUndoPolicy::None,
+        evaluate: |_, _, _| CommandState::default(),
+        run: |host, _, window, cx| {
+            host.open_palette(PaletteRequest::NewPage, window, cx);
+            Ok(CommandOutput::Void)
+        },
+    });
+
+    reg.register(CommandSpec {
         id: CommandId::new("nav.jump"),
         capability: nav_cap,
         undo: CommandUndoPolicy::None,

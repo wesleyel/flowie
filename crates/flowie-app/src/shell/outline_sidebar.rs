@@ -559,13 +559,20 @@ impl OutlineSidebar {
         let config_handle = config.clone();
         let host = cx.weak_entity();
 
+        let create_host = host.clone();
         let panel = SidebarRail::for_theme(width_px, theme)
-            .panel_with_active_dock(
+            .panel_with_page_creation(
                 &self.scroll,
                 item_count,
                 chrome,
                 active_dock,
                 theme,
+                Some(Rc::new(move |window, cx| {
+                    let _ = create_host.update(cx, |host, cx| {
+                        host.dismiss_sidebar_drawer(window, cx);
+                        cx.emit(PageEvent::OpenPalette(PaletteRequest::NewPage));
+                    });
+                })),
                 move |range, cx| {
                     let sess = session_handle.read(cx);
                     range.map(|ix| project_row(&rows_items, ix, sections, &trail, cursor, |id| sess.node_label(id))).collect::<Vec<_>>()

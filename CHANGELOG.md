@@ -9,25 +9,40 @@ candidate; the final release summarizes all changes from its candidates. The `fl
 
 ## [Unreleased]
 
+## [1.3.1-rc.1] - 2027-01-02
+
 ### Added
 
 - **Editor**
   - **On startup** in File lets you resume where you left off or open Home, today’s journal or a chosen page.
   - **New Page** is available in File and beside Outline. Start writing from the first tutorial screen or follow the indentation hints on an empty bullet.
+- **Formula fonts**
+  - **Choose your formula font** in Settings → Appearance. KaTeX Classic stays the default; the bundled, openly licensed STIX Two Math is an experimental alternative. Native Windows also offers the installed Cambria Math face when it can be validated on that device. Cambria is not included with Flowie.
+  - **Safe fallback**: unsupported formulas or unavailable fonts render wholly with KaTeX Classic, without changing your source text or saved choice. The choice is local to this device. Apple and the browser do not use the Windows-only Cambria face.
 
 ### Changed
 
 - **UI**
   - **List controls** are easier to click beside the dot or checkbox.
-  - **Browser** resumes the last saved page when opened without a link and offers help if startup fails.
+  - **Browser** resumes the last saved page when opened without a link and offers retry and desktop-download options if startup fails.
+  - **Code font choices** are limited to verified fixed-width families; existing settings remain available and indicate when a font cannot be verified.
 - **Updates**
-  - **Stable, RC and Nightly channels** are explicit in Settings → About. RC gets the newest official and candidate releases; Stable includes patch fixes. Returning to Stable from an RC never downgrades. Nightly is an experimental opt-in with a separate build feed; switching to or from it requires a compatible manual installation. Homebrew installations update through their own cask.
+  - **Stable, RC and Nightly channels** are explicit in Settings → About. RC gets the newest official and candidate releases; Stable includes patch fixes. Returning to Stable from an RC never downgrades. Homebrew installations update through their own cask (`flowie` for Stable or `flowie@rc` for RC).
+  - **Nightly** has an isolated experimental build feed; public Nightly builds are not available yet. Switching to or from Nightly requires a compatible manual installation.
+- **Distribution**
+  - The desktop release and validation pipelines now share testable DevOps scripts and independently verify Stable/RC distribution assets, checksums and provenance. Package-manager checks and manifest dry runs cover macOS, Windows and Linux; this does not yet publish to additional package repositories.
+- **Dependencies**
+  - Updated Tokio, flate2, Vite and the installation action used by CI.
 
 ### Fixed
 
 - **Editor**
   - **Home and End** stay on the current line when navigating multiline text with folded formatting and formulas.
   - **Clearer thin math rules** in fractions and overlines at small text sizes, without shifting the surrounding text.
+
+### Security
+
+- Updated the zbus and variant dependencies to address RustSec advisories RUSTSEC-2026-0740, RUSTSEC-2026-0741, RUSTSEC-2026-0751 and RUSTSEC-2026-0752.
 
 ## [1.3.0] - 2026-12-28
 
@@ -917,7 +932,8 @@ Flowie 1.0.0's first release candidate, free software under GPL-3.0-or-later. Th
 
 - **Dependencies**: bundle SQLite 3.54.1 through rusqlite 0.43 to fix CVE-2026-119375.
 
-[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.0-rc.1...HEAD
+[Unreleased]: https://github.com/wesleyel/flowie/compare/v1.3.1-rc.1...HEAD
+[1.3.1-rc.1]: https://github.com/wesleyel/flowie/compare/v1.3.0...v1.3.1-rc.1
 [1.3.0-rc.1]: https://github.com/wesleyel/flowie/compare/v1.2.3...v1.3.0-rc.1
 [1.2.3]: https://github.com/wesleyel/flowie/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/wesleyel/flowie/compare/v1.2.1...v1.2.2

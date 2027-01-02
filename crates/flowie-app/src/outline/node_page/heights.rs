@@ -128,7 +128,7 @@ pub struct Heights {
     glyphs: HashMap<(u32, bool, &'static str), GlyphTable>,
     pub(crate) column: f32,
     line_spacing: LineSpacing,
-    typography: Option<(ContentMetrics, Fonts, f32)>,
+    typography: Option<(ContentMetrics, Fonts, f32, mathglyph::MathFontChoice)>,
     template_slots: OnceCell<NodeIdMap<usize>>,
     pub(super) link_counts: super::footer::RowLinkCounts,
     scroll_epoch: Rc<Cell<u64>>,
@@ -349,7 +349,7 @@ impl Heights {
 
     fn header_height(&self, zoom: NodeId, empty_hint: bool) -> f64 {
         let measured = if self.zoom == Some((zoom, empty_hint)) { self.edges.0 } else { None };
-        let title_h = self.typography.map_or(54., |(c, _, _)| title_header_height(c.title.line_height));
+        let title_h = self.typography.map_or(54., |(c, _, _, _)| title_header_height(c.title.line_height));
         measured.unwrap_or(if zoom == ROOT && !empty_hint { 8. } else { f64::from(title_h) })
     }
 
@@ -447,47 +447,38 @@ impl Heights {
         if code {
             return self.count_lines(raw, width, size, bold, family, window) as f32 * line_h;
         }
-        if !raw.contains("$$") {
-            let plain = markup::plain_text_cow(raw);
-            return self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h;
-        }
-        let mfs = size * flowie_ui::text::rich::MATH_SCALE;
-        let mut buf = String::new();
-        let mut total = 0.0_f32;
-        let mut any_block = false;
-        let mut after_block = false;
-        for run in markup::parse(raw) {
-            match run.kind {
-                markup::Kind::Marker => {}
-                markup::Kind::Math { source, display: true } => {
-                    let src = &raw[source];
-                    if !src.trim().is_empty() {
-                        if let Ok(laid) = flowie_ui::text::rich::layout_math(src, true) {
-                            let s = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
-                            if !s.is_empty() {
-                                let seg = s.strip_suffix('\n').unwrap_or(s);
-                                total += self.count_lines(seg, width, size, bold, family, window) as f32 * line_h;
-                            }
-                            buf.clear();
-                            total += (laid.total_height() * mfs + 8.0).max(line_h);
-                            any_block = true;
-                            after_block = true;
-                            continue;
-                        }
-                    }
-                    buf.push_str(&raw[run.range]);
-                }
-                _ => buf.push_str(&raw[run.range]),
+        if raw.contains('$') {
+            let mut font = window.text_style().font();
+            font.family = family.into();
+            if bold {
+                font.weight = gpui::FontWeight::BOLD;
+            }
+            let style = flowie_ui::text::rich::Style {
+                theme,
+                font: font.clone(),
+                color: theme.colors.text,
+                completed: false,
+                highlights: &[],
+                code: false,
+                overdue_before: None,
+            };
+            let (pieces, map) = flowie_ui::text::rich::build_display(raw, &style);
+            if pieces.iter().any(|p| matches!(p, flowie_ui::text::rich::Piece::Math { .. })) {
+                return f32::from(flowie_ui::text::segmented::measure_formula_row(
+                    &pieces,
+                    &map,
+                    raw.len(),
+                    &font,
+                    px(size),
+                    window.pixel_snap(px(line_h)),
+                    px(width),
+                    flowie_ui::components::outline::popover::math_warning_badge_size(theme),
+                    window,
+                ));
             }
         }
-        if !any_block {
-            return self.count_lines(&buf, width, size, bold, family, window) as f32 * line_h;
-        }
-        let tail = if after_block { buf.strip_prefix('\n').unwrap_or(&buf) } else { &buf };
-        if !tail.is_empty() {
-            total += self.count_lines(tail, width, size, bold, family, window) as f32 * line_h;
-        }
-        total
+        let plain = markup::plain_text_cow(raw);
+        self.count_lines(&plain, width, size, bold, family, window) as f32 * line_h
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -811,7 +802,7 @@ impl NodePage {
             (self.model.rows.is_empty() && !self.model.query.is_empty()) || (self.model.zoom == ROOT && self.root_title.is_some());
         self.heights.sync_zoom(self.model.zoom, has_header);
         let theme = cx.theme();
-        let typography = Some((theme.content, theme.fonts, theme.ui_scale));
+        let typography = Some((theme.content, theme.fonts, theme.ui_scale, theme.math_font));
         // A subpixel resize can move the last usable slot by a full pitch.
         if (column - self.heights.column).abs() >= 1.
             || self.heights.line_spacing != line_spacing

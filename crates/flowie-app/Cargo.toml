@@ -32,7 +32,7 @@ flowie-core = { path = "../flowie-core", default-features = false, features = ["
 flowie-doc = { path = "../flowie-doc", default-features = false }
 flowie-sync.workspace = true
 flowie-editor.workspace = true
-mathglyph = { workspace = true, features = ["gpui"] }
+mathglyph = { workspace = true, features = ["gpui", "experimental-stix"] }
 scrollmap = { workspace = true, features = ["gpui"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }

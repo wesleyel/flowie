@@ -40,8 +40,8 @@ pub(super) struct MathPreview {
 }
 
 /// Why a formula can't be read as typed.
-fn fault_text(source: &str, display: bool) -> Option<SharedString> {
-    match rich::layout_math_tolerant(source, display) {
+fn fault_text(source: &str, display: bool, font: mathglyph::MathFontChoice) -> Option<SharedString> {
+    match rich::layout_math_tolerant_with_font(source, display, font) {
         Ok(laid) => laid.diagnostics.first().map(|d| recovery_code_label(d.code).into()),
         Err(err) => Some(err.into()),
     }
@@ -105,12 +105,13 @@ impl NodePage {
                 _pause: None,
             });
         }
+        let font = cx.theme().math_font;
         let preview = self.math_preview.as_mut()?;
         let known = |s: &Option<String>| s.as_ref() == Some(&source);
         if !known(&preview.fault_for) && !known(&preview.waiting_for) {
             preview.fault_for = None;
             preview.waiting_for = Some(source.clone());
-            preview._pause = fault_text(&source, math.display).is_some().then(|| {
+            preview._pause = fault_text(&source, math.display, font).is_some().then(|| {
                 cx.spawn(async move |page, cx| {
                     cx.background_executor().timer(PAUSE).await;
                     let _ = page.update(cx, |this, cx| {
@@ -126,9 +127,9 @@ impl NodePage {
     }
 
     /// Why the formula `source` at the caret can't be read, once typing has paused.
-    pub(super) fn math_fault(&self, source: &str, display: bool) -> Option<SharedString> {
+    pub(super) fn math_fault(&self, source: &str, display: bool, font: mathglyph::MathFontChoice) -> Option<SharedString> {
         self.math_preview.as_ref().filter(|p| p.fault_for.as_deref() == Some(source))?;
-        fault_text(source, display)
+        fault_text(source, display, font)
     }
 
     /// The line a popover about `raw_start` belongs to, from the last paint. It clears the whole
@@ -199,15 +200,15 @@ impl NodePage {
             return None;
         }
         let anchor = self.line_anchor(math.source.start, cx).filter(|a| !a.is_out_of_sight());
-        let fault = self.math_fault(&source, false);
+        let theme = cx.theme();
+        let fault = self.math_fault(&source, false, theme.math_font);
         let preview = self.math_preview.as_mut()?;
         preview.anchor = anchor;
         let anchor = anchor.filter(|_| preview.shown && !preview.dismissed)?;
-        let layout = rich::layout_math_tolerant(&source, false).ok().map(|laid| laid.layout);
+        let layout = rich::layout_math_tolerant_with_font(&source, false, theme.math_font).ok().map(|laid| laid.layout);
         if layout.is_none() && fault.is_none() {
             return None;
         }
-        let theme = cx.theme();
         let font_size = theme.content.body.size;
         let measured = MathPreviewMetrics::measure(layout.as_deref(), font_size, anchor.pane.size.width, fault.is_some(), theme.ui_scale);
         let above = *preview.above.get_or_insert_with(|| anchor.prefers_above(measured.height, px(LINE_GAP * theme.ui_scale)));

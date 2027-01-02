@@ -94,7 +94,7 @@ private final class BacklinkEntry: UIControl {
             text.font = metrics.font
             text.textColor = FlowieTheme.faint
         } else {
-            text.attributedText = RenderedText(entry.text).attributed(base: metrics.textAttributes(completed: entry.completed), font: metrics.font, completed: entry.completed)
+            text.attributedText = RenderedText(entry.text, mathFont: metrics.mathFontChoice).attributed(base: metrics.textAttributes(completed: entry.completed), font: metrics.font, completed: entry.completed)
         }
         text.alpha = 1
         let path = UILabel()

@@ -9,7 +9,7 @@ use crate::config::ParagraphEnter;
 use crate::settings::SettingsPage;
 use flowie_ui::components::settings::{EditorTabIntent, EditorTabProps};
 use flowie_ui::components::Choice;
-use flowie_ui::config::{ContentWidth, LineSpacing, MathAlign};
+use flowie_ui::config::{math_font_label, ContentWidth, LineSpacing, MathAlign, MATH_FONT_CHOICES};
 use flowie_ui::i18n::t;
 
 impl SettingsPage {
@@ -50,6 +50,11 @@ impl SettingsPage {
             math_align_hint: t!("settings.editor.math_align.hint").into(),
             math_align: cfg.math_align,
             math_align_options: MathAlign::ALL.into_iter().map(|a| (a, a.label().into())).collect(),
+            math_font_label: t!("settings.editor.math_font.label").into(),
+            math_font_hint: t!("settings.editor.math_font.hint").into(),
+            math_font: cfg.math_font,
+            math_font_choices: MATH_FONT_CHOICES.into_iter().map(|font| Choice::new(font.id(), math_font_label(font))).collect(),
+            math_font_preview_label: t!("settings.editor.math_font.preview").into(),
             scroll: &self.scroll,
         }
         .paint(window, cx, move |intent, window, app| {
@@ -78,6 +83,11 @@ impl SettingsPage {
             }
             EditorTabIntent::SetMathAlign(a) => {
                 self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_align = a));
+            }
+            EditorTabIntent::SetMathFont(font) => {
+                self.open_select = None;
+                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_font = font));
+                cx.notify();
             }
             EditorTabIntent::ToggleTypewriterMode => {
                 self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.typewriter_mode = !c.typewriter_mode));

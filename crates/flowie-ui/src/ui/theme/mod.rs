@@ -64,6 +64,8 @@ pub struct Theme {
     pub dark: bool,
     pub colors: Colors,
     pub fonts: Fonts,
+    /// Requested formula typography for this resolved theme/page.
+    pub math_font: mathglyph::MathFontChoice,
     /// Interface text sizes.
     pub font_size: FontSizes,
     /// Outline text sizes and line heights.

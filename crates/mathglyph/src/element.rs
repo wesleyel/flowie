@@ -5,7 +5,7 @@ use gpui::{
     Window,
 };
 
-use crate::MathLayout;
+use crate::{MathFontChoice, MathLayout};
 
 /// A GPUI element that renders one LaTeX formula.
 ///
@@ -15,6 +15,7 @@ pub struct MathElement {
     source: SharedString,
     display: bool,
     font_size: Option<Pixels>,
+    font_choice: MathFontChoice,
     color: Option<Hsla>,
     layout: Option<Result<Arc<MathLayout>, String>>,
 }
@@ -24,13 +25,20 @@ pub struct MathElement {
 /// Pass `display = true` for display-style math (`$$...$$`) or `false` for inline math (`$...$`).
 /// Requires the `gpui` feature.
 pub fn math(source: impl Into<SharedString>, display: bool) -> MathElement {
-    MathElement { source: source.into(), display, font_size: None, color: None, layout: None }
+    MathElement { source: source.into(), display, font_size: None, font_choice: MathFontChoice::Classic, color: None, layout: None }
 }
 
 impl MathElement {
     /// Override the font size used for layout and painting. Defaults to the current GPUI text style.
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = Some(size);
+        self
+    }
+
+    /// Choose the mathematical typeface for layouts that are not supplied
+    /// with with_layout(). Precomputed scenes retain their actual resolved font.
+    pub fn font_choice(mut self, choice: MathFontChoice) -> Self {
+        self.font_choice = choice;
         self
     }
 
@@ -83,7 +91,7 @@ impl Element for MathElement {
         let text_style = window.text_style();
         let fs = self.font_size.unwrap_or_else(|| text_style.font_size.to_pixels(window.rem_size()));
         let mut style = Style::default();
-        let laid = self.layout.take().unwrap_or_else(|| crate::layout(&self.source, self.display));
+        let laid = self.layout.take().unwrap_or_else(|| crate::layout_with_font(&self.source, self.display, self.font_choice));
         let state = match laid {
             Ok(layout) => {
                 style.size = size(px(layout.width * f32::from(fs)), px(layout.total_height() * f32::from(fs))).map(Into::into);

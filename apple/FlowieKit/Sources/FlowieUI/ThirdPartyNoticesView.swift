@@ -1,4 +1,5 @@
 import SwiftUI
+import FlowieFFI
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -6,7 +7,8 @@ import UIKit
 /// Settings → About → Open-Source Notices: the licenses of the open-source components in the
 /// app, which their licenses (MIT, Apache-2.0, BSD, MPL-2.0…) ask to ship with the binary.
 /// `cargo-about` in the Apple release pipeline generates `ThirdPartyNotices.txt` before archiving;
-/// builds made without it (Xcode runs, screenshots) show a note instead.
+/// builds made without it (Xcode runs, screenshots) show a note instead. The bundled STIX
+/// font's OFL is always available through the Rust bridge.
 struct ThirdPartyNoticesView: View {
     /// The file split at its `====` rules, one block per license, so a long list stays lazy.
     private let sections: [String]? = {
@@ -20,30 +22,24 @@ struct ThirdPartyNoticesView: View {
 
     var body: some View {
         Group {
-            if let sections {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 24) {
-                        ForEach(sections.indices, id: \.self) { i in
-                            Text(verbatim: sections[i])
-                                .font(.caption.monospaced())
-                                #if canImport(UIKit)
-                                .foregroundStyle(Color(uiColor: FlowieTheme.text))
-                                #endif
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+            let notices = (sections ?? []) + [mathFontStixLicense()]
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if sections == nil {
+                        Text("The licenses of Flowie’s open-source components are included in App Store builds.")
+                            .font(.caption)
                     }
-                    .padding()
+                    ForEach(notices.indices, id: \.self) { i in
+                        Text(verbatim: notices[i])
+                            .font(.caption.monospaced())
+                            #if canImport(UIKit)
+                            .foregroundStyle(Color(uiColor: FlowieTheme.text))
+                            #endif
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-            } else {
-                ContentUnavailableView(
-                    NSLocalizedString("Open-Source Notices", comment: "Settings row"),
-                    systemImage: "doc.text",
-                    description: Text("The licenses of Flowie’s open-source components are included in App Store builds.")
-                )
-                #if canImport(UIKit)
-                .foregroundStyle(Color(uiColor: FlowieTheme.text), Color(uiColor: FlowieTheme.muted))
-                #endif
+                .padding()
             }
         }
         #if canImport(UIKit)

@@ -418,3 +418,198 @@ fn deleting_a_closing_brace_keeps_the_rest_typeset() {
     assert!(mutations > 300, "only {mutations} mutations");
     assert!(degraded.is_empty(), "{} of {mutations} turned fully red, first: {:#?}", degraded.len(), &degraded[..degraded.len().min(10)]);
 }
+
+/// Every input keeps recovery semantics when the user switches to the
+/// experimental font. The unsupported subset falls back as a whole formula.
+#[cfg(feature = "experimental-stix")]
+#[test]
+fn font_choice_corpus_is_geometry_safe_and_retains_legacy_recovery() {
+    use mathglyph::{layout_stix_tolerant, MathFontChoice, STIX_GLYPH_FACE};
+    let cases = load_corpora();
+    let mut resolved = 0;
+    let mut fallback = 0;
+    let mut reasons: HashMap<String, usize> = HashMap::new();
+    let mut hard_failures = 0;
+    let mut mismatches = Vec::new();
+    for entry in &cases {
+        let selected = layout_stix_tolerant(&entry.tex, true, "#dc2626");
+        let classic = layout_tolerant(&entry.tex, true, "#dc2626");
+        match (selected, classic) {
+            (Ok(selected), Ok(classic)) => {
+                let result = selected.result;
+                assert_result_invariants(&entry.tex, &Ok(result.clone()));
+                if (result.status != classic.status || result.diagnostics.as_ref() != classic.diagnostics.as_ref()) && mismatches.len() < 12
+                {
+                    mismatches.push((
+                        entry.tex.clone(),
+                        result.status,
+                        classic.status,
+                        result.diagnostics.as_ref().to_vec(),
+                        classic.diagnostics.as_ref().to_vec(),
+                    ));
+                }
+                if let Some(reason) = selected.fallback {
+                    fallback += 1;
+                    *reasons.entry(reason).or_default() += 1;
+                    assert_eq!(result.layout.font_choice(), MathFontChoice::Classic);
+                    assert_eq!(result.layout.items().len(), classic.layout.items().len(), "fallback scene mismatch: {}", entry.tex);
+                    assert!((result.layout.width - classic.layout.width).abs() <= 1e-5);
+                    assert!((result.layout.total_height() - classic.layout.total_height()).abs() <= 1e-5);
+                } else {
+                    resolved += 1;
+                    assert_eq!(result.layout.font_choice(), MathFontChoice::Stix);
+                    assert!(
+                        result.layout.items().iter().all(|item| match item {
+                            DisplayItem::GlyphPath { font, char_code, .. } =>
+                                font == STIX_GLYPH_FACE && mathglyph::glyph_outline(font, *char_code).is_some(),
+                            _ => true,
+                        }),
+                        "missing or mixed STIX glyph in {}",
+                        entry.tex
+                    );
+                }
+            }
+            (Err(_), Err(_)) => hard_failures += 1,
+            (one, two) => panic!("selection changed recoverability for {}: {:?} vs {:?}", entry.tex, one.is_ok(), two.is_ok()),
+        }
+    }
+    let mut reasons: Vec<_> = reasons.into_iter().collect();
+    reasons.sort_unstable_by_key(|(_, count)| std::cmp::Reverse(*count));
+    println!(
+        "STIX_CORPUS total={} stix={} whole_classic={} hard_failures={} top_fallback={:?}",
+        cases.len(),
+        resolved,
+        fallback,
+        hard_failures,
+        &reasons[..reasons.len().min(20)]
+    );
+    assert!(mismatches.is_empty(), "tolerance parity mismatches: {mismatches:?}");
+}
+
+/// Small, intentionally readable selection independent of the adversarial
+/// compatibility corpus. Both inline and display modes must preserve the
+/// meaning and recovery diagnostics of every *valid* formula. Print the
+/// actual backend chosen; the documented fallback set is a regression gate
+/// rather than a claim of exhaustive TeX coverage.
+#[cfg(feature = "experimental-stix")]
+#[test]
+fn everyday_valid_math_font_coverage() {
+    use mathglyph::{layout_stix_tolerant, MathFontChoice};
+    let groups: &[(&str, &[&str])] = &[
+        (
+            "physics",
+            &[
+                r"v=\frac{s}{t}",
+                r"\rho=\frac{m}{V}",
+                r"G=mg",
+                r"p=\frac{F}{S}",
+                r"p=\rho gh",
+                r"F_1L_1=F_2L_2",
+                r"W=Fs\cos\theta",
+                r"P=\frac{W}{t}",
+                r"\eta=\frac{W_1}{W_0}",
+                r"Q=cm\Delta t",
+                r"I=\frac{U}{R}",
+                r"R=R_1+R_2+\cdots",
+                r"\frac{1}{R}=\frac{1}{R_1}+\frac{1}{R_2}+\cdots",
+                r"W=UIt",
+                r"P=UI",
+                r"v=gt",
+                r"x=v_0t",
+                r"y=\frac12gt^2",
+                r"v=v_0+at",
+                r"v^2-v_0^2=2as",
+                r"\omega=\frac{2\pi}{T}",
+                r"a=\frac{v^2}{r}=\omega^2r",
+                r"\vec{F}=m\vec{a}",
+                r"E=mc^2",
+                r"g=9.81\,\mathrm{m/s^2}",
+                r"\Delta T=25\,\text{K}",
+                r"\nabla\cdot\mathbf{E}=\frac{\rho}{\varepsilon_0}",
+            ],
+        ),
+        (
+            "calculus",
+            &[
+                r"\int_0^1 x^2\,dx=\frac13",
+                r"\iint_D f(x,y)\,dx\,dy",
+                r"\oint_C\mathbf{F}\cdot d\mathbf{r}=0",
+                r"\int\limits_a^b f(x)\,dx",
+                r"\int\nolimits_{-\infty}^{\infty}e^{-x^2}\,dx=\sqrt{\pi}",
+                r"\frac{d}{dx}\sin x=\cos x",
+                r"\frac{\partial^2u}{\partial x^2}+\frac{\partial^2u}{\partial y^2}=0",
+                r"\lim_{x\to0}\frac{\sin x}{x}=1",
+                r"\sum_{n=1}^{\infty}\frac{1}{n^2}=\frac{\pi^2}{6}",
+                r"\prod_{k=1}^n k=n!",
+                r"\sqrt[3]{x^2+1}",
+                r"\left|\frac{x+1}{x-1}\right|",
+            ],
+        ),
+        (
+            "algebra",
+            &[
+                r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}",
+                r"\binom{n}{k}=\frac{n!}{k!(n-k)!}",
+                r"(a+b)^2=a^2+2ab+b^2",
+                r"\mathbb{R}^n",
+                r"\mathbf{A}\mathbf{x}=\mathbf{b}",
+                r"A=\begin{pmatrix}1&2\\3&4\end{pmatrix}",
+                r"\det A=\begin{vmatrix}a&b\\c&d\end{vmatrix}=ad-bc",
+                r"\mathbf{x}=\begin{bmatrix}x_1\\x_2\\x_3\end{bmatrix}",
+                r"\langle u,v\rangle=\sum_{i=1}^{n}u_i v_i",
+                r"\operatorname{rank}(A)\leq n",
+                r"\mathcal{L}\{f(t)\}(s)",
+            ],
+        ),
+        (
+            "Greek accents statistics",
+            &[
+                r"\alpha+\beta=\gamma",
+                r"\Gamma(z+1)=z\Gamma(z)",
+                r"\varphi=\frac{1+\sqrt5}{2}",
+                r"\hat{\theta}=\bar{x}",
+                r"\dot{x}=\omega",
+                r"\widehat{AB}",
+                r"\tilde{x}\approx x",
+                r"\overline{z}=a-bi",
+                r"\bar{x}=\frac1n\sum_{i=1}^n x_i",
+                r"\sigma^2=\frac1n\sum_{i=1}^n(x_i-\mu)^2",
+                r"P(A\mid B)=\frac{P(A\cap B)}{P(B)}",
+                r"\Pr(X\leq x)",
+            ],
+        ),
+    ];
+    let mut fallback = Vec::new();
+    let mut count = 0;
+    for (group, cases) in groups {
+        let mut supported = 0;
+        for &source in *cases {
+            for display in [false, true] {
+                count += 1;
+                let classic = layout_tolerant(source, display, ERROR_COLOR).expect(source);
+                assert_eq!(classic.status, ToleranceStatus::Exact, "invalid curated sample {source}");
+                let chosen = layout_stix_tolerant(source, display, ERROR_COLOR).expect(source);
+                assert_eq!(chosen.result.status, classic.status);
+                assert!(chosen.result.diagnostics.is_empty());
+                assert_result_invariants(source, &Ok(chosen.result.clone()));
+                if let Some(reason) = chosen.fallback {
+                    assert_eq!(chosen.result.layout.font_choice(), MathFontChoice::Classic);
+                    assert!(Arc::ptr_eq(&chosen.result.layout, &classic.layout));
+                    fallback.push((source, display, reason));
+                } else {
+                    assert_eq!(chosen.result.layout.font_choice(), MathFontChoice::Stix);
+                    supported += 1;
+                }
+            }
+        }
+        println!("EVERYDAY {group}: {supported}/{} inline+display", cases.len() * 2);
+    }
+    println!("EVERYDAY total={count} stix={} whole_classic={} fallback={fallback:?}", count - fallback.len(), fallback.len());
+    assert!(fallback.is_empty(), "everyday font coverage regressed: {fallback:?}");
+
+    // Actual settings preview uses a two-expression row, not a mock image.
+    let preview = r"\rho=\frac{m}{V},\quad v^2-v_0^2=2as";
+    let selected = layout_stix_tolerant(preview, true, ERROR_COLOR).unwrap();
+    assert!(selected.fallback.is_none());
+    assert_eq!(selected.result.layout.font_choice(), MathFontChoice::Stix);
+}

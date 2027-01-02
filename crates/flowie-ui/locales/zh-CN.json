@@ -238,6 +238,13 @@
         "wide": "较宽",
         "relaxed": "宽松"
       },
+      "math_font": {
+        "label": "公式字体",
+        "hint": "仅调整公式的显示。STIX Two Math 为实验性选项，不支持的公式会完整回退到 KaTeX Classic。",
+        "classic": "KaTeX Classic",
+        "stix": "STIX Two Math（实验性）",
+        "preview": "公式实时预览"
+      },
       "math_align": {
         "label": "独立公式对齐",
         "hint": "独立 $$…$$ 公式的水平对齐方式。",
@@ -553,6 +560,12 @@
         "installing": "正在安装更新…",
         "failed": "检查更新失败：{error}",
         "view": "查看更新…"
+      },
+      "math_font_license": {
+        "label": "第三方字体许可",
+        "hint": "STIX Two Math 采用 SIL 开放字体许可证 1.1。",
+        "copy": "复制许可证",
+        "copied": "已复制字体许可证。"
       },
       "feedback_hint": "通过邮件报告问题或提出建议。",
       "write": "写邮件…",

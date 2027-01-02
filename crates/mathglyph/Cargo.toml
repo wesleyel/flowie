@@ -15,18 +15,25 @@ categories = ["gui", "rendering", "science"]
 [features]
 default = []
 gpui = ["dep:gpui"]
+experimental-stix = ["dep:ratex-font"]
 
 [dependencies]
 gpui = { version = "=0.3.0", default-features = false, optional = true }
 ratex-katex-fonts = "0.1.16"
+ratex-font = { version = "0.1.16", optional = true }
 ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
 ttf-parser = "0.25"
+serde = { version = "1", features = ["derive"] }
 
 [[example]]
 name = "math_demo"
 required-features = ["gpui"]
+
+[[example]]
+name = "stix_demo"
+required-features = ["gpui", "experimental-stix"]
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false }

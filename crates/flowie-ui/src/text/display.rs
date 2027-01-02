@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{div, prelude::*, px, AnyElement, Font, Hsla, Pixels, SharedString};
-use mathglyph::{math, MathLayout, RepairDiagnostic};
+use mathglyph::{math, MathFontChoice, MathLayout, RepairDiagnostic};
 
 use crate::text::editor::{pill_left_reserve, pill_right_reserve, PilledText};
 use crate::text::rich::{self, Piece, MATH_SCALE};
@@ -31,10 +31,16 @@ pub struct RichMathPiece {
 
 type LaidMath = (Result<Arc<MathLayout>, String>, Arc<[RepairDiagnostic]>);
 
-fn resolve_math(source: &str, display: bool, layout: Option<Arc<MathLayout>>, diagnostics: Arc<[RepairDiagnostic]>) -> LaidMath {
+fn resolve_math(
+    source: &str,
+    display: bool,
+    choice: MathFontChoice,
+    layout: Option<Arc<MathLayout>>,
+    diagnostics: Arc<[RepairDiagnostic]>,
+) -> LaidMath {
     match layout {
         Some(layout) => (Ok(layout), diagnostics),
-        None => match rich::layout_math_tolerant(source, display) {
+        None => match rich::layout_math_tolerant_with_font(source, display, choice) {
             Ok(tolerant) => (Ok(tolerant.layout), tolerant.diagnostics),
             Err(e) => (Err(e), Arc::from([])),
         },
@@ -76,11 +82,15 @@ pub fn render_rich_pieces(
                     children.push(div().h(px(opts.line_h)).pl(left).pr(right).child(text).into_any_element());
                 }
             }
-            Piece::Math { source, display, raw_range, layout, diagnostics } => {
-                let (laid, diagnostics) = resolve_math(&source, display, layout, diagnostics);
+            Piece::Math { source, display, raw_range, layout, diagnostics, font_choice } => {
+                let (laid, diagnostics) = resolve_math(&source, display, font_choice, layout, diagnostics);
                 let hard_error = laid.as_ref().err().map(|e| SharedString::from(e.clone()));
                 let badge = render_math_badge(&RichMathPiece { source: source.clone(), display, raw_range, diagnostics, hard_error });
-                let math = math(source, display).font_size(px(opts.font_size * MATH_SCALE)).color(opts.color).with_layout(laid);
+                let math = math(source, display)
+                    .font_choice(font_choice)
+                    .font_size(px(opts.font_size * MATH_SCALE))
+                    .color(opts.color)
+                    .with_layout(laid);
                 let slot = div().flex().items_center().child(math).children(badge);
                 children.push(if display { slot.w_full().gap(px(6.)).py_1() } else { slot.gap(px(1.)).px(px(1.)) }.into_any_element());
             }

@@ -181,12 +181,17 @@ fn generate_web_notices(root: &Path, augmented_path: &OsString) -> Result<()> {
         }
     }
 
-    if notices_path.is_file() {
+    // The font is embedded in the app regardless of optional cargo-about availability.
+    if !notices_path.is_file() {
+        fs::write(&notices_path, "Third-party software notices\n\n")?;
+    }
+    {
         let mut file = OpenOptions::new().append(true).open(&notices_path)?;
         let extra = [
             ("Lucide icons", "crates/flowie-ui/assets/icons/LICENSE"),
             ("gpui-macos (control metrics and colors)", "crates/flowie-ui/src/ui/LICENSE-gpui-macos"),
             ("Built-in theme palettes", "crates/flowie-ui/themes/LICENSE-themes"),
+            ("STIX Two Math (SIL Open Font License 1.1)", "crates/mathglyph/fonts/OFL-STIX.txt"),
         ];
         for (title, rel_path) in extra {
             let body = fs::read_to_string(root.join(rel_path)).with_context(|| format!("reading {rel_path}"))?;

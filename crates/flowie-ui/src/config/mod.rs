@@ -228,6 +228,17 @@ impl MathAlign {
     }
 }
 
+/// Formula typography is a rendering preference, independent from content fonts.
+pub use mathglyph::MathFontChoice;
+pub const MATH_FONT_CHOICES: [MathFontChoice; 2] = [MathFontChoice::Classic, MathFontChoice::Stix];
+
+pub fn math_font_label(choice: MathFontChoice) -> &'static str {
+    match choice {
+        MathFontChoice::Classic => t!("settings.editor.math_font.classic"),
+        MathFontChoice::Stix => t!("settings.editor.math_font.stix"),
+    }
+}
+
 /// Below this point the usual 40% sidebar budget leaves less than a
 /// 360-unit reading column. Overlay the sidebar instead of reflowing the page.
 pub fn sidebar_drawer_width(ui_scale: f32, window_width: f32) -> Option<f32> {

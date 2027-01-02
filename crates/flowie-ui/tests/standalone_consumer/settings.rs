@@ -13,7 +13,7 @@ use flowie_ui::components::settings::{
     SyncStatusView, SyncTabIntent, SyncTabProps, ThemeGallery, ThemePick, ThemeSample,
 };
 use flowie_ui::components::{Choice, Segment, Segmented, SettingRow, SettingsGroup, Stepper, Switch, TextField, VisualIcon};
-use flowie_ui::config::{ContentWidth, FontRole, LineSpacing, MathAlign, ThemeMode};
+use flowie_ui::config::{ContentWidth, FontRole, LineSpacing, MathAlign, MathFontChoice, ThemeMode};
 use flowie_ui::text::selectable::SelectableText;
 use flowie_ui::ui::styled::v_flex;
 use flowie_ui::ui::theme::{ActiveTheme, ThemeOptions, ThemeRegistry};
@@ -629,6 +629,7 @@ struct StandaloneAllTabsSettingsConsumer {
     content_width: ContentWidth,
     line_spacing: LineSpacing,
     math_align: MathAlign,
+    math_font: MathFontChoice,
     typewriter_mode: bool,
     theme_mode: ThemeMode,
     light_theme: &'static str,
@@ -681,6 +682,7 @@ impl StandaloneAllTabsSettingsConsumer {
             content_width: ContentWidth::Medium,
             line_spacing: LineSpacing::Normal,
             math_align: MathAlign::Center,
+            math_font: MathFontChoice::Classic,
             typewriter_mode: false,
             theme_mode: ThemeMode::System,
             light_theme: "flowie-light",
@@ -743,6 +745,7 @@ impl StandaloneAllTabsSettingsConsumer {
                     github_hint: "Source repository".into(),
                     github_button_label: "Open".into(),
                 },
+                font_notice: None,
                 scroll: &self.body_scroll,
             }
             .paint(cx, move |intent, _, app| {
@@ -846,6 +849,14 @@ impl StandaloneAllTabsSettingsConsumer {
                 math_align_hint: "Display equation alignment".into(),
                 math_align: self.math_align,
                 math_align_options: vec![(MathAlign::Center, "Center".into()), (MathAlign::Left, "Left".into())],
+                math_font_label: "Formula font".into(),
+                math_font_hint: "Experimental typefaces".into(),
+                math_font: self.math_font,
+                math_font_choices: vec![
+                    Choice::new(MathFontChoice::Classic.id(), "KaTeX Classic"),
+                    Choice::new(MathFontChoice::Stix.id(), "STIX Two Math (Experimental)"),
+                ],
+                math_font_preview_label: "Formula preview".into(),
                 scroll: &self.body_scroll,
             }
             .paint(window, cx, move |intent, _, app| {
@@ -861,6 +872,10 @@ impl StandaloneAllTabsSettingsConsumer {
                         EditorTabIntent::SetContentWidth(w) => this.content_width = w,
                         EditorTabIntent::SetLineSpacing(s) => this.line_spacing = s,
                         EditorTabIntent::SetMathAlign(a) => this.math_align = a,
+                        EditorTabIntent::SetMathFont(font) => {
+                            this.math_font = font;
+                            this.open_select = None;
+                        }
                         EditorTabIntent::ToggleTypewriterMode => this.typewriter_mode = !this.typewriter_mode,
                     }
                     cx.notify();
@@ -1178,8 +1193,31 @@ impl Render for StandaloneAllTabsSettingsConsumer {
 }
 
 #[gpui::test]
+fn editor_formula_font_selector_updates_real_preview_and_emits_typed_intent(cx: &mut TestAppContext) {
+    init_default_theme(cx);
+    cx.update(|app| mathglyph::load_fonts(app));
+    let (view, cx) = mount_view(cx, win(1100., 1180.), |_, cx| StandaloneAllTabsSettingsConsumer::new(cx));
+    view.update(cx, |v, cx| v.set_tab(ConsumerSettingsTab::Editor, cx));
+    draw(cx);
+    assert!(cx.debug_bounds("math-font-preview").is_some());
+    let trigger = cx.debug_bounds("select-trigger-math-font").expect("formula font selector rendered");
+    cx.simulate_click(trigger.center(), Default::default());
+    draw(cx);
+    let menu = cx.debug_bounds("select-menu-math-font").expect("formula font options rendered");
+    cx.simulate_click(point(menu.center().x, menu.top() + menu.size.height * 0.75), Default::default());
+    draw(cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.math_font, MathFontChoice::Stix);
+        assert!(v.editor_intents.contains(&EditorTabIntent::SetMathFont(MathFontChoice::Stix)));
+        assert_eq!(v.open_select, None);
+    });
+    assert!(cx.debug_bounds("math-font-preview").is_some(), "real preview rerendered");
+}
+
+#[gpui::test]
 fn settings_all_tab_projections_render_and_emit_typed_intents_without_app_host(cx: &mut TestAppContext) {
     init_default_theme(cx);
+    cx.update(|app| mathglyph::load_fonts(app));
 
     let (view, cx) = mount_view(cx, win(1100., 1180.), |_, cx| StandaloneAllTabsSettingsConsumer::new(cx));
 

@@ -3743,10 +3743,12 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "ratex-font",
  "ratex-katex-fonts",
  "ratex-layout",
  "ratex-parser",
  "ratex-types",
+ "serde",
  "ttf-parser",
 ]
 

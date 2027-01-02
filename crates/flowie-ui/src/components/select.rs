@@ -135,6 +135,7 @@ impl RenderOnce for Select {
         let toggle = self.on_toggle.clone();
         let trigger = h_flex()
             .id(self.id.clone())
+            .debug_selector(|| format!("select-trigger-{}", self.id))
             .relative()
             .min_w_0()
             .max_w(gpui::relative(1.))
@@ -180,6 +181,7 @@ impl RenderOnce for Select {
             let width = menu_width_in_viewport(preferred, viewport.width);
             let card = v_flex()
                 .id(ElementId::from(SharedString::from(format!("{}-menu", self.id))))
+                .debug_selector(|| format!("select-menu-{}", self.id))
                 .occlude()
                 .min_w_0()
                 .w(width)

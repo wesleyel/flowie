@@ -104,6 +104,23 @@ for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
     check(abs(thick.height * scale - 1.4) < 1e-9, "thick math rule is unchanged")
 }
 check(mathRuleRasterSpan(center: 0, thickness: 0, scale: 1) == nil, "zero math rule is not painted")
+
+// The same explicit selection used by the appearance picker, over the generated ABI.
+let supportedMath = #"\int_0^1 x^2\,dx+\frac{a}{b}"#
+let classicMath = layoutMathWithFont(source: supportedMath, display: true, font: .classic)!
+let stixMath = layoutMathWithFont(source: supportedMath, display: true, font: .stix)!
+check(classicMath.scene == layoutMath(source: supportedMath, display: true), "legacy layoutMath is Classic")
+check(classicMath.resolvedFont == .classic && stixMath.resolvedFont == .stix, "explicit math font resolves")
+check(classicMath.scene != stixMath.scene && classicMath.renderRevision != stixMath.renderRevision, "STIX scene and revision differ")
+check(stixMath.scene.items.contains { if case .rule = $0 { return true }; return false }, "STIX rules use common raster policy")
+check(!stixMath.scene.items.contains { if case .text = $0 { return true }; return false }, "STIX GIDs resolve to vector paths")
+for source in [#"\frac{x}{y} + \text{中文}"#, #"\sqrt{x + \foo"#] {
+    let fallback = layoutMathWithFont(source: source, display: false, font: .stix)
+    check(fallback == layoutMathWithFont(source: source, display: false, font: .classic), "STIX whole-formula Classic fallback")
+}
+check(mathFontChoiceId(choice: .classic) == "katex_classic" && mathFontChoiceId(choice: .stix) == "stix_two_math", "stable preference IDs")
+check(mathFontChoiceFromId(id: "stix_two_math") == .stix && mathFontChoiceFromId(id: "future-font") == .classic, "unknown preferences use Classic")
+check(mathFontStixLicense().contains("SIL OPEN FONT LICENSE") && mathFontStixLicense().contains("STIX Fonts Project Authors"), "STIX license included")
 check(frac!.items.contains { if case .text(_, _, _, let s, _, _, _) = $0 { return s == "中" }; return false }, "layoutMath CJK fallback")
 check(layoutMath(source: #"\frac{1"#, display: false) != nil, "layoutMath repairs incomplete LaTeX")
 check(validateMath(source: #"\frac{1"#, display: false) != nil, "validateMath still flags invalid LaTeX")

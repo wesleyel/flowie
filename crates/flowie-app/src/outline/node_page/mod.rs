@@ -249,6 +249,7 @@ impl Edit {
 pub struct NodePage {
     pub session: Entity<DocumentSession>,
     pub config: Entity<ConfigStore>,
+    math_font_choice: mathglyph::MathFontChoice,
     pub focus: FocusHandle,
     /// What the page shows, apart from how it draws it.
     pub model: PageModel,
@@ -518,6 +519,16 @@ impl NodePage {
                 this.heights.edges.1 = None;
                 this.heights.bounds_stale = true;
                 this.heights.invalidate();
+                let next_font = this.config.read(cx).config().math_font;
+                if std::mem::replace(&mut this.math_font_choice, next_font) != next_font {
+                    if let Some(edit) = this.edit.as_mut() {
+                        edit.layout = None;
+                        edit.layout_map = None;
+                        edit.layout_rev = None;
+                        edit.layout_raw_len = 0;
+                        edit.bounds = None;
+                    }
+                }
                 let footer_ix = this.model.display.len() + HEAD;
                 if footer_ix < this.list.item_count() {
                     this.list.remeasure_items(footer_ix..footer_ix + 1);
@@ -526,9 +537,11 @@ impl NodePage {
             }
         });
 
+        let math_font_choice = config.read(cx).config().math_font;
         let mut page = Self {
             session,
             config,
+            math_font_choice,
             focus,
             model: PageModel::new(initial_zoom),
             link_folds: None,

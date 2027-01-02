@@ -78,6 +78,8 @@ jobs:
               - 'crates/**'
               - 'xtask/**'
               - '!crates/flowie-ffi/**'
+              - 'scripts/devops/shared/linux-deps.sh'
+              - 'scripts/devops/ci/check-standalone-crates.sh'
               - '.github/workflows/ci.yml'
             desktop_ui:
               - 'Cargo.toml'
@@ -106,6 +108,7 @@ jobs:
               - 'rust-toolchain.toml'
               - 'apple/**'
               - 'scripts/apple/**'
+              - 'scripts/devops/ci/check-apple-ffi.sh'
               - 'crates/flowie-ffi/**'
               - 'crates/flowie-cloudkit/**'
               - 'crates/flowie-doc/**'
@@ -140,6 +143,8 @@ jobs:
               - 'crates/treeloom/**'
               - 'crates/flowie-ui/**'
               - '!crates/flowie-ui/src/platform/desktop/**'
+              - 'scripts/devops/ci/playwright-*.sh'
+              - 'scripts/devops/web/about.*'
               - '.github/workflows/ci.yml'
             crates_io:
               - 'Cargo.toml'
@@ -153,6 +158,7 @@ jobs:
               - 'xtask/src/lib.rs'
               - 'xtask/src/notes.rs'
               - 'xtask/src/crates_release.rs'
+              - 'scripts/devops/ci/check-standalone-crates.sh'
               - '.github/workflows/ci.yml'
             deny:
               - 'Cargo.toml'
@@ -165,7 +171,7 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'third_party/gpui_platform_macos/**'
-              - 'scripts/ci/check-gpui-patches.sh'
+              - 'scripts/devops/ci/check-gpui-patches.sh'
               - '.github/workflows/ci.yml'
       - name: Install Rust toolchain
         run: rustup toolchain install --profile minimal
@@ -173,8 +179,8 @@ jobs:
         with:
           key: lint-xtask
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Check Stable and Beta release selection
-        run: python3 -m unittest discover -s scripts/release -p "test_*.py"
+      - name: Check DevOps entrypoints and offline fixtures
+        run: python3 -B scripts/devops/check.py
       - name: Check bilingual changelogs
         run: cargo xtask check-notes --check
       - name: Check database formats
@@ -193,7 +199,7 @@ jobs:
           command: check
       - name: Check patched GPUI crates
         if: steps.changes.outputs.gpui_patches == 'true'
-        run: bash scripts/ci/check-gpui-patches.sh --check
+        run: bash scripts/devops/ci/check-gpui-patches.sh --check
 
   web:
     name: Browser version
@@ -229,13 +235,7 @@ jobs:
         run: cargo build -p flowie-server --locked
       - name: Resolve Playwright version
         id: playwright-version
-        run: |
-          ver=$(node -p "JSON.parse(require('fs').readFileSync('web/package-lock.json','utf8')).packages['node_modules/@playwright/test'].version")
-          if [[ -z "$ver" || "$ver" == "undefined" ]]; then
-            echo "::error::Could not resolve @playwright/test version from web/package-lock.json" >&2
-            exit 1
-          fi
-          echo "version=$ver" >> "$GITHUB_OUTPUT"
+        run: bash scripts/devops/ci/playwright-version.sh
       - name: Cache Playwright browsers
         id: playwright-cache
         uses: actions/cache@v6
@@ -248,15 +248,7 @@ jobs:
         run: npx playwright install-deps chromium
       - name: Install Chromium for Playwright
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        working-directory: web
-        run: |
-          for attempt in 1 2 3; do
-            npx playwright install --with-deps chromium && break
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep 10
-          done
+        run: bash scripts/devops/ci/playwright-install.sh
       - name: Run browser end-to-end tests
         working-directory: web
         env:
@@ -274,7 +266,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
-        run: bash scripts/release/linux-deps.sh
+        run: bash scripts/devops/shared/linux-deps.sh
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -287,10 +279,7 @@ jobs:
       - run: cargo nextest run --no-fail-fast --workspace --exclude flowie-ffi --locked
       - name: Test standalone crates feature matrix and doctests
         if: needs.lint.outputs.crates_io == 'true'
-        run: |
-          cargo nextest run --no-fail-fast --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --no-default-features
-          cargo nextest run --no-fail-fast --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
-          cargo test --doc --locked -p midrank -p mathglyph -p outlinemd -p scrollmap -p treeloom --all-features
+        run: bash scripts/devops/ci/check-standalone-crates.sh
 
   test-windows:
     name: Test (Windows platform)
@@ -302,6 +291,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check DevOps PowerShell syntax
+        shell: pwsh
+        run: ./scripts/devops/check-powershell.ps1
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -330,8 +322,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy macOS desktop crates
         if: needs.lint.outputs.desktop_ui == 'true'
-        run: |
-          cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit --lib --bins --tests -- -D warnings
+        run: cargo clippy --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit --lib --bins --tests -- -D warnings
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest
@@ -340,9 +331,7 @@ jobs:
         run: cargo nextest run --no-fail-fast --locked -p flowie-ui -p flowie-app -p flowie-debug -p flowie-cloudkit
       - name: Clippy and test flowie-ffi
         if: needs.lint.outputs.apple == 'true'
-        run: |
-          cargo clippy --locked -p flowie-ffi --lib --tests -- -D warnings
-          cargo nextest run --no-fail-fast --locked -p flowie-ffi
+        run: bash scripts/devops/ci/check-apple-ffi.sh
 
   ci-pass:
     name: CI Pass
@@ -351,6 +340,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Verify all CI jobs succeeded or were skipped
         env:
           RESULT_LINT: ${{ needs.lint.result }}
@@ -358,20 +350,4 @@ jobs:
           RESULT_LINUX: ${{ needs.test-linux.result }}
           RESULT_WINDOWS: ${{ needs.test-windows.result }}
           RESULT_MACOS: ${{ needs.test-macos.result }}
-        run: |
-          failed=0
-          for pair in \
-            "lint:$RESULT_LINT" \
-            "web:$RESULT_WEB" \
-            "test-linux:$RESULT_LINUX" \
-            "test-windows:$RESULT_WINDOWS" \
-            "test-macos:$RESULT_MACOS"; do
-            job="${pair%%:*}"
-            res="${pair#*:}"
-            echo "$job: $res"
-            if [[ "$res" != "success" && "$res" != "skipped" ]]; then
-              echo "::error::Job '$job' ended with status '$res'" >&2
-              failed=1
-            fi
-          done
-          exit "$failed"
+        run: bash scripts/devops/ci/verify-job-results.sh

@@ -1,6 +1,7 @@
 """Offline, unprivileged tests. Fixtures are never executed or published."""
 import io
 import json
+import os
 import stat
 import struct
 import subprocess
@@ -12,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import distribution as d
+import prepare
 
 
 def pe():
@@ -239,6 +241,48 @@ class DistributionCheck(unittest.TestCase):
         self.assertFalse((rc_out / "winget").exists())
         self.assertFalse((rc_out / "staged").exists())
         self.assertIn('version "1.4.0-rc.1"', (rc_out / "homebrew/Casks/flowie@rc.rb").read_text())
+
+    def test_native_context_matches_verified_report(self):
+        out = self.directory / "release"
+        d.render(self.tag, self.sums, out)
+        report = out / "report.json"
+        d.verify_context(report, self.tag[1:], "stable")
+        for version, channel in (("1.4.0", "stable"), (self.tag[1:], "rc"),
+                                 ("1.3.0\nmalicious=true", "stable")):
+            with self.subTest(version=version, channel=channel), self.assertRaises(ValueError):
+                d.verify_context(report, version, channel)
+        row = json.loads(report.read_text())
+        row["assets"].pop(self.files[0])
+        report.write_text(json.dumps(row))
+        with self.assertRaises(ValueError):
+            d.verify_context(report, self.tag[1:], "stable")
+
+    def test_prepare_ci_outputs_are_validated(self):
+        tag = "v1.4.0-rc.1"
+        sums = {name: "a" * 64 for name in d.filenames(tag)}
+        output = self.directory / "github-output"
+        summary = self.directory / "github-summary"
+        out = self.directory / "distribution"
+        env = {"TAG": tag, "RUNNER_TEMP": str(self.directory),
+               "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
+
+        def prepare_fixture(requested_tag, downloads, target):
+            self.assertEqual(requested_tag, tag)
+            self.assertEqual(downloads, self.directory / "flowie-downloads")
+            self.assertEqual(target, out)
+            d.render(tag, sums, target)
+
+        with patch.dict(os.environ, env), patch.object(prepare, "prepare_release", side_effect=prepare_fixture):
+            prepare.main()
+        self.assertEqual(output.read_text(), "version=1.4.0-rc.1\nchannel=rc\n")
+        self.assertIn("SHA256SUMS.txt verified", summary.read_text())
+        report = out / "report.json"
+        row = json.loads(report.read_text())
+        row["tag"] += "\nmalicious=true"
+        report.write_text(json.dumps(row))
+        with self.assertRaises(ValueError):
+            prepare.write_outputs(report, output, summary)
+        self.assertEqual(output.read_text(), "version=1.4.0-rc.1\nchannel=rc\n")
 
     def test_native_verification(self):
         asset = self.directory / self.files[0]

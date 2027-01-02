@@ -5,7 +5,9 @@ on:
     paths:
       - '.github/workflows/distribution-ci.yml'
       - '.github/workflows/release.yml'
-      - 'scripts/distribution/**'
+      - 'scripts/devops/distribution/**'
+      - 'scripts/devops/release/channels.py'
+      - 'scripts/devops/shared/linux-deps.sh'
       - 'assets/windows/**'
       - 'assets/linux/**'
       - 'xtask/src/package.rs'
@@ -16,7 +18,9 @@ on:
     paths:
       - '.github/workflows/distribution-ci.yml'
       - '.github/workflows/release.yml'
-      - 'scripts/distribution/**'
+      - 'scripts/devops/distribution/**'
+      - 'scripts/devops/release/channels.py'
+      - 'scripts/devops/shared/linux-deps.sh'
       - 'assets/windows/**'
       - 'assets/linux/**'
       - 'xtask/src/package.rs'
@@ -48,9 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: |
-          python3 -B scripts/distribution/distribution.py contract
-          python3 -B -m unittest discover -s scripts/distribution -v
+      - run: bash scripts/devops/distribution/fixtures.sh
 
   prepare:
     name: Verify published assets and generate dry-run manifests
@@ -79,17 +81,7 @@ jobs:
           # Untrusted workflow inputs are passed only as data, never shell syntax.
           TAG: ${{ inputs.tag }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          python3 -B scripts/distribution/distribution.py release --tag "$TAG" \
-            --downloads "$RUNNER_TEMP/flowie-downloads" --out "$RUNNER_TEMP/distribution"
-          python3 - "$RUNNER_TEMP/distribution/report.json" >> "$GITHUB_OUTPUT" <<'PY'
-          import json, sys
-          report = json.load(open(sys.argv[1], encoding="utf-8"))
-          print("version=" + report["tag"][1:])
-          print("channel=" + report["channel"])
-          PY
-          echo "All six desktop packages and SHA256SUMS.txt verified against the release workflow's attestations." >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -B scripts/devops/distribution/prepare.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: distribution-candidates
@@ -113,6 +105,7 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_ANALYTICS: '1'
+      VERSION: ${{ needs.prepare.outputs.version }}
       CHANNEL: ${{ needs.prepare.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -123,32 +116,7 @@ jobs:
           name: distribution-candidates
           path: ${{ runner.temp }}/distribution
       - name: Parse dual-architecture casks and install/uninstall via a local tap
-        run: |
-          set -euo pipefail
-          tap=flowie-ci/distribution
-          brew tap-new --no-git "$tap"
-          taproot="$(brew --repository "$tap")"
-          mkdir -p "$taproot/Casks"
-          cp "$RUNNER_TEMP/distribution/homebrew/Casks/"*.rb "$taproot/Casks/"
-          for cask in "$taproot/Casks/"*.rb; do
-            ruby -c "$cask"
-            brew info --cask "$tap/$(basename "$cask" .rb)"
-          done
-          if [[ "$CHANNEL" == stable ]]; then
-            token=flowie
-          else
-            token=flowie@rc
-          fi
-          appdir="$RUNNER_TEMP/flowie-apps"
-          mkdir -p "$appdir"
-          # Homebrew verifies the exact architecture-specific hash from the attested sums.
-          brew install --cask --appdir="$appdir" "$tap/$token"
-          trap 'brew uninstall --cask "$tap/$token" || true' EXIT
-          codesign --verify --deep --strict "$appdir/Flowie.app"
-          python3 -B scripts/distribution/distribution.py smoke "$appdir/Flowie.app/Contents/MacOS/Flowie"
-          brew uninstall --cask "$tap/$token"
-          trap - EXIT
-          test ! -e "$appdir/Flowie.app"
+        run: bash scripts/devops/distribution/homebrew.sh
 
   windows:
     name: Windows manifest and installer lifecycle
@@ -170,69 +138,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $report = Join-Path $env:RUNNER_TEMP 'distribution/report.json'
-          $downloads = Join-Path $env:RUNNER_TEMP 'downloads'
-          New-Item -ItemType Directory $downloads | Out-Null
-          $setupName = "Flowie-$env:VERSION-windows-x64-setup.exe"
-          $zipName = "Flowie-$env:VERSION-windows-x64.zip"
-          gh release download "v$env:VERSION" --repo wesleyel/flowie --dir $downloads --pattern $setupName --pattern $zipName
-          foreach ($name in @($setupName, $zipName)) {
-            python -B scripts/distribution/distribution.py verify-file $report (Join-Path $downloads $name)
-          }
-          $setup = Join-Path $downloads $setupName
-          $installed = Join-Path $env:RUNNER_TEMP 'flowie-installed'
-          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{69D14BEE-EAFF-4FE4-B125-071922C2D90F}_is1'
-          if (Test-Path $registry) { throw 'Flowie was unexpectedly preinstalled on the clean runner' }
-          if ($env:CHANNEL -eq 'stable') {
-            $manifest = Join-Path $env:RUNNER_TEMP "distribution/winget/manifests/f/Flowie/Flowie/$env:VERSION"
-            winget validate --manifest $manifest
-            # Exercise the true local-manifest path, not a submission to Microsoft's repository.
-            winget settings --enable LocalManifestFiles
-            winget install --manifest $manifest --silent --disable-interactivity --location $installed --accept-source-agreements
-          } else {
-            $dirArg = '/DIR="' + $installed + '"'
-            $proc = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',$dirArg) -Wait -PassThru
-            if ($proc.ExitCode -ne 0) { throw "RC installer returned $($proc.ExitCode)" }
-          }
-          $exe = Join-Path $installed 'Flowie.exe'
-          $uninstall = Join-Path $installed 'unins000.exe'
-          try {
-            if (!(Test-Path $exe) -or !(Test-Path $uninstall)) { throw 'Missing installed Flowie or uninstaller' }
-            if ((Get-ItemProperty $registry).DisplayVersion -ne $env:VERSION) { throw 'Incorrect Add/Remove Programs version' }
-            python -B scripts/distribution/distribution.py smoke $exe
-            if ($env:CHANNEL -eq 'stable') {
-              winget uninstall --manifest $manifest --silent --disable-interactivity --accept-source-agreements
-              $deadline = (Get-Date).AddSeconds(30)
-              while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-              if ((Test-Path $exe) -or (Test-Path $registry)) { throw 'WinGet did not uninstall the installed package' }
-            }
-          } finally {
-            if ((Test-Path $exe) -and (Test-Path $uninstall)) {
-              $proc = Start-Process -FilePath $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
-              if ($proc.ExitCode -ne 0) { throw "Uninstaller returned $($proc.ExitCode)" }
-            }
-          }
-          $deadline = (Get-Date).AddSeconds(30)
-          while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-          if ((Test-Path $exe) -or (Test-Path $registry)) { throw 'Flowie was not fully uninstalled' }
-
-          # The portable archive is also the staged Scoop payload. It is not suitable
-          # for submission until a version supporting the marker ships and passes Scoop itself.
-          $portable = Join-Path $env:RUNNER_TEMP 'flowie-portable'
-          Expand-Archive -Path (Join-Path $downloads $zipName) -DestinationPath $portable
-          $exe = Join-Path $portable 'Flowie/Flowie.exe'
-          if ($env:CHANNEL -eq 'stable') {
-            $scoop = Get-Content (Join-Path $env:RUNNER_TEMP 'distribution/staged/scoop/flowie.json') -Raw | ConvertFrom-Json
-            if ($scoop.extract_dir -ne 'Flowie' -or $scoop.architecture.'64bit'.hash -ne (Get-FileHash (Join-Path $downloads $zipName)).Hash.ToLowerInvariant()) {
-              throw 'Staged Scoop manifest does not describe the real ZIP'
-            }
-            New-Item -ItemType File -Path (Join-Path $portable 'Flowie/flowie.package-managed') | Out-Null
-          }
-          python -B scripts/distribution/distribution.py smoke $exe
-          Remove-Item -LiteralPath $portable -Recurse -Force
+        run: ./scripts/devops/distribution/windows.ps1
 
   linux:
     name: Linux tarball/AppImage and staged AUR layout
@@ -251,37 +157,8 @@ jobs:
           name: distribution-candidates
           path: ${{ runner.temp }}/distribution
       - name: Install existing Linux runtime/build dependencies
-        run: bash scripts/release/linux-deps.sh
+        run: bash scripts/devops/shared/linux-deps.sh
       - name: Smoke-test the attested packages and make an unprivileged AUR package tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/distribution/report.json"
-          downloads="$RUNNER_TEMP/downloads"
-          mkdir "$downloads"
-          prefix="Flowie-$VERSION-linux-x86_64"
-          gh release download "v$VERSION" --repo wesleyel/flowie --dir "$downloads" \
-            --pattern "$prefix.tar.gz" --pattern "$prefix.AppImage"
-          for file in "$downloads/$prefix.tar.gz" "$downloads/$prefix.AppImage"; do
-            python3 -B scripts/distribution/distribution.py verify-file "$report" "$file"
-          done
-          # The exact tarball passed strict path and member checks in prepare.
-          srcdir="$RUNNER_TEMP/flowie-source"
-          mkdir "$srcdir"
-          tar --no-same-owner -xzf "$downloads/$prefix.tar.gz" -C "$srcdir"
-          python3 -B scripts/distribution/distribution.py smoke "$srcdir/$prefix/bin/flowie"
-          chmod +x "$downloads/$prefix.AppImage"
-          APPIMAGE_EXTRACT_AND_RUN=1 python3 -B scripts/distribution/distribution.py smoke "$downloads/$prefix.AppImage"
-          if [[ "$CHANNEL" == stable ]]; then
-            pkgbuild="$RUNNER_TEMP/distribution/staged/aur/PKGBUILD"
-            bash -n "$pkgbuild"
-            pkgdir="$RUNNER_TEMP/flowie-pkg"
-            # This only proves the package function/layout; Arch dependency resolution,
-            # makepkg, pacman and actual submission remain a separate staged task.
-            bash -eu -c 'source "$1"; srcdir="$2"; pkgdir="$3"; package' _ "$pkgbuild" "$srcdir" "$pkgdir"
-            test -f "$pkgdir/usr/bin/flowie.package-managed"
-            cmp "$srcdir/$prefix/bin/flowie" "$pkgdir/usr/bin/flowie"
-            test -f "$pkgdir/usr/share/applications/flowie.spokey.cn.desktop"
-            python3 -B scripts/distribution/distribution.py smoke "$pkgdir/usr/bin/flowie"
-          fi
+        run: bash scripts/devops/distribution/linux.sh

@@ -1,5 +1,7 @@
 # Releases & Packaging
 
+The workflow command entrypoints live in [scripts/devops](../../scripts/devops/README.md). Run `python3 scripts/devops/check.py` for offline pipeline checks before editing or testing a release workflow.
+
 All cross-repository commands are controlled via environment variables (`FLOWIE_SITE_DIR`, `FLOWIE_PRIVATE_DIR`, `FLOWIE_TAP_REPO`, `FLOWIE_REPO` — see `.env.example`).
 
 ## Desktop releases and Homebrew

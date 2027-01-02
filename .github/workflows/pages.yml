@@ -18,7 +18,8 @@ on:
       - 'rust-toolchain.toml'
       - 'web/**'
       - 'xtask/**'
-      - 'scripts/release/about.*'
+      - 'scripts/devops/web/**'
+      - 'scripts/devops/shared/sync-site.sh'
       - 'assets/icon.png'
       - 'crates/flowie-wasm/**'
       - 'crates/flowie-app/**'
@@ -65,7 +66,7 @@ jobs:
               - 'rust-toolchain.toml'
               - 'web/**'
               - 'xtask/**'
-              - 'scripts/release/about.*'
+              - 'scripts/devops/web/**'
               - 'assets/icon.png'
               - 'crates/flowie-wasm/**'
               - 'crates/flowie-app/**'
@@ -118,31 +119,7 @@ jobs:
           retention-days: 1
       - name: Generate legacy wesleyel.github.io/flowie redirects
         if: github.ref == 'refs/heads/main'
-        run: |
-          mkdir -p _redirect/app
-          emit_redirect() {
-            local file="$1" target="$2"
-            cat > "$file" <<EOF
-          <!doctype html>
-          <html lang="en">
-          <head>
-            <meta charset="utf-8">
-            <title>Redirecting to flowie.org…</title>
-            <link rel="canonical" href="${target}">
-            <meta http-equiv="refresh" content="0; url=${target}">
-            <script>location.replace("${target}" + location.search + location.hash);</script>
-          </head>
-          <body><p>Redirecting to <a href="${target}">${target}</a>…</p></body>
-          </html>
-          EOF
-          }
-          emit_redirect _redirect/index.html        "https://flowie.org/"
-          emit_redirect _redirect/download.html     "https://flowie.org/download/"
-          emit_redirect _redirect/privacy.html      "https://flowie.org/privacy/"
-          emit_redirect _redirect/terms.html        "https://flowie.org/terms/"
-          emit_redirect _redirect/alternatives.html "https://flowie.org/alternatives/"
-          emit_redirect _redirect/app/index.html    "https://flowie.org/app/"
-          emit_redirect _redirect/404.html          "https://flowie.org/"
+        run: bash scripts/devops/web/generate-redirects.sh
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:
@@ -158,22 +135,15 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: web-dist
           path: ${{ runner.temp }}
       - name: Publish rolling web-preview archive
-        run: |
-          if ! gh release view web-preview -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create web-preview "${RUNNER_TEMP}/flowie-web-dist.tar.gz" \
-              -R "$GITHUB_REPOSITORY" \
-              --prerelease --latest=false \
-              --title "Browser Preview Bundle (rolling)" \
-              --notes "Prebuilt web/dist bundle consumed by https://flowie.org/app/."
-          else
-            gh release upload web-preview "${RUNNER_TEMP}/flowie-web-dist.tar.gz" \
-              -R "$GITHUB_REPOSITORY" --clobber
-          fi
+        run: bash scripts/devops/web/publish-preview.sh
 
   deploy:
     needs: build
@@ -196,17 +166,15 @@ jobs:
     needs: [changes, build, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: {}
+    permissions:
+      contents: read
     env:
       DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
       DISPATCH_TOKEN: ${{ secrets.FLOWIE_SITE_DISPATCH_TOKEN }}
       FLOWIE_SITE_REPO: ${{ vars.FLOWIE_SITE_REPO || format('{0}/flowie-site', github.repository_owner) }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Trigger Cloudflare Pages and companion site repository
-        run: |
-          if [ -n "$DEPLOY_HOOK" ]; then
-            curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
-          fi
-          if [ -n "$DISPATCH_TOKEN" ]; then
-            GH_TOKEN="$DISPATCH_TOKEN" gh api "repos/${FLOWIE_SITE_REPO}/dispatches" -f event_type=upstream-updated >/dev/null
-          fi
+        run: bash scripts/devops/shared/sync-site.sh

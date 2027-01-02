@@ -33,9 +33,26 @@ package repository write access.
 Run the offline tests locally in a checkout:
 
 ```sh
-python3 -B scripts/distribution/distribution.py contract
-python3 -B -m unittest discover -s scripts/distribution -v
+bash scripts/devops/distribution/fixtures.sh
 ```
+
+The workflow is orchestration only. The implementation lives in
+`scripts/devops/distribution/`:
+
+| Entry point | Responsibility |
+|---|---|
+| `fixtures.sh` | Check source contracts, offline Python fixtures, and Bash syntax |
+| `prepare.py` | Verify immutable release assets, write candidate manifests and CI outputs |
+| `homebrew.sh` | macOS native cask validation and lifecycle |
+| `windows.ps1` | Windows native WinGet/Inno/ZIP validation and lifecycle |
+| `linux.sh` | Linux native AppImage/tarball smoke and staged AUR layout |
+| `distribution.py` | Shared validation, rendering and smoke-test logic |
+
+The distribution validator uses the same tag classifier as Desktop Packages in
+`scripts/devops/release/channels.py`; Linux dependencies use
+`scripts/devops/shared/linux-deps.sh`. Native scripts require the prepared candidate
+report and matching `VERSION` / `CHANNEL` values supplied by the workflow. Run them
+only on disposable platform-specific CI runners, not on a personal installation.
 
 ## Coverage and channel policy
 

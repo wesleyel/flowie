@@ -10,10 +10,18 @@ import re
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import tarfile
 import zipfile
 from pathlib import Path
+
+# Use the same classifier as desktop and Docker release workflows.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
+try:
+    from channels import channel as release_channel, release_key
+finally:
+    sys.path.pop(0)
 
 REPO = "wesleyel/flowie"
 SUFFIXES = (
@@ -24,12 +32,15 @@ SUMS = "SHA256SUMS.txt"
 APP_ID = "flowie.spokey.cn"
 # The existing Inno AppId is a Windows upgrade identity; do not change it.
 PRODUCT_CODE = "{69D14BEE-EAFF-4FE4-B125-071922C2D90F}_is1"
-VERSION_RE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.([1-9][0-9]*))?")
 
 
 def version_of(tag: str) -> str:
-    if len(tag) > 100 or not VERSION_RE.fullmatch(tag):
+    if len(tag) > 100:
         raise ValueError("expected vX.Y.Z or vX.Y.Z-rc.N (not a nightly or beta)")
+    key = release_key(tag)
+    # Existing distribution policy requires a positive release-candidate number.
+    if not key[3] and key[4] == 0:
+        raise ValueError("expected a positive RC number")
     return tag[1:]
 
 
@@ -72,7 +83,7 @@ def release_metadata(tag: str, release: dict) -> dict[str, dict]:
         release.get("tag_name") != tag
         or release.get("draft") is not False
         or release.get("immutable") is not True
-        or release.get("prerelease") is not ("-rc." in tag)
+        or release.get("prerelease") is not (release_channel(tag) == "rc")
     ):
         raise ValueError("expected an immutable published release matching the requested channel")
     assets = {}
@@ -295,7 +306,7 @@ def render(tag: str, sums: dict[str, str], out: Path) -> None:
 end
 ''')
 
-    candidate = "-rc." in version
+    candidate = release_channel(tag) == "rc"
     if not candidate:
         cask("flowie")
     cask("flowie@rc")
@@ -406,6 +417,18 @@ def check_contract(root: Path) -> None:
             raise ValueError(f"Linux desktop entry changed: {line}")
 
 
+def verify_context(report_file: Path, version: str, channel: str) -> None:
+    """Check that the native job environment matches the verified candidate report."""
+    tag = "v" + version
+    version_of(tag)
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    if report.get("tag") != tag or report.get("channel") != channel or release_channel(tag) != channel:
+        raise ValueError("native runner version/channel does not match verified release report")
+    sums = report.get("assets", {})
+    if set(sums) != set(filenames(tag)) or any(not re.fullmatch(r"[a-f0-9]{64}", s) for s in sums.values()):
+        raise ValueError("native runner report does not describe the complete desktop release")
+
+
 def verify_native_file(report_file: Path, asset: Path) -> None:
     report = json.loads(report_file.read_text(encoding="utf-8"))
     if asset.name not in filenames(report["tag"]) or not asset.is_file() or asset.is_symlink():
@@ -437,6 +460,14 @@ def smoke(binary: Path) -> None:
     print(f"Smoke test passed: {binary.name}")
 
 
+def prepare_release(tag: str, downloads: Path, out: Path) -> None:
+    if out.exists():
+        raise ValueError("output directory already exists")
+    sums = download_release(tag, downloads)
+    check_formats(tag, downloads)
+    render(tag, sums, out)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -446,6 +477,10 @@ def main() -> None:
     dry.add_argument("--tag", required=True)
     dry.add_argument("--downloads", type=Path, required=True)
     dry.add_argument("--out", type=Path, required=True)
+    context = sub.add_parser("context")
+    context.add_argument("report", type=Path)
+    context.add_argument("--version", required=True)
+    context.add_argument("--channel", required=True)
     native = sub.add_parser("verify-file")
     native.add_argument("report", type=Path)
     native.add_argument("asset", type=Path)
@@ -456,11 +491,9 @@ def main() -> None:
         if args.command == "contract":
             check_contract(args.root)
         elif args.command == "release":
-            if args.out.exists():
-                raise ValueError("output directory already exists")
-            sums = download_release(args.tag, args.downloads)
-            check_formats(args.tag, args.downloads)
-            render(args.tag, sums, args.out)
+            prepare_release(args.tag, args.downloads, args.out)
+        elif args.command == "context":
+            verify_context(args.report, args.version, args.channel)
         elif args.command == "verify-file":
             verify_native_file(args.report, args.asset)
         else:

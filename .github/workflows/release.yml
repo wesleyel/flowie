@@ -65,34 +65,7 @@ jobs:
       - id: version
         env:
           NIGHTLY_REQUESTED: ${{ inputs.nightly || github.event_name == 'schedule' }}
-        run: |
-          marketing=$(cargo xtask check-notes --print-version)
-          echo "marketing=$marketing" >> "$GITHUB_OUTPUT"
-          echo "build_number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version=${GITHUB_REF_NAME#v}
-            python3 scripts/release/channels.py classify "$GITHUB_REF_NAME"
-            cargo xtask check-notes "$version" > /dev/null
-            cargo xtask check-formats "$version"
-          else
-            cargo xtask check-formats
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            echo "nightly=false" >> "$GITHUB_OUTPUT"
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$NIGHTLY_REQUESTED" == true ]]; then
-            if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-              echo "::error::Nightly staging must use main"; exit 1
-            fi
-            version=$(python3 scripts/release/nightly_stage.py version "$marketing" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT")
-            echo "nightly=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            version="$marketing-test.${GITHUB_SHA:0:8}"
-            echo "nightly=false" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+        run: bash scripts/devops/release/resolve.sh
 
   package-macos:
     name: Package (macOS ${{ matrix.arch }})
@@ -119,6 +92,8 @@ jobs:
       FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
       FLOWIE_MARKETING_VERSION: ${{ needs.prepare.outputs.marketing }}
       FLOWIE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+      FLOWIE_MACOS_TARGET: ${{ matrix.target }}
+      FLOWIE_MACOS_ARCH: ${{ matrix.arch }}
       APPLE_DEVELOPER_ID_CERTIFICATE_P12: ${{ (github.event_name == 'push' || inputs.sign) && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_P12 || '' }}
       APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ (github.event_name == 'push' || inputs.sign) && secrets.APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD || '' }}
       APPLE_NOTARY_KEY_ID: ${{ (github.event_name == 'push' || inputs.sign) && secrets.APPLE_NOTARY_KEY_ID || '' }}
@@ -129,16 +104,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
-      - run: rustup target add ${{ matrix.target }}
+      - run: rustup target add "$FLOWIE_MACOS_TARGET"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-release-macos-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - name: Build, package DMG and smoke-test
-        run: |
-          cargo build --release --locked --no-default-features -p flowie-app --target ${{ matrix.target }}
-          cargo xtask package --platform "macos-${{ matrix.arch }}" --smoke-test \
-            "target/${{ matrix.target }}/release/flowie" dist
+        run: bash scripts/devops/release/package-macos.sh
       - uses: actions/upload-artifact@v7
         with:
           name: flowie-macos-${{ matrix.arch }}
@@ -167,11 +139,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - name: Build and smoke-test the Windows archive
         shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --release --locked --no-default-features -p flowie-app --target x86_64-pc-windows-msvc
-          cargo xtask package --platform windows-x64 --smoke-test `
-            target/x86_64-pc-windows-msvc/release/flowie.exe dist
+        run: ./scripts/devops/release/package-windows.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: flowie-windows-x64
@@ -185,33 +153,24 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'linux'
     # Stay on Ubuntu 22.04 (glibc 2.35) so the Linux tarball and AppImage run on older distros.
     # When GitHub retires the ubuntu-22.04 runner image, migrate to `runs-on: ubuntu-latest`
-    # with `container: ubuntu:22.04` (and drop `sudo` in scripts/release/linux-deps.sh).
+    # with `container: ubuntu:22.04` (and drop `sudo` in scripts/devops/shared/linux-deps.sh).
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     env:
-      VERSION: ${{ needs.prepare.outputs.version }}
       FLOWIE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install Linux packaging dependencies
-        run: bash scripts/release/linux-deps.sh package
+        run: bash scripts/devops/shared/linux-deps.sh package
       - run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: desktop-release-linux-x86_64
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - name: Build and smoke-test Linux preview packages
-        run: |
-          tool="$RUNNER_TEMP/appimagetool"
-          curl --fail --location --retry 3 -o "$tool" \
-            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $tool" | sha256sum --check
-          chmod +x "$tool"
-          cargo build --release --locked --no-default-features -p flowie-app
-          APPIMAGETOOL="$tool" FLOWIE_VERSION="$VERSION" cargo xtask \
-            package --platform linux-x64 --smoke-test target/release/flowie dist
+        run: bash scripts/devops/release/package-linux.sh
       - uses: actions/upload-artifact@v7
         with:
           name: flowie-linux-x86_64
@@ -234,7 +193,6 @@ jobs:
       cancel-in-progress: false
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -258,42 +216,15 @@ jobs:
             dist/Flowie-*
             dist/SHA256SUMS.txt
       - name: Publish from a draft after all uploads succeed
-        run: |
-          cargo xtask check-notes "$VERSION" --github > "$RUNNER_TEMP/notes.md"
-          prerelease=false
-          latest_flag=--latest=false
-          if [[ $(python3 scripts/release/channels.py classify "$GITHUB_REF_NAME") == rc ]]; then
-            prerelease=true
-          else
-            latest=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" \
-              | python3 scripts/release/channels.py latest stable --including "$GITHUB_REF_NAME")
-            if [[ "$latest" == "$GITHUB_REF_NAME" ]]; then
-              latest_flag=--latest
-            fi
-          fi
-          if ! draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Flowie $VERSION" \
-              --notes-file "$RUNNER_TEMP/notes.md" --prerelease="$prerelease"
-            draft=true
-          fi
-          if [[ "$draft" == true ]]; then
-            gh release upload "$GITHUB_REF_NAME" dist/Flowie-* dist/SHA256SUMS.txt --clobber
-            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease="$prerelease" \
-              --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
-          fi
-          gh release view "$GITHUB_REF_NAME" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/devops/release/publish-github.sh
       - name: Trigger flowie.org rebuild on Cloudflare Pages
         env:
           DEPLOY_HOOK: ${{ secrets.FLOWIE_SITE_DEPLOY_HOOK }}
           DISPATCH_TOKEN: ${{ secrets.FLOWIE_SITE_DISPATCH_TOKEN }}
           FLOWIE_SITE_REPO: ${{ vars.FLOWIE_SITE_REPO || format('{0}/flowie-site', github.repository_owner) }}
-        run: |
-          if [ -n "$DEPLOY_HOOK" ]; then
-            curl -fsSL -X POST "$DEPLOY_HOOK" >/dev/null
-          fi
-          if [ -n "$DISPATCH_TOKEN" ]; then
-            GH_TOKEN="$DISPATCH_TOKEN" gh api "repos/${FLOWIE_SITE_REPO}/dispatches" -f event_type=upstream-updated >/dev/null
-          fi
+        run: bash scripts/devops/shared/sync-site.sh
 
   nightly-stage:
     name: Validate complete Nightly staging artifacts (no publication)
@@ -317,8 +248,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Stage explicit non-public manifest and verify all six assets
-        run: |
-          python3 scripts/release/nightly_stage.py manifest "$VERSION" "$GITHUB_SHA" dist
+        run: python3 scripts/devops/release/nightly_stage.py manifest "$VERSION" "$GITHUB_SHA" dist
       - name: Attest staging artifact provenance (not OS code signing)
         uses: actions/attest-build-provenance@v4
         with:
@@ -366,15 +296,7 @@ jobs:
         id: newest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
-          for lane in stable rc; do
-            tag=$(python3 scripts/release/channels.py latest "$lane" < "$RUNNER_TEMP/releases.json")
-            if [[ -z "$tag" ]]; then continue; fi
-            mkdir -p "$RUNNER_TEMP/$lane"
-            gh release download "$tag" --pattern "SHA256SUMS.txt" --dir "$RUNNER_TEMP/$lane"
-            echo "$lane=${tag#v}" >> "$GITHUB_OUTPUT"
-          done
+        run: bash scripts/devops/release/resolve-homebrew.sh
       - name: Install Rust toolchain
         if: steps.newest.outputs.stable != '' || steps.newest.outputs.rc != ''
         run: rustup toolchain install --profile minimal
@@ -389,11 +311,11 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           FLOWIE_TAP_REPO: ${{ vars.FLOWIE_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
           VERSION: ${{ steps.newest.outputs.stable }}
-        run: cargo xtask tap-update "$VERSION" "$RUNNER_TEMP/stable/SHA256SUMS.txt" flowie
+        run: bash scripts/devops/release/update-homebrew.sh stable
       - name: Update RC cask
         if: steps.newest.outputs.rc != ''
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           FLOWIE_TAP_REPO: ${{ vars.FLOWIE_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
           VERSION: ${{ steps.newest.outputs.rc }}
-        run: cargo xtask tap-update "$VERSION" "$RUNNER_TEMP/rc/SHA256SUMS.txt" flowie@rc
+        run: bash scripts/devops/release/update-homebrew.sh rc

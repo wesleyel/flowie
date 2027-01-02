@@ -57,6 +57,14 @@ Flowie 把嵌套大纲、双向链接、实时 LaTeX 公式、条件搜索和 AI
 brew install --cask wesleyel/tap/flowie
 ```
 
+如需体验 RC 候选版，请改用：
+
+```bash
+brew install --cask wesleyel/tap/flowie@rc
+```
+
+正式版与 RC 的 cask 互斥，切换时先卸载另一个 cask（请勿使用 `--zap`），并避免降级。[Homebrew 6 的 tap 信任机制](https://docs.brew.sh/Tap-Trust)：使用完整名称安装仅信任对应的 cask；若已添加 tap 并习惯使用简短名称，可先执行 `brew trust --cask wesleyel/tap/flowie`（或 `brew trust --cask wesleyel/tap/flowie@rc`）。
+
 - **Windows 10/11（x64 预览版）与 Linux（x86_64 预览版）**：前往 [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) 或[官网下载页](https://flowie.org/zh-cn/download/)下载 Windows 安装包、AppImage 或 `.tar.gz`。
 - **自建同步服务器（Docker / GHCR）**：
 

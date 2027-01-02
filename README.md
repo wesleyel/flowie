@@ -57,6 +57,14 @@ It requires no account, no hosted cloud, and no tracking — and when you want m
 brew install --cask wesleyel/tap/flowie
 ```
 
+For the RC preview channel instead:
+
+```bash
+brew install --cask wesleyel/tap/flowie@rc
+```
+
+The Stable and RC casks are mutually exclusive. To switch, uninstall the other cask without `--zap` and avoid downgrades. [Homebrew 6 tap trust](https://docs.brew.sh/Tap-Trust): installing by fully qualified name trusts only that cask. If you already tapped the repository and use short names, first run `brew trust --cask wesleyel/tap/flowie` (or `brew trust --cask wesleyel/tap/flowie@rc`).
+
 - **Windows 10/11 (x64 preview) & Linux (x86_64 preview)**: download the Windows package, AppImage, or `.tar.gz` from [GitHub Releases](https://github.com/wesleyel/flowie/releases/latest) or the [Downloads page](https://flowie.org/download/).
 - **Self-hosted sync server (Docker / GHCR)**:
 

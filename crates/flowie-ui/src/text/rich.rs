@@ -1398,7 +1398,9 @@ mod tests {
         assert_eq!(stix[0].font_choice(), MathFontChoice::Stix);
         assert_ne!(classic[0].width, stix[0].width);
         assert_eq!(stix[1].font_choice(), MathFontChoice::Classic, "unsupported content must fall back as one formula");
-        assert!(Arc::ptr_eq(&classic[1], &stix[1]));
+        // Requested font identities may cache separate Arcs, but whole-formula fallback
+        // must preserve the Classic scene geometry.
+        assert_eq!((classic[1].width, classic[1].height, classic[1].depth), (stix[1].width, stix[1].height, stix[1].depth));
         assert_eq!(old_map.folded_math, new_map.folded_math);
         assert_eq!(old_map.segs, new_map.segs, "font selection must not affect source offsets");
         let (classic_again, _) = measure(MathFontChoice::Classic);

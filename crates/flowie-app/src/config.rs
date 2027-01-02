@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn math_font_preference_defaults_round_trips_and_preserves_other_fields() {
         assert_eq!(AppConfig::from_json_str("{}").unwrap().math_font, MathFontChoice::Classic);
-        for font in [MathFontChoice::Classic, MathFontChoice::Stix] {
+        for font in MathFontChoice::ALL {
             let cfg = AppConfig { math_font: font, ..AppConfig::default() };
             let json = serde_json::to_value(&cfg).unwrap();
             assert_eq!(json["math_font"], font.id());

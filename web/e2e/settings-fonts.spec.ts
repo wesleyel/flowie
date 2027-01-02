@@ -18,15 +18,15 @@ async function waitForFontSearch(page: Page): Promise<void> {
     const input = document.activeElement;
     if (!(input instanceof HTMLTextAreaElement) || input.readOnly || input.value !== "") return false;
     const box = input.getBoundingClientRect();
-    return box.left >= 760 && box.left <= 1070 && box.top >= 240 && box.top <= 450 && box.height > 1;
+    return box.left >= 760 && box.left <= 1070 && box.top >= 120 && box.top <= 450 && box.height > 1;
   }), { message: "the font popover owns the writable input mirror" }).toBe(true);
 }
 
-function codeFont(page: Page): Promise<string> {
-  return page.evaluate(() => JSON.parse(localStorage.getItem("flowie.config") ?? "{}").fonts?.mono ?? "");
+function savedFont(page: Page, role: "heading" | "mono"): Promise<string> {
+  return page.evaluate((role) => JSON.parse(localStorage.getItem("flowie.config") ?? "{}").fonts?.[role] ?? "", role);
 }
 
-test("the open settings picker refreshes after a bundled font arrives", async ({ page }) => {
+test("font pickers refresh after a bundled font arrives and code choices are monospaced", async ({ page }) => {
   let unblock = () => {};
   const gate = new Promise<void>((resolve) => { unblock = resolve; });
   let requested = () => {};
@@ -54,20 +54,22 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
     await expect.poll(() => mirror(page)).toBe("Code font");
     await page.keyboard.press("Enter");
 
-    // Code font is the last row of the Appearance form at this viewport.
-    // A blank GPUI textarea can exist with no open menu: always click the
-    // trigger, then prove that typing reaches the font search below.
-    const codeFontTrigger = { x: 1030, y: 574 };
+    // Heading and Code font are the last two rows of Appearance. Keep the
+    // deferred refresh test on the unrestricted Heading role: proportional
+    // IBM Plex Sans is not a valid new Code font. A blank GPUI textarea can
+    // exist with no open menu, so prove the intended popover owns the mirror.
+    const headingFontTrigger = { x: 1030, y: 492 };
+    const codeFontTrigger = { x: 1030, y: 562 };
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + 660, box.y + 460);
     await page.mouse.wheel(0, 2000);
     await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
-    await canvas.click({ position: codeFontTrigger });
+    await canvas.click({ position: headingFontTrigger });
     await waitForFontSearch(page);
     await page.keyboard.insertText("plex");
     await expect.poll(() => mirror(page)).toBe("plex");
     await page.keyboard.press("ArrowDown");
-    expect(await codeFont(page)).toBe("");
+    expect(await savedFont(page, "heading")).toBe("");
 
     const responsePromise = page.waitForResponse((r) => bundledMono.test(new URL(r.url()).pathname));
     unblock();
@@ -79,19 +81,28 @@ test("the open settings picker refreshes after a bundled font arrives", async ({
     // A refresh must keep the existing query and keyboard selection.
     expect(await mirror(page)).toBe("plex");
     await page.keyboard.press("Enter");
-    await expect.poll(() => codeFont(page), { message: "the highlighted IBM Plex Sans row survives the refresh" }).toBe("IBM Plex Sans");
+    await expect.poll(() => savedFont(page, "heading"), { message: "the highlighted IBM Plex Sans heading row survives the refresh" }).toBe("IBM Plex Sans");
 
-    // Reopening the control keeps the same SettingsPage and its family cache;
-    // keyboard selection must see the newly registered face in that cache.
+    // In the same SettingsPage IBM Plex Sans must not be selectable as Code.
+    // Then use the delayed bundled Liberation Mono through the same family
+    // cache and keyboard navigation.
     await canvas.click({ position: codeFontTrigger });
     await waitForFontSearch(page);
+    await page.keyboard.insertText("plex");
+    await expect.poll(() => mirror(page)).toBe("plex");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await savedFont(page, "mono")).toBe("");
+    expect(await mirror(page)).toBe("plex");
+    await page.keyboard.press(mod + "+a");
     await page.keyboard.insertText("liberation mono");
     await expect.poll(() => mirror(page)).toBe("liberation mono");
     await expect.poll(async () => {
-      if (await codeFont(page) === "Liberation Mono") return "Liberation Mono";
+      if (await savedFont(page, "mono") === "Liberation Mono") return "Liberation Mono";
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
-      return codeFont(page);
+      return savedFont(page, "mono");
     }, { message: "the delayed Liberation Mono is selectable without leaving Settings" }).toBe("Liberation Mono");
   } catch (error) {
     await test.info().attach("settings canvas", { body: await canvas.screenshot({ timeout: 1_000 }).catch(() => Buffer.alloc(0)), contentType: "image/png" });

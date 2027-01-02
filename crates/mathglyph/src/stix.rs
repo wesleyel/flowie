@@ -1,4 +1,4 @@
-//! Experimental STIX Two Math backend. This is deliberately an allow-list of
+//! Experimental OpenType MATH backend for STIX and supported local faces. Deliberately an allow-list of
 //! RaTeX AST nodes, not a KaTeX metric-table/font-name substitution. Unsupported
 //! nodes (or geometry limits) cause *whole formula* fallback to the existing path.
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,8 +14,8 @@ use ttf_parser::{
 };
 
 use crate::{
-    lock_unpoisoned, Color, DisplayItem as D, LayoutKey, LayoutLookup, MathLayout, OutlineSink, PathCommand, ToleranceStatus,
-    TolerantLayout, TwoGenCache,
+    lock_unpoisoned, Color, DisplayItem as D, LayoutKey, LayoutLookup, MathFontChoice, MathLayout, OutlineSink, PathCommand,
+    ToleranceStatus, TolerantLayout, TwoGenCache,
 };
 
 /// Distinguishes glyph-index addresses from the legacy KaTeX character-code addresses.
@@ -39,55 +39,247 @@ pub struct StixTolerantLayout {
 }
 
 type Cache = Mutex<TwoGenCache<LayoutKey, Result<StixLayout, String>>>;
-fn layout_cache() -> &'static Cache {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-fn face() -> Option<&'static Face<'static>> {
-    static FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
-    FACE.get_or_init(|| Face::parse(STIX_FONT_BYTES, 0).ok()).as_ref()
+type FaceOutlineCache = Mutex<TwoGenCache<u32, Option<Arc<Vec<PathCommand>>>>>;
+
+/// Integral side-limit optics are not interchangeable font metrics. The
+/// embedded STIX proof has a measured tuck policy; unverified local faces
+/// use their native OpenType MATH italic correction and kerning instead.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntegralOptics {
+    StixTuck,
+    #[cfg(any(target_os = "windows", test))]
+    FontNative,
 }
 
-// The immutable pinned CFF face has a finite number of glyphs. Its outline
-// bounds require interpreting CFF charstrings, unlike reading a TTF bbox.
-// Cache each glyph's advance, bounding box and MATH italic correction lazily
-// once by real GID; this is bounded by number_of_glyphs, not formula count.
 #[derive(Clone, Copy)]
 struct GlyphMetrics {
     advance: u16,
     bounds: ttf_parser::Rect,
     italics: i16,
 }
-fn glyph_metrics(id: GlyphId) -> Option<GlyphMetrics> {
-    static METRICS: OnceLock<Vec<OnceLock<Option<GlyphMetrics>>>> = OnceLock::new();
-    let f = face()?;
-    let entries = METRICS.get_or_init(|| (0..f.number_of_glyphs()).map(|_| OnceLock::new()).collect());
-    let slot = entries.get(usize::from(id.0))?;
-    *slot.get_or_init(|| {
-        Some(GlyphMetrics {
-            advance: f.glyph_hor_advance(id)?,
-            bounds: f.glyph_bounding_box(id)?,
-            italics: f
-                .tables()
-                .math
-                .and_then(|m| m.glyph_info)
-                .and_then(|g| g.italic_corrections)
-                .and_then(|c| c.get(id))
-                .map_or(0, |v| v.value),
+
+/// A face, its independent bounded glyph/layout caches and exact address
+/// namespace. No glyph IDs, advances, MATH tables, or GSUB results are shared
+/// between different fonts or versions. Installed bytes remain process-local.
+struct MathFace {
+    face: Face<'static>,
+    choice: MathFontChoice,
+    tag: &'static str,
+    revision: &'static str,
+    optics: IntegralOptics,
+    cache: Cache,
+    outlines: FaceOutlineCache,
+    metrics: OnceLock<Vec<OnceLock<Option<GlyphMetrics>>>>,
+    script_ids: OnceLock<Vec<[OnceLock<GlyphId>; 2]>>,
+}
+
+impl MathFace {
+    fn new(face: Face<'static>, choice: MathFontChoice, tag: &'static str, revision: &'static str, optics: IntegralOptics) -> Self {
+        Self {
+            face,
+            choice,
+            tag,
+            revision,
+            optics,
+            cache: Default::default(),
+            outlines: Default::default(),
+            metrics: OnceLock::new(),
+            script_ids: OnceLock::new(),
+        }
+    }
+
+    /// Bounded by this font's actual GID count. For CFF this avoids repeatedly
+    /// interpreting charstrings for ink bounds.
+    fn glyph_metrics(&self, id: GlyphId) -> Option<GlyphMetrics> {
+        let f = &self.face;
+        let entries = self.metrics.get_or_init(|| (0..f.number_of_glyphs()).map(|_| OnceLock::new()).collect());
+        let slot = entries.get(usize::from(id.0))?;
+        *slot.get_or_init(|| {
+            Some(GlyphMetrics {
+                advance: f.glyph_hor_advance(id)?,
+                bounds: f.glyph_bounding_box(id)?,
+                italics: f
+                    .tables()
+                    .math
+                    .and_then(|m| m.glyph_info)
+                    .and_then(|g| g.italic_corrections)
+                    .and_then(|c| c.get(id))
+                    .map_or(0, |v| v.value),
+            })
         })
+    }
+
+    fn outline_gid(&self, code: u32) -> Option<Arc<Vec<PathCommand>>> {
+        if let Some(hit) = lock_unpoisoned(&self.outlines).get_cloned(&code) {
+            return hit;
+        }
+        let result = (|| {
+            let id = GlyphId(u16::try_from(code).ok()?);
+            if id.0 == 0 {
+                return None;
+            }
+            let mut sink = OutlineSink(Vec::new(), 1.0 / f64::from(self.face.units_per_em()));
+            self.face.outline_glyph(id, &mut sink)?;
+            Some(Arc::new(sink.0))
+        })();
+        let mut cache = lock_unpoisoned(&self.outlines);
+        if let Some(hit) = cache.get_cloned(&code) {
+            return hit;
+        }
+        cache.insert(code, result.clone());
+        result
+    }
+}
+
+fn stix_face() -> Option<&'static MathFace> {
+    static FACE: OnceLock<Option<MathFace>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let face = Face::parse(STIX_FONT_BYTES, 0).ok()?;
+        Some(MathFace::new(face, MathFontChoice::Stix, STIX_GLYPH_FACE, "stix-2.13-b171-math-layout-v2", IntegralOptics::StixTuck))
     })
+    .as_ref()
+}
+
+#[cfg(test)]
+fn face() -> Option<&'static Face<'static>> {
+    stix_face().map(|f| &f.face)
+}
+#[cfg(test)]
+fn layout_cache() -> &'static Cache {
+    &stix_face().expect("pinned STIX face").cache
+}
+
+/// Select only an actual named face in the chosen file/TTC index. A family
+/// named similarly, an out-of-range face, or a text font without usable MATH
+/// tables is not sufficient. Used by the Windows probe and open-font tests.
+#[cfg(any(target_os = "windows", test))]
+fn validate_named_math_face<'a>(data: &'a [u8], index: u32, expected: &str) -> Option<Face<'a>> {
+    let face = Face::parse(data, index).ok()?;
+    let matched = face
+        .names()
+        .into_iter()
+        .filter(|n| {
+            matches!(n.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::TYPOGRAPHIC_FAMILY | ttf_parser::name_id::FULL_NAME)
+        })
+        .filter_map(|n| n.to_string())
+        .any(|name| name.trim().eq_ignore_ascii_case(expected));
+    let math = face.tables().math?;
+    let c = math.constants?;
+    if !matched
+        || math.glyph_info.is_none()
+        || math.variants.is_none()
+        || face.units_per_em() == 0
+        || !(1..=100).contains(&c.script_percent_scale_down())
+        || !(1..=100).contains(&c.script_script_percent_scale_down())
+        || c.fraction_rule_thickness().value <= 0
+        || c.radical_rule_thickness().value <= 0
+    {
+        return None;
+    }
+    for ch in ['0', 'x', '𝑥', '+', '=', '∫', '√', 'α'] {
+        let id = face.glyph_index(ch)?;
+        if id.0 == 0 || face.glyph_hor_advance(id).is_none() || face.glyph_bounding_box(id).is_none() {
+            return None;
+        }
+    }
+    Some(face)
+}
+
+/// Stable process-local revision, based on the actual installed physical file
+/// plus its face index. Never retain/log a font path or publish its bytes.
+#[cfg(any(target_os = "windows", test))]
+fn font_fingerprint(data: &[u8], index: u32) -> u64 {
+    // Fixed FNV-1a rather than a process-random map hasher. This is a cache
+    // namespace/revision, not a security signature or a substitute for validation.
+    data.iter().chain(index.to_le_bytes().iter()).fold(0xcbf29ce484222325, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3))
+}
+
+#[cfg(target_os = "windows")]
+fn cambria_face() -> Option<&'static MathFace> {
+    static FACE: OnceLock<Option<MathFace>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        let (bytes, index) = crate::windows_math::local_cambria()?;
+        let parsed = validate_named_math_face(&bytes, index, "Cambria Math")?;
+        let version: String = parsed
+            .names()
+            .into_iter()
+            .find(|n| n.name_id == ttf_parser::name_id::VERSION && n.is_unicode())
+            .and_then(|n| n.to_string())
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
+            .take(32)
+            .collect();
+        let revision = format!("CambriaMath-local-v1-{version}-f{index}-{:016x}", font_fingerprint(&bytes, index));
+        // Single validated font file (size capped in the Windows loader),
+        // retained only in process memory. The application does not export,
+        // write, embed, sync, or retrieve this font from any external source.
+        let tag: &'static str = Box::leak(revision.into_boxed_str());
+        let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let face = validate_named_math_face(bytes, index, "Cambria Math")?;
+        let font = MathFace::new(face, MathFontChoice::CambriaMath, tag, tag, IntegralOptics::FontNative);
+        for (source, display) in [(r"\rho=\frac{m}{V},\quad v^2-v_0^2=2as", false), (r"\int_0^1 x^2\,dx", true)] {
+            let result = compute(source, display, &font).ok()?;
+            if result.fallback.is_some() || result.layout.font_choice() != MathFontChoice::CambriaMath {
+                return None;
+            }
+        }
+        Some(font)
+    })
+    .as_ref()
+}
+
+pub(crate) fn revision_for(choice: MathFontChoice) -> Option<&'static str> {
+    face_for(choice).map(|f| f.revision)
+}
+
+fn face_for(choice: MathFontChoice) -> Option<&'static MathFace> {
+    match choice {
+        MathFontChoice::Stix => stix_face(),
+        #[cfg(target_os = "windows")]
+        MathFontChoice::CambriaMath => cambria_face(),
+        _ => None,
+    }
+}
+
+fn face_for_tag(tag: &str) -> Option<&'static MathFace> {
+    if tag == STIX_GLYPH_FACE {
+        return stix_face();
+    }
+    #[cfg(target_os = "windows")]
+    if tag.starts_with("CambriaMath-local-") {
+        let f = cambria_face()?;
+        if f.tag == tag {
+            return Some(f);
+        }
+    }
+    None
+}
+
+pub(crate) fn outline_gid(tag: &str, code: u32) -> Option<Arc<Vec<PathCommand>>> {
+    face_for_tag(tag)?.outline_gid(code)
 }
 
 /// Strict experimental layout. Existing layout()/layout_tolerant() remain unchanged.
 pub fn layout_stix(source: &str, display: bool) -> Result<StixLayout, String> {
+    layout_open_type(source, display, MathFontChoice::Stix)
+}
+
+pub(crate) fn layout_open_type(source: &str, display: bool, choice: MathFontChoice) -> Result<StixLayout, String> {
+    let Some(font) = face_for(choice) else {
+        return Ok(StixLayout { layout: crate::layout(source, display)?, fallback: Some("Requested math font unavailable".into()) });
+    };
+    layout_face(source, display, font)
+}
+
+fn layout_face(source: &str, display: bool, font: &MathFace) -> Result<StixLayout, String> {
     let lookup = (source, display);
-    if let Some(hit) = lock_unpoisoned(layout_cache()).get_cloned(&lookup as &dyn LayoutLookup) {
+    if let Some(hit) = lock_unpoisoned(&font.cache).get_cloned(&lookup as &dyn LayoutLookup) {
         return hit;
     }
-    // Never evict stable STIX formulas for each malformed typing prefix:
-    // production layout_tolerant owns the bounded transient recovery cache.
-    let result = Ok(compute(source, display)?);
-    let mut cache = lock_unpoisoned(layout_cache());
+    // Never evict stable layouts for each malformed typing prefix.
+    let result = Ok(compute(source, display, font)?);
+    let mut cache = lock_unpoisoned(&font.cache);
     if let Some(hit) = cache.get_cloned(&lookup as &dyn LayoutLookup) {
         return hit;
     }
@@ -97,7 +289,16 @@ pub fn layout_stix(source: &str, display: bool) -> Result<StixLayout, String> {
 
 /// Incomplete formulas retain production RaTeX recovery, red fragments and diagnostics.
 pub fn layout_stix_tolerant(source: &str, display: bool, error_color: &str) -> Result<StixTolerantLayout, String> {
-    match layout_stix(source, display) {
+    layout_open_type_tolerant(source, display, error_color, MathFontChoice::Stix)
+}
+
+pub(crate) fn layout_open_type_tolerant(
+    source: &str,
+    display: bool,
+    error_color: &str,
+    choice: MathFontChoice,
+) -> Result<StixTolerantLayout, String> {
+    match layout_open_type(source, display, choice) {
         Ok(StixLayout { layout, fallback: None }) => Ok(StixTolerantLayout {
             result: TolerantLayout { layout, status: ToleranceStatus::Exact, diagnostics: Arc::from([]) },
             fallback: None,
@@ -112,23 +313,10 @@ pub fn layout_stix_tolerant(source: &str, display: bool, error_color: &str) -> R
     }
 }
 
-pub(crate) fn outline_gid(code: u32) -> Option<Arc<Vec<PathCommand>>> {
-    let face = face()?;
-    let id = GlyphId(u16::try_from(code).ok()?);
-    if id.0 == 0 {
-        return None;
-    }
-    let mut sink = OutlineSink(Vec::new(), 1.0 / f64::from(face.units_per_em()));
-    face.outline_glyph(id, &mut sink)?;
-    Some(Arc::new(sink.0))
-}
-
-fn compute(source: &str, display: bool) -> Result<StixLayout, String> {
+fn compute(source: &str, display: bool, font: &MathFace) -> Result<StixLayout, String> {
     let nodes = ratex_parser::parse(source).map_err(|e| e.to_string())?;
     let result = (|| -> LResult<MathLayout> {
-        let face = face().ok_or("Invalid STIX face")?;
-        let constants = face.tables().math.and_then(|m| m.constants).ok_or("Missing MATH constants")?;
-        let mut engine = Engine { face, constants, units: f64::from(face.units_per_em()), budget: 4096 };
+        let mut engine = Engine::new(font, 4096)?;
         let style = Style { display, level: 0, cramped: false, alphabet: Alphabet::Default, dotless: false };
         let b = engine.row(&nodes, style, 0)?;
         engine.finish(b)
@@ -223,15 +411,21 @@ fn translate(i: &mut D, dx: f64, dy: f64) {
     }
 }
 
-struct Engine {
-    face: &'static Face<'static>,
+struct Engine<'a> {
+    font: &'a MathFace,
+    face: &'a Face<'static>,
     constants: Constants<'static>,
     units: f64,
     budget: usize,
 }
-impl Engine {
+impl<'a> Engine<'a> {
+    fn new(font: &'a MathFace, budget: usize) -> LResult<Self> {
+        let face = &font.face;
+        let constants = face.tables().math.and_then(|m| m.constants).ok_or("Missing MATH constants")?;
+        Ok(Self { font, face, constants, units: f64::from(face.units_per_em()), budget })
+    }
     fn tick(&mut self) -> LResult<()> {
-        self.budget = self.budget.checked_sub(1).ok_or("STIX prototype resource budget")?;
+        self.budget = self.budget.checked_sub(1).ok_or("OpenType MATH resource budget")?;
         Ok(())
     }
     fn scale(&self, s: Style) -> f64 {
@@ -255,10 +449,13 @@ impl Engine {
             match item {
                 D::GlyphPath { x, y, scale, char_code, .. } => {
                     if ![x, y, scale].into_iter().all(|v| v.is_finite()) || *scale <= 0. {
-                        return Err("Non-finite STIX glyph geometry");
+                        return Err("Non-finite MATH glyph geometry");
                     }
                     let gid = GlyphId(u16::try_from(*char_code).map_err(|_| "Invalid glyph index")?);
-                    let bb = glyph_metrics(gid).ok_or("No glyph bounds")?.bounds;
+                    let bb = self.font.glyph_metrics(gid).ok_or("No glyph bounds")?.bounds;
+                    if self.font.optics != IntegralOptics::StixTuck && self.font.outline_gid(*char_code).is_none() {
+                        return Err("Local math face lacks a drawable outline");
+                    }
                     let k = scale / self.units;
                     left = left.min(x + f64::from(bb.x_min) * k);
                     right = right.max(x + f64::from(bb.x_max) * k);
@@ -267,14 +464,14 @@ impl Engine {
                 }
                 D::Line { x, y, width, thickness, .. } => {
                     if ![x, y, width, thickness].into_iter().all(|v| v.is_finite()) || *width < 0. || *thickness <= 0. {
-                        return Err("Non-finite STIX rule geometry");
+                        return Err("Non-finite MATH rule geometry");
                     }
                     left = left.min(*x);
                     right = right.max(x + width);
                 }
                 D::Rect { x, y, width, height, .. } => {
                     if ![x, y, width, height].into_iter().all(|v| v.is_finite()) || *width < 0. || *height < 0. {
-                        return Err("Non-finite STIX rectangle geometry");
+                        return Err("Non-finite MATH rectangle geometry");
                     }
                     left = left.min(*x);
                     right = right.max(x + width);
@@ -284,18 +481,12 @@ impl Engine {
         }
         let width = right - left;
         if ![width, b.h, b.d].into_iter().all(|v| v.is_finite() && (0. ..=1024.).contains(&v)) || b.items.len() > 8192 {
-            return Err("STIX prototype geometry budget");
+            return Err("OpenType MATH geometry budget");
         }
         for item in &mut b.items {
             translate(item, -left, b.h);
         }
-        Ok(MathLayout {
-            width: width as f32,
-            height: b.h as f32,
-            depth: b.d as f32,
-            items: b.items,
-            font_choice: crate::MathFontChoice::Stix,
-        })
+        Ok(MathLayout { width: width as f32, height: b.h as f32, depth: b.d as f32, items: b.items, font_choice: self.font.choice })
     }
 
     // STIX has ssty alternates for real script/scriptscript glyphs. This small
@@ -304,8 +495,8 @@ impl Engine {
         if s.level == 0 {
             return gid;
         }
-        static SCRIPT_IDS: OnceLock<Vec<[OnceLock<GlyphId>; 2]>> = OnceLock::new();
-        let cache = SCRIPT_IDS.get_or_init(|| (0..self.face.number_of_glyphs()).map(|_| [OnceLock::new(), OnceLock::new()]).collect());
+        let cache =
+            self.font.script_ids.get_or_init(|| (0..self.face.number_of_glyphs()).map(|_| [OnceLock::new(), OnceLock::new()]).collect());
         cache
             .get(usize::from(gid.0))
             .map_or(gid, |slots| *slots[usize::from(s.level.min(2) - 1)].get_or_init(|| self.lookup_script_gid(gid, s)))
@@ -374,7 +565,7 @@ impl Engine {
         }
         let scale = self.scale(s);
         let k = scale / self.units;
-        let metrics = glyph_metrics(gid).ok_or("Missing glyph metrics")?;
+        let metrics = self.font.glyph_metrics(gid).ok_or("Missing glyph metrics")?;
         let w = f64::from(metrics.advance) * k;
         let bb = metrics.bounds;
         let ic = f64::from(metrics.italics) * k;
@@ -385,18 +576,11 @@ impl Engine {
             ic,
             class: Some(Class::Ord),
             gid: Some((gid, scale)),
-            items: vec![D::GlyphPath {
-                x: 0.,
-                y: 0.,
-                scale,
-                font: STIX_GLYPH_FACE.into(),
-                char_code: u32::from(gid.0),
-                color: Color::BLACK,
-            }],
+            items: vec![D::GlyphPath { x: 0., y: 0., scale, font: self.font.tag.into(), char_code: u32::from(gid.0), color: Color::BLACK }],
         })
     }
     fn glyph(&mut self, ch: char, s: Style) -> LResult<B> {
-        let id = self.face.glyph_index(ch).ok_or("STIX cmap lacks symbol")?;
+        let id = self.face.glyph_index(ch).ok_or("Math font cmap lacks symbol")?;
         let id = if s.dotless { self.single_feature_gid(id, b"dtls") } else { id };
         self.glyph_by_id(self.script_gid(id, s), s)
     }
@@ -408,7 +592,7 @@ impl Engine {
 
     fn row(&mut self, nodes: &[N], s: Style, depth: usize) -> LResult<B> {
         if depth > 48 {
-            return Err("STIX prototype nesting limit");
+            return Err("OpenType MATH nesting limit");
         }
         let mut boxes = Vec::new();
         for n in nodes {
@@ -451,7 +635,7 @@ impl Engine {
     fn node(&mut self, n: &N, s: Style, depth: usize) -> LResult<B> {
         self.tick()?;
         if depth > 48 {
-            return Err("STIX prototype nesting limit");
+            return Err("OpenType MATH nesting limit");
         }
         use N::*;
         match n {
@@ -538,7 +722,7 @@ impl Engine {
                 // STIX integral glyph advances already cover the slanted ink.
                 // Their side limits need integral-specific OpenType/TeX optics.
                 let integral = matches!(base_node, Op { symbol: true, name: Some(name), .. } if symbol(name).is_some_and(is_integral));
-                if integral && s.level > 0 && base.ic <= 0. {
+                if integral && self.font.optics == IntegralOptics::StixTuck && s.level > 0 && base.ic <= 0. {
                     return Err("Integral script variant has no italic correction");
                 }
                 self.scripts(base, sup, sub, s, limits, integral)
@@ -706,7 +890,7 @@ impl Engine {
         // Basic Latin prose and units. Complex scripts, styled text and
         // CJK/emoji preserve whole-formula KaTeX until text shaping is supported.
         if depth > 48 || nodes.len() > 1024 {
-            return Err("STIX text budget");
+            return Err("OpenType MATH text budget");
         }
         let mut out = B::empty();
         for n in nodes {
@@ -757,7 +941,7 @@ impl Engine {
                 return f64::from(value.value) * scale / self.units;
             }
             if mark {
-                if let Some(m) = glyph_metrics(id) {
+                if let Some(m) = self.font.glyph_metrics(id) {
                     return f64::from(m.bounds.x_min as i32 + m.bounds.x_max as i32) * scale / (2. * self.units);
                 }
             }
@@ -807,7 +991,7 @@ impl Engine {
             self.glyph_by_id(self.script_gid(id, s), s)?
         };
         let mark_gid = mark.gid.ok_or("Missing accent address")?;
-        let mark_bounds = glyph_metrics(mark_gid.0).ok_or("Missing accent bounds")?.bounds;
+        let mark_bounds = self.font.glyph_metrics(mark_gid.0).ok_or("Missing accent bounds")?.bounds;
         let base_anchor = self.accent_attach(&base, false);
         let mark_anchor = self.accent_attach(&mark, true);
         let x = base_anchor - mark_anchor;
@@ -949,7 +1133,8 @@ impl Engine {
             // Integral side limits: the STIX advance already covers the highest
             // slant. Compensate once by tucking the lower script in, like
             // TeX/XeTeX/LuaTeX. Do not shift all other operators or variables.
-            let proposed = (bw + if integral { 0. } else { ic } + kern).max(0.);
+            let tuck = integral && self.font.optics == IntegralOptics::StixTuck;
+            let proposed = (bw + if tuck { 0. } else { ic } + kern).max(0.);
             let x = if integral { self.integral_clear_x(&base, &g, -up, proposed, s) } else { proposed };
             side_items.push((g, x, -up));
         }
@@ -957,7 +1142,8 @@ impl Engine {
             let k1 = self.kern_at(base_gid, 2, g.h - down) + self.kern_at(g.gid, 1, g.h);
             let k2 = self.kern_at(base_gid, 2, -bd) + self.kern_at(g.gid, 1, down - bd);
             let kern = k1.min(k2);
-            let proposed = (bw + kern - if integral { ic } else { 0. }).max(0.);
+            let tuck = integral && self.font.optics == IntegralOptics::StixTuck;
+            let proposed = (bw + kern - if tuck { ic } else { 0. }).max(0.);
             let x = if integral { self.integral_clear_x(&base, &g, down, proposed, s) } else { proposed };
             side_items.push((g, x, down));
         }
@@ -978,8 +1164,8 @@ impl Engine {
         let hi = dy + script.d;
         let mut right: Option<f64> = None;
         for item in &base.items {
-            if let D::GlyphPath { x, y, scale, font, char_code, .. } = item {
-                if let Some(path) = crate::glyph_outline(font, *char_code) {
+            if let D::GlyphPath { x, y, scale, char_code, .. } = item {
+                if let Some(path) = self.font.outline_gid(*char_code) {
                     if let Some(extent) = outline_band_right(&path, *x, *y, *scale, lo, hi) {
                         right = Some(right.map_or(extent, |r| r.max(extent)));
                     }
@@ -991,7 +1177,7 @@ impl Engine {
             let bound = match item {
                 D::GlyphPath { x, scale, char_code, .. } => u16::try_from(*char_code)
                     .ok()
-                    .and_then(|i| glyph_metrics(GlyphId(i)).map(|m| m.bounds))
+                    .and_then(|i| self.font.glyph_metrics(GlyphId(i)).map(|m| m.bounds))
                     .map(|b| x + f64::from(b.x_min) * scale / self.units),
                 D::Line { x, .. } | D::Rect { x, .. } => Some(*x),
                 D::Path { .. } => None,
@@ -1060,7 +1246,7 @@ impl Engine {
                 }
             }
             if selected.len() > 192 {
-                return Err("STIX assembly part limit");
+                return Err("OpenType MATH assembly part limit");
             }
             let full: f64 =
                 selected.iter().map(|p| f64::from(p.full_advance)).sum::<f64>() - min * (selected.len().saturating_sub(1) as f64);
@@ -1081,7 +1267,7 @@ impl Engine {
         let mut out = B::empty();
         for p in &selected {
             let glyph = self.glyph_by_id(p.glyph_id, s)?;
-            let bb = glyph_metrics(p.glyph_id).ok_or("Missing assembly bounds")?.bounds;
+            let bb = self.font.glyph_metrics(p.glyph_id).ok_or("Missing assembly bounds")?.bounds;
             // Position each part's lower ink edge at the connector advance.
             let baseline = -cursor + f64::from(bb.y_min) * k;
             out.place(glyph, 0., baseline);
@@ -1129,6 +1315,25 @@ impl Engine {
         }
         let mut out = B::empty();
         let rw = radical.w;
+        let cap_right = if self.font.optics == IntegralOptics::StixTuck {
+            None
+        } else {
+            let mut right: Option<f64> = None;
+            for item in &radical.items {
+                if let D::GlyphPath { x, y, scale, char_code, .. } = item {
+                    if let Some(path) = self.font.outline_gid(*char_code) {
+                        if let Some(r) = outline_band_right(&path, *x, *y + dy, *scale, top + t * 0.2, top + t * 0.8) {
+                            right = Some(right.map_or(r, |previous| previous.max(r)));
+                        }
+                    }
+                }
+            }
+            let r = right.ok_or("Missing radical top connector")?;
+            if r <= t || (r - rw).abs() > self.scale(s) * 0.35 {
+                return Err("Unsupported radical connector geometry");
+            }
+            Some(r)
+        };
         let mut x = 0.;
         if let Some(index) = index {
             let pre = self.m(c.radical_kern_before_degree(), s);
@@ -1138,11 +1343,11 @@ impl Engine {
             out.place(index, pre.max(0.), y);
         }
         out.place(radical, x, dy);
-        let bx = x + rw + 0.03 * self.scale(s);
+        let bx = x + rw.max(cap_right.unwrap_or(rw)) + 0.03 * self.scale(s);
         let end = bx + body.w + 0.05 * self.scale(s);
         out.place(body, bx, 0.);
         // Radical bar must join its glyph: use unsnapped rectangle per #78.
-        let start = x + rw - 0.055 * self.scale(s);
+        let start = x + cap_right.map_or(rw - 0.055 * self.scale(s), |r| r - t * 0.5);
         out.rect(start, top, end - start, t);
         out.h += self.m(c.radical_extra_ascender(), s).max(0.);
         Ok(out)
@@ -1433,6 +1638,137 @@ mod tests {
         (r"\overline{AB}+\underline{x}", false),
     ];
 
+    /// Build an in-memory TTC solely from the existing OFL/KaTeX fonts.
+    /// Offset table entries in a TTC are file-relative. No proprietary
+    /// fixture, file copy or platform font is involved.
+    fn test_collection(fonts: &[&[u8]]) -> Vec<u8> {
+        let mut out = vec![0; 12 + fonts.len() * 4];
+        out[..4].copy_from_slice(b"ttcf");
+        out[4..8].copy_from_slice(&0x00010000_u32.to_be_bytes());
+        out[8..12].copy_from_slice(&(fonts.len() as u32).to_be_bytes());
+        for (index, font) in fonts.iter().enumerate() {
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            let base = out.len();
+            out[12 + 4 * index..16 + 4 * index].copy_from_slice(&(base as u32).to_be_bytes());
+            out.extend_from_slice(font);
+            let tables = usize::from(u16::from_be_bytes([font[4], font[5]]));
+            for table in 0..tables {
+                let pos = base + 12 + table * 16 + 8;
+                let offset = u32::from_be_bytes(out[pos..pos + 4].try_into().unwrap());
+                out[pos..pos + 4].copy_from_slice(&(offset + base as u32).to_be_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn local_face_validation_requires_exact_family_math_and_real_ttc_index() {
+        assert!(validate_named_math_face(STIX_FONT_BYTES, 0, "STIX Two Math").is_some());
+        assert!(validate_named_math_face(STIX_FONT_BYTES, 0, "Cambria Math").is_none());
+        assert!(validate_named_math_face(STIX_FONT_BYTES, 1, "STIX Two Math").is_none());
+        assert!(validate_named_math_face(b"invalid font", 0, "STIX Two Math").is_none());
+        let classic = crate::font_bytes("KaTeX_Main-Regular.ttf").unwrap();
+        let collection = test_collection(&[classic.as_ref(), STIX_FONT_BYTES]);
+        assert_eq!(ttf_parser::fonts_in_collection(&collection), Some(2));
+        assert!(validate_named_math_face(&collection, 0, "STIX Two Math").is_none());
+        let f = validate_named_math_face(&collection, 1, "STIX Two Math").unwrap();
+        assert_eq!(f.glyph_index('∫'), face().unwrap().glyph_index('∫'));
+        assert!(validate_named_math_face(&collection, 2, "STIX Two Math").is_none());
+        assert_ne!(font_fingerprint(&collection, 0), font_fingerprint(&collection, 1));
+        assert_ne!(font_fingerprint(&collection, 1), font_fingerprint(STIX_FONT_BYTES, 1));
+    }
+
+    #[test]
+    fn second_math_face_uses_its_own_metrics_gids_cache_and_integral_optics() {
+        // Test-only in-memory mutation of the pinned open font. A different
+        // script percent proves the generalized engine does not silently use
+        // STIX's static constants or caches. No fake Cambria font is shipped.
+        let mut bytes = STIX_FONT_BYTES.to_vec();
+        let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        let math_table = (0..tables).map(|n| 12 + n * 16).find(|&p| &bytes[p..p + 4] == b"MATH").unwrap();
+        let offset = u32::from_be_bytes(bytes[math_table + 8..math_table + 12].try_into().unwrap()) as usize;
+        let constants = offset + usize::from(u16::from_be_bytes([bytes[offset + 4], bytes[offset + 5]]));
+        bytes[constants..constants + 2].copy_from_slice(&50_i16.to_be_bytes());
+        let f = Face::parse(Box::leak(bytes.into_boxed_slice()), 0).unwrap();
+        let second = MathFace::new(f, MathFontChoice::CambriaMath, "Test-local-font-gid", "synthetic-v1", IntegralOptics::FontNative);
+        let src = r"x^2+\int_0^1 x\,dx";
+        let a = layout_stix(src, true).unwrap();
+        let b = layout_face(src, true, &second).unwrap();
+        assert!(a.fallback.is_none() && b.fallback.is_none());
+        assert_eq!(b.layout.font_choice(), MathFontChoice::CambriaMath);
+        assert!(b.layout.items().iter().all(|item| match item {
+            D::GlyphPath { font, char_code, .. } => font == second.tag && second.outline_gid(*char_code).is_some(),
+            _ => true,
+        }));
+        assert!(b.layout.items().iter().any(|item| matches!(item, D::GlyphPath { scale, .. } if (*scale-0.5).abs()<1e-6)));
+        assert_ne!(a.layout.width, b.layout.width);
+        assert!(!Arc::ptr_eq(&a.layout, &b.layout));
+        assert!(Arc::ptr_eq(&b.layout, &layout_face(src, true, &second).unwrap().layout));
+        assert_eq!(second.face.tables().math.unwrap().constants.unwrap().script_percent_scale_down(), 50);
+
+        // Native-font integral policy applies MATH italic correction rather
+        // than borrowing the explicitly STIX-only tuck. Same test OTF makes
+        // the contrast measurable, without a proprietary Cambria fixture.
+        let a = layout_stix(r"\int_0^1", true).unwrap();
+        let b = layout_face(r"\int_0^1", true, &second).unwrap();
+        let upper_x = |layout: &MathLayout| {
+            layout.items().iter().filter_map(|item| if let D::GlyphPath { x, .. } = item { Some(*x) } else { None }).nth(1).unwrap()
+        };
+        assert!(upper_x(&b.layout) > upper_x(&a.layout) + 0.2);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_installed_cambria_capability_probe_or_safe_fallback() {
+        let choice = MathFontChoice::CambriaMath;
+        let sample = r"\rho=\frac{m}{V},\quad v^2-v_0^2=2as";
+        if !choice.available() {
+            let classic = crate::layout(sample, false).unwrap();
+            let unavailable = crate::layout_with_font(sample, false, choice).unwrap();
+            assert_eq!(unavailable.font_choice(), MathFontChoice::Classic);
+            assert_eq!(unavailable.width, classic.width);
+            println!("CAMBRIA_LOCAL unavailable or unsupported; Classic fallback verified");
+            return;
+        }
+
+        let cases = [
+            (sample, false, true),
+            (r"\int_0^1 x^2\,dx", true, true),
+            (r"\frac{x_i}{y^2}", false, true),
+            (r"\sqrt{a^2+b^2}+\sqrt[3]{x+1}", false, false),
+            (r"\left(\begin{matrix}a&b\\c&d\end{matrix}\right)", true, false),
+            (r"\hat{\theta}=\bar{x},\quad \alpha+\beta=\gamma", false, false),
+        ];
+        let mut actual = 0;
+        for (source, display, required) in cases {
+            let result = layout_open_type(source, display, choice).unwrap();
+            assert!(result.layout.width.is_finite() && result.layout.total_height().is_finite());
+            if result.fallback.is_some() {
+                assert!(!required, "installed math font did not render required common formula");
+                let classic = crate::layout(source, display).unwrap();
+                assert_eq!(result.layout.font_choice(), MathFontChoice::Classic);
+                assert_eq!(result.layout.width, classic.width);
+                assert_eq!(result.layout.total_height(), classic.total_height());
+            } else {
+                actual += 1;
+                assert_eq!(result.layout.font_choice(), choice);
+                assert!(result.layout.items().iter().all(|item| match item {
+                    D::GlyphPath { font, char_code, .. } =>
+                        font == choice.revision_id() && crate::glyph_outline(font, *char_code).is_some(),
+                    _ => true,
+                }));
+            }
+        }
+        println!("CAMBRIA_LOCAL representative layouts: {actual}/{} actual face, rest whole Classic", cases.len());
+        let incompatible = crate::layout_tolerant_with_font(r"x+\text{中文}", false, "#dc2626", choice).unwrap();
+        assert_eq!(incompatible.layout.font_choice(), MathFontChoice::Classic);
+        println!("CAMBRIA_LOCAL installed exact family and common render capability verified");
+        // Never write or print the font bytes, font file path, glyph contours,
+        // rendered screenshot, or derived identity from the installed font.
+    }
+
     #[test]
     fn common_accents_and_latin_units_really_use_stix_layout() {
         for src in
@@ -1447,7 +1783,7 @@ mod tests {
         let normal = f.glyph_index('𝑖').unwrap();
         let D::GlyphPath { char_code, .. } = a.layout.items()[0] else { panic!() };
         assert_ne!(GlyphId(char_code as u16), normal, "dotless GSUB glyph required under the accent");
-        let mut e = Engine { face: f, constants: f.tables().math.unwrap().constants.unwrap(), units: 1000., budget: 100 };
+        let mut e = Engine::new(stix_face().unwrap(), 100).unwrap();
         let s = Style { display: false, level: 0, cramped: false, alphabet: Alphabet::Default, dotless: false };
         let base = e.glyph('𝑥', s).unwrap();
         let expected = e.accent_attach(&base, false);
@@ -1558,7 +1894,7 @@ mod tests {
     #[test]
     fn script_kerning_uses_same_height_sums_and_font_italic_correction() {
         let f = face().unwrap();
-        let mut e = Engine { face: f, constants: f.tables().math.unwrap().constants.unwrap(), units: 1000., budget: 100 };
+        let mut e = Engine::new(stix_face().unwrap(), 100).unwrap();
         let s = Style { display: false, level: 0, cramped: false, alphabet: Alphabet::Default, dotless: false };
         let base = e.glyph('𝑉', s).unwrap();
         let script = e.glyph('𝑓', s.script(false)).unwrap();
@@ -1677,9 +2013,7 @@ mod tests {
 
     #[test]
     fn compound_integral_bound_guard_uses_outline_band() {
-        let f = face().unwrap();
-        let mut e =
-            Engine { face: f, constants: f.tables().math.unwrap().constants.unwrap(), units: f64::from(f.units_per_em()), budget: 1000 };
+        let mut e = Engine::new(stix_face().unwrap(), 1000).unwrap();
         let s = Style { display: true, level: 0, cramped: false, alphabet: Alphabet::Default, dotless: false };
         let base = e.large_operator('∫', 1.8, s).unwrap();
         let a = ratex_parser::parse(r"\frac{a}{b}").unwrap();

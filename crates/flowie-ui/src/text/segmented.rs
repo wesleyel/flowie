@@ -1424,7 +1424,6 @@ impl Element for SegmentedText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::IntoElement as _;
 
     #[test]
     fn highlight_joins_text_slices_but_never_paints_across_a_formula() {

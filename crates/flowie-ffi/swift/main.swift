@@ -120,6 +120,7 @@ for source in [#"\frac{x}{y} + \text{中文}"#, #"\sqrt{x + \foo"#] {
 }
 check(mathFontChoiceId(choice: .classic) == "katex_classic" && mathFontChoiceId(choice: .stix) == "stix_two_math", "stable preference IDs")
 check(mathFontChoiceFromId(id: "stix_two_math") == .stix && mathFontChoiceFromId(id: "future-font") == .classic, "unknown preferences use Classic")
+check(mathFontChoiceFromId(id: "cambria_math") == .classic, "Windows-only preference is Classic on the Apple bridge")
 check(mathFontStixLicense().contains("SIL OPEN FONT LICENSE") && mathFontStixLicense().contains("STIX Fonts Project Authors"), "STIX license included")
 check(frac!.items.contains { if case .text(_, _, _, let s, _, _, _) = $0 { return s == "中" }; return false }, "layoutMath CJK fallback")
 check(layoutMath(source: #"\frac{1"#, display: false) != nil, "layoutMath repairs incomplete LaTeX")

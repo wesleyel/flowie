@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Context, SharedString, Window};
+use gpui::{font, px, AnyElement, App, Context, SharedString, TextRun, TextSystem, Window, WindowTextSystem};
 
 use crate::actions::keymap;
 use crate::config::AppConfig;
@@ -29,6 +29,73 @@ fn font_label(family: &str) -> SharedString {
     } else {
         family.to_string().into()
     }
+}
+
+/// Code fonts must provide one positive, constant advance for every printable
+/// ASCII character. At 1024 px/em, 0.25 px permits backend rounding without
+/// treating visibly different widths as equal. Probe common proportional
+/// outliers first, then punctuation and the remaining characters.
+fn fixed_ascii_advances(mut measure: impl FnMut(char) -> Option<f32>) -> bool {
+    let Some(cell) = measure('0').filter(|width| width.is_finite() && *width > 0.0) else { return false };
+    "iWm "
+        .chars()
+        .chain(' '..='~')
+        .all(|ch| measure(ch).is_some_and(|width| width.is_finite() && width > 0.0 && (width - cell).abs() <= 0.25))
+}
+
+/// Verify the actual selected regular face rather than its advertised family
+/// name. Do not mistake GPUI's default-family fallback or a .notdef glyph for
+/// a successful match. Non-ASCII coverage is intentionally not a criterion:
+/// CJK has legitimate double-width cells, and the renderer may use fallback
+/// faces for characters outside a font's repertoire.
+fn is_code_font(text_system: &std::sync::Arc<TextSystem>, family: &str) -> bool {
+    let face = font(family.to_owned());
+    let id = text_system.resolve_font(&face);
+    if !text_system.get_font_for_id(id).is_some_and(|resolved| resolved.family.eq_ignore_ascii_case(family)) {
+        return false;
+    }
+    if !fixed_ascii_advances(|ch| text_system.advance(id, px(1024.), ch).ok().map(|size| f32::from(size.width))) {
+        return false;
+    }
+
+    // DirectWrite can return glyph ID zero for a missing character, whose
+    // .notdef advance alone may be the expected cell width. Shape a single
+    // ASCII specimen to verify every character resolves in the same face and
+    // has a nonzero glyph ID, without relying on fallback glyph measurements.
+    let mut specimen = String::from("! ");
+    specimen.extend('"'..='~');
+    let text_system = WindowTextSystem::new(text_system.clone());
+    let shape = |text: &str| {
+        let runs = [TextRun { len: text.len(), font: face.clone(), ..TextRun::default() }];
+        text_system.layout_line(text, px(1024.), &runs, None)
+    };
+    let layout = shape(&specimen);
+    let mut seen = [false; 95];
+    let all_direct = layout.runs.iter().all(|run| {
+        run.font_id == id
+            && run.glyphs.iter().all(|glyph| {
+                if glyph.id.0 == 0 || glyph.index >= seen.len() {
+                    return false;
+                }
+                seen[glyph.index] = true;
+                true
+            })
+    });
+    if all_direct && seen.into_iter().all(|present| present) {
+        return true;
+    }
+
+    // A legitimate coding-ligature face can shape adjacent ASCII characters
+    // (e.g. <=>) into a single cluster. Retry individually rather than
+    // reporting it as non-monospace. Keep space internal so whitespace-only
+    // layout optimizations cannot hide its glyph.
+    (' '..='~').all(|ch| {
+        let mut bytes = [0; 4];
+        let (text, index) = if ch == ' ' { ("! !", 1) } else { (&*ch.encode_utf8(&mut bytes), 0) };
+        let layout = shape(text);
+        layout.runs.iter().all(|run| run.font_id == id && run.glyphs.iter().all(|glyph| glyph.id.0 != 0))
+            && layout.runs.iter().flat_map(|run| run.glyphs.iter()).any(|glyph| glyph.index == index)
+    })
 }
 
 pub(super) fn outline_size_hint(cfg: &AppConfig, os: platform::Os, wheel: bool) -> String {
@@ -109,7 +176,7 @@ impl SettingsPage {
         let mono_font = self.project_font_picker(
             FontRole::Mono,
             t!("settings.appearance.font.mono.label").into(),
-            None,
+            Some(t!("settings.appearance.font.mono.hint").into()),
             &cfg.fonts.mono,
             theme.fonts.mono,
             cx,
@@ -281,11 +348,38 @@ impl SettingsPage {
 
     // Pointer and keyboard selection must see the same sorted, capped list,
     // including the empty string that represents the system default.
-    fn font_results(&mut self, cx: &App) -> Vec<SharedString> {
+    fn font_results(&mut self, role: FontRole, cx: &App) -> Vec<SharedString> {
         let query = self.font_search_field.read(cx).text().trim().to_lowercase();
         let names = self.installed_fonts(cx);
-        let results = names.iter().filter(|n| query.is_empty() || n.to_lowercase().contains(&query)).take(400).cloned();
-        query.is_empty().then(|| SharedString::from("")).into_iter().chain(results).collect()
+        let saved = self.config.read(cx).config().fonts.family(role).to_owned();
+        let mut results: Vec<_> = query.is_empty().then(|| SharedString::from("")).into_iter().collect();
+
+        // Preserve a legacy or unavailable code-font setting as an explicit
+        // current choice. Never silently rewrite the preference on inspection.
+        if role == FontRole::Mono
+            && !saved.is_empty()
+            && (query.is_empty() || saved.to_lowercase().contains(&query))
+            && !self.verified_code_font(&saved, cx)
+        {
+            results.push(saved.clone().into());
+        }
+        results.extend(
+            names
+                .iter()
+                .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+                .filter(|name| role != FontRole::Mono || self.verified_code_font(name, cx))
+                .take(400)
+                .cloned(),
+        );
+        results
+    }
+
+    fn verified_code_font(&mut self, family: &str, cx: &App) -> bool {
+        let names = self.installed_fonts(cx);
+        *self
+            .mono_font_capabilities
+            .entry(family.to_owned().into())
+            .or_insert_with(|| names.iter().any(|name| name.as_ref() == family) && is_code_font(cx.text_system(), family))
     }
 
     /// Web registers its deferred bundled fonts after opening the first window.
@@ -295,12 +389,14 @@ impl SettingsPage {
         if self.font_names.is_none() {
             return;
         }
-        let highlighted = self
-            .font_cursor
-            .filter(|_| self.open_select.is_some_and(|id| id.starts_with("font-")))
-            .and_then(|index| self.font_results(cx).get(index).cloned());
+        let role = FontRole::ALL.into_iter().find(|role| self.open_select == Some(font_picker_id(*role)));
+        let highlighted = role.and_then(|role| self.font_cursor.and_then(|index| self.font_results(role, cx).get(index).cloned()));
         self.font_names = None;
-        self.font_cursor = highlighted.and_then(|family| self.font_results(cx).iter().position(|name| *name == family));
+        self.mono_font_capabilities.clear();
+        // No previous matches is not a highlighted choice. New matching
+        // families are reachable with the next arrow key.
+        self.font_cursor =
+            role.and_then(|role| highlighted.and_then(|family| self.font_results(role, cx).iter().position(|name| *name == family)));
         if let Some(index) = self.font_cursor {
             self.font_scroll.scroll_to_item(index);
         }
@@ -309,7 +405,7 @@ impl SettingsPage {
 
     pub(super) fn navigate_fonts(&mut self, backwards: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(role) = FontRole::ALL.into_iter().find(|role| self.open_select == Some(font_picker_id(*role))) else { return };
-        let results = self.font_results(cx);
+        let results = self.font_results(role, cx);
         if let Some(backwards) = backwards {
             let current = self.font_cursor.or_else(|| {
                 let saved = self.config.read(cx).config().fonts.family(role);
@@ -328,6 +424,13 @@ impl SettingsPage {
     }
 
     fn set_font(&mut self, role: FontRole, family: &str, cx: &mut Context<Self>) {
+        if role == FontRole::Mono
+            && !family.is_empty()
+            && self.config.read(cx).config().fonts.family(role) != family
+            && !self.verified_code_font(family, cx)
+        {
+            return;
+        }
         let family = family.to_string();
         self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.fonts.set_family(role, family.clone())));
     }
@@ -342,17 +445,25 @@ impl SettingsPage {
         cx: &App,
     ) -> FontPickerProps {
         let id = font_picker_id(role);
+        let unverified = role == FontRole::Mono && !chosen.is_empty() && !self.verified_code_font(chosen, cx);
+        let hint = if unverified {
+            Some(format!("{}\n{}", hint.as_deref().unwrap_or(""), t!("settings.appearance.font.mono.unverified_hint")).into())
+        } else {
+            hint
+        };
         let trigger_label = if chosen.is_empty() {
             SharedString::from(format!("{} ({})", t!("settings.appearance.font.default"), font_label(resolved)))
         } else {
             font_label(chosen)
         };
         let choices = if self.open_select == Some(id) {
-            self.font_results(cx)
+            self.font_results(role, cx)
                 .into_iter()
                 .map(|name| {
                     if name.is_empty() {
                         Choice::new("", t!("settings.appearance.font.default")).font(resolved)
+                    } else if unverified && name.as_ref() == chosen {
+                        Choice::new(name.clone(), format!("{} ({})", name, t!("settings.appearance.font.mono.unverified"))).font(name)
                     } else {
                         Choice::new(name.clone(), name.clone()).font(name)
                     }
@@ -388,6 +499,72 @@ impl SettingsPage {
 mod tests {
     use super::*;
     use platform::Os;
+
+    #[test]
+    fn fixed_ascii_metrics_reject_proportional_missing_zero_and_invalid_advances() {
+        assert!(fixed_ascii_advances(|_| Some(600.0)));
+        assert!(fixed_ascii_advances(|ch| Some(if ch == 'i' { 600.125 } else { 600.0 })));
+        assert!(!fixed_ascii_advances(|ch| Some(if ch == 'W' { 700.0 } else { 600.0 })));
+        assert!(!fixed_ascii_advances(|ch| (ch != '~').then_some(600.0)));
+        assert!(!fixed_ascii_advances(|ch| Some(if ch == ' ' { 0.0 } else { 600.0 })));
+        assert!(!fixed_ascii_advances(|ch| Some(if ch == '0' { f32::NAN } else { 600.0 })));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn code_font_filter_checks_real_bundled_faces() {
+        use std::{borrow::Cow, sync::Arc};
+
+        let text_system = Arc::new(TextSystem::new(gpui_platform::current_platform(true).text_system()));
+        text_system
+            .add_fonts(vec![
+                Cow::Borrowed(include_bytes!("../../assets/web-fonts/LiberationMono-Regular.ttf")),
+                Cow::Borrowed(include_bytes!("../../assets/web-fonts/IBMPlexSans-Regular.otf")),
+            ])
+            .unwrap();
+        let names = text_system.all_font_names();
+        assert!(names.iter().any(|name| name == "Liberation Mono"));
+        assert!(names.iter().any(|name| name == "IBM Plex Sans"));
+        assert!(is_code_font(&text_system, "Liberation Mono"));
+        assert!(!is_code_font(&text_system, "IBM Plex Sans"));
+        assert!(!is_code_font(&text_system, "Flowie Nonexistent Family For Test"));
+    }
+
+    #[gpui::test]
+    fn role_filter_keeps_legacy_and_rejects_new_unverified_code_fonts(cx: &mut gpui::TestAppContext) {
+        use crate::command_schema::SettingsTabId;
+        use crate::services::{config_store::ConfigStore, file_service::FileService, session::DocumentSession};
+        use flowie_core::Tree;
+        use flowie_doc::Workspace;
+        use gpui::AppContext;
+
+        cx.update(|cx| platform::install_platform(platform::create_host(), cx));
+        let session = cx.new(|_| DocumentSession::new(Workspace::new(Tree::new()), None, &[], None));
+        let mut initial = AppConfig::default();
+        initial.fonts.mono = "Legacy proportional".into();
+        let config = cx.new(|_| ConfigStore::new(initial));
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let files = cx.new(|cx| FileService::new(std::path::PathBuf::new(), None, config.clone(), rx, cx));
+        let (page, vcx) =
+            cx.add_window_view(|_, cx| SettingsPage::new(SettingsTabId::Appearance, session, config.clone(), files, false, cx));
+        page.update_in(vcx, |page, _, cx| {
+            // Test the actual picker projection & selection using known
+            // capability results rather than GPUI's synthetic test metrics.
+            page.font_names = Some(Rc::new(vec!["Other proportional".into(), "Verified Mono".into()]));
+            page.mono_font_capabilities =
+                [("Legacy proportional".into(), false), ("Other proportional".into(), false), ("Verified Mono".into(), true)]
+                    .into_iter()
+                    .collect();
+            assert_eq!(page.font_results(FontRole::Mono, cx), ["", "Legacy proportional", "Verified Mono"].map(SharedString::from));
+            assert_eq!(page.font_results(FontRole::Heading, cx), ["", "Other proportional", "Verified Mono"].map(SharedString::from));
+            page.set_font(FontRole::Mono, "Other proportional", cx);
+            assert_eq!(config.read(cx).config().fonts.mono, "Legacy proportional");
+            page.set_font(FontRole::Mono, "Verified Mono", cx);
+            assert_eq!(config.read(cx).config().fonts.mono, "Verified Mono");
+            page.set_font(FontRole::Mono, "", cx);
+            assert!(config.read(cx).config().fonts.mono.is_empty());
+        });
+    }
 
     #[test]
     fn outline_size_hint_shows_platform_keys_and_keeps_only_bound_actions() {

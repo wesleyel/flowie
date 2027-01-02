@@ -1141,9 +1141,10 @@ mod tests {
     }
 
     #[test]
-    fn formula_preview_exercises_both_actual_font_backends() {
+    fn formula_preview_exercises_available_font_backends() {
         for choice in MathFontChoice::ALL {
-            assert_eq!(mathglyph::layout_with_font(MATH_FONT_PREVIEW, false, choice).unwrap().font_choice(), choice);
+            let expected = if choice.available() { choice } else { MathFontChoice::Classic };
+            assert_eq!(mathglyph::layout_with_font(MATH_FONT_PREVIEW, false, choice).unwrap().font_choice(), expected);
         }
     }
 

@@ -79,9 +79,8 @@ fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSou
     if let Some(hit) = lock_unpoisoned(glyph_cache()).of(text_system).get_cloned(&lookup as &dyn GlyphLookup) {
         return hit;
     }
-    #[cfg(feature = "experimental-stix")]
-    if font == crate::STIX_GLYPH_FACE {
-        // A STIX display item addresses a concrete OpenType GID, not a Unicode
+    if crate::glyph_address_is_index(font) {
+        // An OpenType MATH display item addresses a concrete OpenType GID, not a Unicode
         // scalar. Use the same cached vector outlines as the headless / UIKit scene.
         // This also covers the unencoded MATH variants and assembly parts.
         let resolved = crate::glyph_outline(font, char_code).map(GlyphSource::Outline);

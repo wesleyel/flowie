@@ -1,6 +1,6 @@
 # Flowie STIX Two Math experimental backend
 
-**Status: opt-in experimental font choice; default remains KaTeX Classic.
+**Status: opt-in experimental font choices; default remains KaTeX Classic.
 Not a claim of complete TeX coverage or release/device readiness.** Based on Flowie
 `5d59de9d5cc7709b88e9404dbc7057c53243e8b2` (#78 already merged) and its locked
 RaTeX fork `47615297837ee64322a14f3f0dfea99ace377627`. This adds a local
@@ -86,8 +86,8 @@ Primary technical references:
 See [fonts/STIX-SOURCE.md](fonts/STIX-SOURCE.md) and [OFL](fonts/OFL-STIX.txt).
 Unmodified official OTF release: 838,652 bytes. SHA-256:
 `3a5f3f26f40d5698b3c62dd085d48d6663696a3f80825aab8b553d5097518e8c`.
-Font retains all 6,760 glyphs and MATH data. No Cambria Math redistribution
-or unauthorized font asset. No font subsetting.
+Font retains all 6,760 glyphs and MATH data. No Cambria Math asset is
+distributed. No font subsetting.
 
 ## Reproduce
 
@@ -235,3 +235,70 @@ Do not rename/subset the font without checking the OFL and MATH/GSUB references.
 The full pinned OTF and OFL are included, and STIX license notices must be
 present in distribution. No asset paths, glyph identifiers or face-specific
 geometry should be serialized into notebooks.
+
+
+## Windows-only local Cambria Math
+
+Flowie can offer the **installed** Microsoft Cambria Math family on native
+Windows only. The font is not bundled, downloaded, extracted into a file,
+copied from Office, embedded in exports or passed over the UniFFI ABI.
+[Microsoft's font redistribution FAQ](https://learn.microsoft.com/en-us/typography/fonts/font-faq)
+distinguishes using installed Windows fonts from redistributing font assets.
+[Microsoft lists Cambria Math](https://learn.microsoft.com/en-us/typography/font-list/cambria-math)
+as a Microsoft-supplied font; availability depends on the user's installation.
+
+The Windows-specific implementation asks the installed DirectWrite system
+collection for Cambria Math, chooses an unsimulated regular face, requires
+the built-in **local** font-file loader, retrieves the actual font file
+reference and TTC face index, and reads a bounded fragment (32 MiB max)
+only into private process memory. No guessed file name, arbitrary
+filesystem enumeration, cloud/downloadable font collection or Office
+private-path extraction. The internal family/full name, real OpenType MATH
+constants/variants/glyph info, cmap, glyph bounds, and actual rendering of
+the settings preview and a display integral must all validate before the
+option appears. The loader is evaluated once per process: restart Flowie
+after installing, updating or removing a system font.
+
+The stable local preference ID is cambria_math; unavailable faces resolve
+whole-formula to KaTeX Classic and the picker indicates the unavailable
+preference. macOS, Linux, Web and iOS never access Windows font files or
+expose Cambria as an available formula choice. Even if a future or imported
+setting contains the ID, Classic renders safely. The public Apple/portable
+FFI interface intentionally remains Classic/STIX only. Document source,
+package/export bytes and synced content do not include local font data.
+
+The same bounded OpenType backend handles both faces, with separate
+layout/outline/metric/GSUB caches and actual GID namespaces. The local
+version, TTC index and deterministic content fingerprint identify a
+process-local rendering revision; stale/missing local GIDs are never
+interpreted as Unicode. Cambria uses native MATH italic correction and
+kerning with outline collision checks on integral side scripts, NOT the
+STIX-specific optical tuck. Radicals use the actual local glyph's top ink
+connector; unsupported geometry fails the entire formula back to Classic.
+This is experimental, not a visual claim of Microsoft Word equivalence.
+
+Verification does not include proprietary font fixtures:
+- Windows-MSVC cross-check and Clippy compile the actual DirectWrite loader.
+- OFL/mathglyph in-memory TTC tests verify selection of the correct index
+  with a mixed text/math collection, reject a wrong name, malformed or
+  no-MATH face, and distinguish face/cache fingerprints.
+- A test-only modified copy of the existing open STIX data changes a MATH
+  constant, proving different metrics/scale/face IDs, independent caches,
+  and native versus STIX integral optics in the same engine.
+- The Windows CI job runs a real local probe. If Cambria Math is absent or
+  unsupported, it verifies whole-formula Classic fallback instead. No
+  proprietary font data, paths, outline files or derived font identities
+  are logged or uploaded. The optional direct Tiny Skia raster example
+  produces only labeled PNG pixels at DPR 1/2 using actual shared scenes,
+  no intermediate SVG/vector/font file. CI uploads those PNGs only when
+  Cambria is available; otherwise the artifact step cleanly skips. Tiny
+  Skia is a dev-only dependency already in the lock, not app overhead.
+- Current Linux verification cannot claim actual Windows visual quality,
+  installed Cambria face/version availability, native hinting or a real
+  Windows device. We retain Classic default and ask for native visual QA.
+
+Primary Windows APIs:
+[GetSystemFontCollection](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritefactory-getsystemfontcollection),
+[GetFiles](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritefontface-getfiles),
+[IDWriteLocalFontFileLoader](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nn-dwrite-idwritelocalfontfileloader),
+[ReadFileFragment](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritefontfilestream-readfilefragment).

@@ -3749,7 +3749,9 @@ dependencies = [
  "ratex-parser",
  "ratex-types",
  "serde",
+ "tiny-skia",
  "ttf-parser",
+ "windows 0.62.2",
 ]
 
 [[package]]

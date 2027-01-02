@@ -161,12 +161,24 @@ Some [breadcrumb separators](../../crates/flowie-ui/src/components/outline/heade
 
 Settings → Editor → Formula font controls only formula typography.
 **KaTeX Classic** is the default, and **STIX Two Math (Experimental)** uses a
-pinned open-font asset and math layout backend. Unsupported formulas fall back
+pinned open-font asset and math layout backend. On Windows, **Cambria Math**
+is offered only when Flowie verifies a locally installed compatible face.
+Flowie does not distribute or download Cambria Math. Unsupported formulas fall back
 as a whole to Classic; raw LaTeX, editor source ranges, and synced documents
 are unchanged. This is a per-device preference persisted in desktop settings
-and browser localStorage using `math_font` IDs `katex_classic` and
-`stix_two_math`. Missing or unknown IDs default to Classic. Existing content,
-heading and monospace font selections are independent.
+and browser localStorage using `math_font` IDs `katex_classic`,
+`stix_two_math` and `cambria_math`. Missing or unknown IDs default to Classic.
+A saved but unavailable Cambria choice resolves to Classic without rewriting
+the preference. Existing interface, content, heading and code fonts are
+independent. Desktop family pickers enumerate GPUI's local and registered
+fonts; the browser enumerates its registered fonts only, not OS-installed
+fonts. Code choices require a resolved regular face with positive, practically
+equal printable ASCII advances and nonzero direct glyphs. This is not a
+guarantee of uniform Unicode cells: CJK may use double-width cells and
+fallback glyphs. A pre-existing unverified code choice is retained, labelled
+and resettable; the cached capabilities are refreshed with deferred browser
+fonts. Formula choices are limited to supported math layout backends, not
+arbitrary installed fonts.
 
 The resolved per-page theme carries the requested choice into rich parsing,
 folded and editing rows, math previews, footer snippets and the height map.

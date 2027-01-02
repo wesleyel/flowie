@@ -109,3 +109,16 @@ a fallback scene still has Classic geometry.
 See [STIX-PROTOTYPE.md](STIX-PROTOTYPE.md) for the scope, font provenance,
 reproducible native GPUI example, real headless vector proof, tests and known
 limitations. This is not a production replacement.
+
+
+### Windows local Cambria Math
+
+The same optional backend can use an actual compatible Cambria Math
+installed in native Windows. No Microsoft font is bundled.
+MathFontChoice::CambriaMath is a stable preference ID but available()
+is only true after the Windows DirectWrite local-face and render-capability
+probe. Use layout_with_font to honor the choice; unsupported or unavailable
+faces fall back completely to Classic. Other platforms never load that
+face. The app keeps local font data process-local and does not serialize/
+embed it in notebooks, sharing, exports or FFI. See the Windows-local
+section of [STIX-PROTOTYPE.md](STIX-PROTOTYPE.md).

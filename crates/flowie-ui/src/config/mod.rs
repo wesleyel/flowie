@@ -230,12 +230,13 @@ impl MathAlign {
 
 /// Formula typography is a rendering preference, independent from content fonts.
 pub use mathglyph::MathFontChoice;
-pub const MATH_FONT_CHOICES: [MathFontChoice; 2] = [MathFontChoice::Classic, MathFontChoice::Stix];
+pub const MATH_FONT_CHOICES: [MathFontChoice; 3] = MathFontChoice::ALL;
 
 pub fn math_font_label(choice: MathFontChoice) -> &'static str {
     match choice {
         MathFontChoice::Classic => t!("settings.editor.math_font.classic"),
         MathFontChoice::Stix => t!("settings.editor.math_font.stix"),
+        MathFontChoice::CambriaMath => t!("settings.editor.math_font.cambria"),
     }
 }
 

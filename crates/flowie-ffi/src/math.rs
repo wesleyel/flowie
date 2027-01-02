@@ -118,6 +118,8 @@ impl From<mathglyph::MathFontChoice> for MathFontChoice {
         match choice {
             mathglyph::MathFontChoice::Classic => Self::Classic,
             mathglyph::MathFontChoice::Stix => Self::Stix,
+            // Cambria Math is a locally installed Windows GPUI option, never an Apple FFI font.
+            mathglyph::MathFontChoice::CambriaMath => Self::Classic,
         }
     }
 }
@@ -128,7 +130,7 @@ pub fn math_font_choice_id(choice: MathFontChoice) -> String {
     mathglyph::MathFontChoice::from(choice).id().to_owned()
 }
 
-/// Missing or unknown preference values use Classic, including values from newer versions.
+/// Missing, unknown, or Windows-only preference values use Classic on the Apple bridge.
 #[uniffi::export]
 pub fn math_font_choice_from_id(id: String) -> MathFontChoice {
     mathglyph::MathFontChoice::from_id(&id).into()
@@ -171,7 +173,7 @@ pub fn layout_math_with_font(source: String, display: bool, font: MathFontChoice
     let mut laid = mathglyph::layout_tolerant_with_font(&source, display, MATH_ERROR_COLOR, font.into()).ok()?.layout;
     let scene = match serialize_scene(&laid) {
         Some(scene) => scene,
-        None if laid.font_choice() == mathglyph::MathFontChoice::Stix => {
+        None if laid.font_choice() != mathglyph::MathFontChoice::Classic => {
             laid = mathglyph::layout_tolerant(&source, display, MATH_ERROR_COLOR).ok()?.layout;
             serialize_scene(&laid)?
         }
@@ -181,11 +183,28 @@ pub fn layout_math_with_font(source: String, display: bool, font: MathFontChoice
     Some(MathFontScene { scene, resolved_font, render_revision: math_font_revision_id(resolved_font) })
 }
 
+fn allows_vector_scene(choice: mathglyph::MathFontChoice) -> bool {
+    matches!(choice, mathglyph::MathFontChoice::Classic | mathglyph::MathFontChoice::Stix)
+}
+
+fn allows_vector_glyph_face(font: &str) -> bool {
+    // Only the bundled OFL STIX face may supply indexed outlines to the public FFI.
+    // A local Cambria GID (or future indexed-only font) must not become a vector or
+    // be reinterpreted as Unicode, even if layout metadata were inconsistent.
+    !mathglyph::glyph_address_is_index(font) || font == mathglyph::STIX_GLYPH_FACE
+}
+
 fn serialize_scene(laid: &mathglyph::MathLayout) -> Option<MathScene> {
+    if !allows_vector_scene(laid.font_choice()) {
+        return None;
+    }
     let mut items = Vec::with_capacity(laid.items().len());
     for item in laid.items() {
         match item {
             DisplayItem::GlyphPath { x, y, scale, font, char_code, color } => {
+                if !allows_vector_glyph_face(font) {
+                    return None;
+                }
                 if let Some(cmds) = mathglyph::glyph_outline(font, *char_code) {
                     items.push(MathDrawItem::Path {
                         commands: transform_cmds(&cmds, *x, *y, *scale),
@@ -361,9 +380,34 @@ mod tests {
         assert_eq!(math_font_choice_id(MathFontChoice::Stix), "stix_two_math");
         assert_eq!(math_font_choice_from_id("stix_two_math".into()), MathFontChoice::Stix);
         assert_eq!(math_font_choice_from_id("future-font".into()), MathFontChoice::Classic);
+        assert_eq!(math_font_choice_from_id("cambria_math".into()), MathFontChoice::Classic);
+        assert_eq!(MathFontChoice::from(mathglyph::MathFontChoice::CambriaMath), MathFontChoice::Classic);
         assert_eq!(math_font_choice_from_id(String::new()), MathFontChoice::Classic);
         assert!(math_font_stix_license().contains("SIL OPEN FONT LICENSE"));
         assert!(math_font_stix_license().contains("STIX Fonts Project Authors"));
+    }
+
+    #[test]
+    fn local_windows_font_is_not_serializable_over_ffi() {
+        use mathglyph::MathFontChoice as CoreChoice;
+        assert!(allows_vector_scene(CoreChoice::Classic));
+        assert!(allows_vector_scene(CoreChoice::Stix));
+        assert!(!allows_vector_scene(CoreChoice::CambriaMath));
+        assert!(allows_vector_glyph_face("Math-Italic"));
+        assert!(allows_vector_glyph_face(mathglyph::STIX_GLYPH_FACE));
+        assert!(!allows_vector_glyph_face("CambriaMath-local-stale-invalid"));
+
+        // On a Windows runner with usable local Cambria, exercise the actual
+        // layout refusal. Other platforms can only produce a complete Classic
+        // fallback for this request, which remains safe to serialize.
+        let source = "x^2";
+        let laid = mathglyph::layout_with_font(source, false, CoreChoice::CambriaMath).unwrap();
+        if laid.font_choice() == CoreChoice::CambriaMath {
+            assert!(serialize_scene(&laid).is_none());
+        } else {
+            assert_eq!(laid.font_choice(), CoreChoice::Classic);
+            assert_eq!(serialize_scene(&laid), layout_math(source.into(), false));
+        }
     }
 
     #[test]

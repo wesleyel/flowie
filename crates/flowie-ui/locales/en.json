@@ -276,9 +276,11 @@
       },
       "math_font": {
         "label": "Formula font",
-        "hint": "Changes formula rendering only. STIX Two Math is experimental; unsupported formulas use KaTeX Classic.",
+        "hint": "Changes formula rendering only. STIX Two Math is experimental. Cambria Math is available only from a valid local Windows installation; unsupported formulas use KaTeX Classic.",
         "classic": "KaTeX Classic",
         "stix": "STIX Two Math (Experimental)",
+        "cambria": "Cambria Math (Windows · installed)",
+        "unavailable": "Your saved font {font} is unavailable on this device. Using KaTeX Classic without changing your saved preference.",
         "preview": "Live formula preview"
       },
       "math_align": {
@@ -410,7 +412,10 @@
           "hint": "Page titles and headings. Follows the outline font by default."
         },
         "mono": {
-          "label": "Code font"
+          "label": "Code font",
+          "hint": "Fonts with a verified equal width for printable ASCII. Other characters may use wider cells or fallback fonts.",
+          "unverified": "current · not verified monospaced",
+          "unverified_hint": "The current font is not verified monospaced. Keep it, reset to Default, or choose a verified code font."
         },
         "default": "Default",
         "system": "System",

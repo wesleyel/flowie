@@ -653,6 +653,8 @@ func checkReadingMode() throws {
     check(prefs.string(forKey: "mathFontChoice") == "katex_classic", "return to Classic persisted")
     prefs.set("future-font", forKey: "mathFontChoice")
     check(OutlineStore(outline: fontOutline).mathFontChoice == .classic, "unknown stored font safely falls back")
+    prefs.set("cambria_math", forKey: "mathFontChoice")
+    check(OutlineStore(outline: fontOutline).mathFontChoice == .classic, "Windows-only stored font safely falls back on Apple")
     prefs.removeObject(forKey: "mathFontChoice")
     let home = docs.page(.home)
     check(!home.canFold && !home.hasDeepLevels, "an empty page can't fold")

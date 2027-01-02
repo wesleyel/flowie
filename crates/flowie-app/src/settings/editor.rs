@@ -9,7 +9,7 @@ use crate::config::ParagraphEnter;
 use crate::settings::SettingsPage;
 use flowie_ui::components::settings::{EditorTabIntent, EditorTabProps};
 use flowie_ui::components::Choice;
-use flowie_ui::config::{math_font_label, ContentWidth, LineSpacing, MathAlign, MATH_FONT_CHOICES};
+use flowie_ui::config::{math_font_label, ContentWidth, LineSpacing, MathAlign, MathFontChoice, MATH_FONT_CHOICES};
 use flowie_ui::i18n::t;
 
 impl SettingsPage {
@@ -24,6 +24,19 @@ impl SettingsPage {
         let typewriter_hint: SharedString = match keymap::shortcut_text("typewriter-mode", &cfg) {
             Some(shortcut) => t!("settings.editor.typewriter_mode.hint", shortcut = shortcut).into(),
             None => t!("settings.editor.typewriter_mode.hint_plain").into(),
+        };
+
+        let math_font_available = cfg.math_font.available();
+        let math_font = if math_font_available { cfg.math_font } else { MathFontChoice::Classic };
+        let math_font_hint = if math_font_available {
+            t!("settings.editor.math_font.hint").into()
+        } else {
+            format!(
+                "{}\n{}",
+                t!("settings.editor.math_font.hint"),
+                t!("settings.editor.math_font.unavailable", font = math_font_label(cfg.math_font))
+            )
+            .into()
         };
 
         let entity = cx.entity();
@@ -51,9 +64,13 @@ impl SettingsPage {
             math_align: cfg.math_align,
             math_align_options: MathAlign::ALL.into_iter().map(|a| (a, a.label().into())).collect(),
             math_font_label: t!("settings.editor.math_font.label").into(),
-            math_font_hint: t!("settings.editor.math_font.hint").into(),
-            math_font: cfg.math_font,
-            math_font_choices: MATH_FONT_CHOICES.into_iter().map(|font| Choice::new(font.id(), math_font_label(font))).collect(),
+            math_font_hint,
+            math_font,
+            math_font_choices: MATH_FONT_CHOICES
+                .into_iter()
+                .filter(|font| font.available())
+                .map(|font| Choice::new(font.id(), math_font_label(font)))
+                .collect(),
             math_font_preview_label: t!("settings.editor.math_font.preview").into(),
             scroll: &self.scroll,
         }
@@ -86,7 +103,9 @@ impl SettingsPage {
             }
             EditorTabIntent::SetMathFont(font) => {
                 self.open_select = None;
-                self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_font = font));
+                if font.available() {
+                    self.config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_font = font));
+                }
                 cx.notify();
             }
             EditorTabIntent::ToggleTypewriterMode => {

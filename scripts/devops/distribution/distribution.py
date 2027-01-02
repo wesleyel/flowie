@@ -417,7 +417,7 @@ def check_contract(root: Path) -> None:
             raise ValueError(f"Linux desktop entry changed: {line}")
 
 
-def verify_context(report_file: Path, version: str, channel: str) -> None:
+def verify_context(report_file: Path, version: str, channel: str, homebrew_casks: Path | None = None) -> None:
     """Check that the native job environment matches the verified candidate report."""
     tag = "v" + version
     version_of(tag)
@@ -427,6 +427,21 @@ def verify_context(report_file: Path, version: str, channel: str) -> None:
     sums = report.get("assets", {})
     if set(sums) != set(filenames(tag)) or any(not re.fullmatch(r"[a-f0-9]{64}", s) for s in sums.values()):
         raise ValueError("native runner report does not describe the complete desktop release")
+    if homebrew_casks is not None:
+        # Homebrew 6 requires explicit trust before loading third-party Ruby.
+        # Trust only the canonical casks generated from the verified report,
+        # never arbitrary files in a downloaded manifest artifact.
+        if not homebrew_casks.is_dir() or homebrew_casks.is_symlink():
+            raise ValueError("unexpected Homebrew cask directory")
+        with tempfile.TemporaryDirectory(prefix="flowie-dist-casks-") as work:
+            render(tag, sums, Path(work))
+            expected = {p.name: p for p in (Path(work) / "homebrew/Casks").iterdir()}
+            actual = {p.name: p for p in homebrew_casks.iterdir()}
+            if actual.keys() != expected.keys():
+                raise ValueError("Homebrew cask set does not match verified release")
+            for name, path in actual.items():
+                if not path.is_file() or path.is_symlink() or path.read_bytes() != expected[name].read_bytes():
+                    raise ValueError(f"Homebrew cask differs from verified release: {name}")
 
 
 def verify_native_file(report_file: Path, asset: Path) -> None:
@@ -481,6 +496,7 @@ def main() -> None:
     context.add_argument("report", type=Path)
     context.add_argument("--version", required=True)
     context.add_argument("--channel", required=True)
+    context.add_argument("--homebrew-casks", type=Path)
     native = sub.add_parser("verify-file")
     native.add_argument("report", type=Path)
     native.add_argument("asset", type=Path)
@@ -493,7 +509,7 @@ def main() -> None:
         elif args.command == "release":
             prepare_release(args.tag, args.downloads, args.out)
         elif args.command == "context":
-            verify_context(args.report, args.version, args.channel)
+            verify_context(args.report, args.version, args.channel, args.homebrew_casks)
         elif args.command == "verify-file":
             verify_native_file(args.report, args.asset)
         else:

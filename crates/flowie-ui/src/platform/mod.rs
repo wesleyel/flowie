@@ -118,7 +118,8 @@ impl PlatformCapabilities {
     }
 
     pub fn supports_prereleases(&self) -> bool {
-        matches!(self.update_kind, UpdateKind::Desktop | UpdateKind::Web)
+        // The rolling browser deployment cannot select a desktop RC or Nightly through page reload.
+        self.update_kind == UpdateKind::Desktop
     }
 }
 

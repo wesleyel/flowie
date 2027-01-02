@@ -82,6 +82,7 @@
       - Use {{key:outline-text-increase}}, {{key:outline-text-decrease}}, or {{key:outline-text-reset}} to resize text while editing. Find your current shortcuts under Settings → Appearance → Outline size.
       - In the Windows and Linux apps, click a bullet's text, then hold {{mod:ctrl}} and turn the mouse wheel over the outline. Watch the text and bullets change size together.
       - Quick Capture, Theme & Settings: {{global-capture}} opens Quick Capture anywhere on desktop; {{key:toggle-theme}} toggles light/dark mode; {{key:settings}} opens Settings (language, themes, fonts, sidebar illustration, width, shortcuts, sync, MCP)
+      - Direct desktop installs: Settings → About lets you choose RC (release candidates plus Stable) or experimental Nightly. Both preview switches off means Stable. Leaving RC never downgrades; switching to or from Nightly requires a compatible manual installation and backup. Homebrew and App Store installs use their own update channels.
       - In Settings, open the section picker on narrow screens. In settings search, use ↑ / ↓ to browse matches and Enter to open a section.
       - Search operators: "exact phrase", -exclude, #tag, @person, is:todo, is:open, is:done, is:heading, is:quote, is:code, is:template, has:note, has:image, is:new, changed:7d, date:today, before:2026-12-31, after:today
       - Template placeholders: `{{date}}` / `{{today}}`, `{{tomorrow}}`, `{{time}}`, `{{datetime}}`, `{{weekday}}`

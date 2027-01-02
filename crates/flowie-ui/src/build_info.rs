@@ -54,11 +54,95 @@ pub fn compare_semver(a: &str, b: &str) -> Option<Ordering> {
     }))
 }
 
-/// The running app version (matching the highest SemVer section in `CHANGELOG.md` for
-/// `CARGO_PKG_VERSION`, e.g. `1.2.2-rc.1`, falling back to `CARGO_PKG_VERSION`).
+/// Channel preference for direct desktop installations, independent of the package tag.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Rc,
+    Nightly,
+}
+
+fn canonical_number(value: &str) -> Option<u64> {
+    if value.is_empty() || (value.len() > 1 && value.starts_with('0')) || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+fn release_core(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.');
+    let core = [canonical_number(parts.next()?)?, canonical_number(parts.next()?)?, canonical_number(parts.next()?)?];
+    parts.next().is_none().then_some(core)
+}
+
+/// Validate only the officially supported release forms; true denotes RC.
+pub fn official_prerelease(version: &str) -> Option<bool> {
+    let version = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    if let Some((core, rc)) = version.split_once("-rc.") {
+        release_core(core)?;
+        canonical_number(rc)?;
+        Some(true)
+    } else {
+        release_core(version).map(|_| false)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NightlyBuild {
+    pub core: [u64; 3],
+    pub date: u64,
+    pub run_number: u64,
+    pub run_attempt: u64,
+}
+
+/// Nightlies are staged from main. Order by CI run number and attempt, not SemVer
+/// prerelease labels or timestamp (a rerun of an older job may be later in UTC).
+pub fn nightly_build(version: &str) -> Option<NightlyBuild> {
+    let (core, suffix) = version.trim().split_once("-nightly.")?;
+    let core = release_core(core)?;
+    let mut parts = suffix.split('.');
+    let date = parts.next()?;
+    if date.len() != 8 {
+        return None;
+    }
+    let date = canonical_number(date)?;
+    let run_number = canonical_number(parts.next()?)?;
+    let run_attempt = canonical_number(parts.next()?)?;
+    let (year, month, day) = (date / 10000, (date / 100) % 100, date % 100);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if parts.next().is_some() || year < 2000 || day == 0 || day > days_in_month || run_number == 0 || run_attempt == 0 {
+        return None;
+    }
+    Some(NightlyBuild { core, date, run_number, run_attempt })
+}
+
+impl NightlyBuild {
+    pub fn newer_than(self, installed: Self) -> bool {
+        self.core >= installed.core && (self.run_number, self.run_attempt) > (installed.run_number, installed.run_attempt)
+    }
+}
+
+/// Prefer the actual version embedded by the package workflow; dev builds use the changelog.
 pub fn running_version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| release_for(env!("CARGO_PKG_VERSION"), CHANGELOG))
+    VERSION.get_or_init(|| packaged_release_for(env!("CARGO_PKG_VERSION"), CHANGELOG, option_env!("FLOWIE_VERSION")))
+}
+
+fn packaged_release_for(cargo: &str, changelog: &str, embedded: Option<&str>) -> String {
+    if let Some(version) = embedded {
+        let valid = official_prerelease(version).is_some() || nightly_build(version).is_some();
+        if valid && version.split('-').next() == Some(cargo) {
+            return version.to_string();
+        }
+    }
+    release_for(cargo, changelog)
 }
 
 fn release_for(cargo: &str, changelog: &str) -> String {
@@ -82,6 +166,35 @@ mod tests {
         assert_eq!(compare_semver("1.2.3", "1.2.3-rc.2"), Some(Ordering::Greater));
         assert_eq!(compare_semver("1.2.3-rc.2", "1.2.3-rc.1"), Some(Ordering::Greater));
         assert_eq!(compare_semver("1.2.3-rc.10", "1.2.3-rc.2"), Some(Ordering::Greater));
+    }
+
+    #[test]
+    fn nightly_run_order_is_numeric_and_does_not_roll_back() {
+        let old = nightly_build("1.4.0-nightly.20270102.10.1").unwrap();
+        let rerun_older = nightly_build("1.4.0-nightly.20270103.2.10").unwrap();
+        let retry = nightly_build("1.4.0-nightly.20270102.10.2").unwrap();
+        let next = nightly_build("1.4.0-nightly.20270103.11.1").unwrap();
+        assert!(!rerun_older.newer_than(old));
+        assert!(!old.newer_than(old));
+        assert!(retry.newer_than(old));
+        assert!(next.newer_than(retry));
+        assert!(!nightly_build("1.3.0-nightly.20270103.12.1").unwrap().newer_than(next));
+        assert!(nightly_build("1.4.0-nightly.20270103.01.1").is_none());
+        assert!(nightly_build("1.4.0-nightly.20270229.1.1").is_none());
+        assert!(nightly_build("1.4.0-nightly.20280229.1.1").is_some());
+        assert_eq!(official_prerelease("1.4.1"), Some(false));
+        assert_eq!(official_prerelease("1.4.1-rc.10"), Some(true));
+        assert_eq!(official_prerelease("1.4.1-beta.1"), None);
+        assert_eq!(official_prerelease("1.4.0-nightly.20270102.10.1"), None);
+    }
+
+    #[test]
+    fn exact_packaged_nightly_version_overrides_stable_changelog() {
+        let md = "## [1.3.0] - x\n- final\n";
+        let version = "1.3.0-nightly.20270102.2.1";
+        assert_eq!(packaged_release_for("1.3.0", md, Some(version)), version);
+        assert_eq!(packaged_release_for("1.3.0", md, Some("1.3.1-nightly.20270102.2.1")), "1.3.0");
+        assert_eq!(packaged_release_for("1.3.0", md, Some("1.3.0-test.ffff")), "1.3.0");
     }
 
     #[test]

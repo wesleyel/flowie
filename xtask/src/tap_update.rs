@@ -7,10 +7,11 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 
 use crate::checksum::find_sha256_in_sums;
-use crate::TempDirGuard;
+use crate::{SemVer, TempDirGuard};
 
 /// Updates `Casks/<cask>.rb` in `$FLOWIE_TAP_REPO` from `SHA256SUMS.txt` and pushes to `main`.
 pub fn run(version: &str, sums_file: &Path, cask: &str) -> Result<()> {
+    let incoming = validate_cask_channel(version, cask)?;
     let tap_repo =
         std::env::var("FLOWIE_TAP_REPO").ok().filter(|s| !s.is_empty()).context("FLOWIE_TAP_REPO is not set (expected owner/repo)")?;
     let gh_token = std::env::var("GH_TOKEN").ok().filter(|s| !s.is_empty()).context("GH_TOKEN is not set")?;
@@ -34,6 +35,10 @@ pub fn run(version: &str, sums_file: &Path, cask: &str) -> Result<()> {
     }
 
     let old_text = fs::read_to_string(&cask_path).with_context(|| format!("reading {}", cask_path.display()))?;
+    let current = cask_version(&old_text)?;
+    if incoming < current {
+        bail!("refusing to downgrade {cask} from {current} to {incoming}; migrate the cask explicitly");
+    }
     let new_text = render_updated_cask(&old_text, version, &sha_arm64, &sha_x64)?;
     if new_text == old_text {
         println!("{cask} is already at {version} ({sha_arm64} / {sha_x64})");
@@ -71,6 +76,22 @@ pub fn run(version: &str, sums_file: &Path, cask: &str) -> Result<()> {
         }
     }
     bail!("could not push {cask}");
+}
+
+fn validate_cask_channel(version: &str, cask: &str) -> Result<SemVer> {
+    let parsed = SemVer::parse(version)?;
+    if parsed.to_string() != version {
+        bail!("expected canonical version X.Y.Z or X.Y.Z-rc.N, got {version}");
+    }
+    if cask == "flowie" && parsed.rc.is_some() {
+        bail!("refusing to publish a prerelease to the Stable flowie cask; use flowie@rc");
+    }
+    Ok(parsed)
+}
+
+fn cask_version(text: &str) -> Result<SemVer> {
+    let version = text.lines().find_map(|line| line.strip_prefix("  version \"")?.strip_suffix('"')).context("missing version stanza")?;
+    SemVer::parse(version)
 }
 
 /// Rewrites `arch`, `version`, `sha256`, and `url` stanzas in a Homebrew Cask file for dual-arch DMGs.
@@ -161,6 +182,19 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_cask_rejects_prereleases_and_noncanonical_versions() {
+        assert!(validate_cask_channel("1.4.0-rc.1", "flowie").is_err());
+        assert!(validate_cask_channel("1.04.0", "flowie").is_err());
+        assert!(validate_cask_channel("1.4.0-rc.01", "flowie@rc").is_err());
+        assert!(validate_cask_channel("1.4.0-rc.1", "flowie@rc").is_ok());
+        assert!(validate_cask_channel("1.4.0", "flowie").is_ok());
+        assert!(validate_cask_channel("1.4.0", "flowie@rc").is_ok());
+        let current = cask_version("cask \"flowie@rc\" do\n  version \"1.4.0-rc.10\"\nend").unwrap();
+        assert!(validate_cask_channel("1.4.0-rc.2", "flowie@rc").unwrap() < current);
+        assert!(validate_cask_channel("1.4.0", "flowie@rc").unwrap() > current);
+    }
 
     #[test]
     fn converts_legacy_universal_cask_and_updates_dual_arch_cask() {

@@ -540,8 +540,10 @@
       "updates": {
         "auto_check": "自动检查更新",
         "auto_check_hint": "启动时在后台静默检查是否有新版本。",
-        "prereleases": "接收候选版（-rc）更新",
-        "prereleases_hint": "在正式版发布前提前接收候选测试版本提示。",
+        "prereleases": "RC 候选版渠道",
+        "prereleases_hint": "接收候选版和正式版。两个预览渠道均关闭时仅接收正式版；切回正式版不会降级。",
+        "nightly": "Nightly 每日构建渠道",
+        "nightly_hint": "主分支的实验性构建。请先备份；Nightly 与其他渠道之间需手动安装兼容版本。",
         "status": "软件更新",
         "check_now": "检查更新",
         "checking": "正在检查更新…",

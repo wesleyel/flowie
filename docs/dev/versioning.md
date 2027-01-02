@@ -1,6 +1,6 @@
 # Versioning and Compatibility
 
-Releases follow [Semantic Versioning](https://semver.org/) (`X.Y.Z`, with `-rc.N` candidates), and every stored or network format has its own version.
+Releases follow [Semantic Versioning](https://semver.org/) (`X.Y.Z`, with `-rc.N` candidates), and every stored or network format has its own version. Nightly uses a separate main-branch build identity, not a release tag.
 
 ## Version inventory
 
@@ -15,10 +15,11 @@ Releases follow [Semantic Versioning](https://semver.org/) (`X.Y.Z`, with `-rc.N
 
 ## Release rules
 
-- **Patch**: fixes only. No database, package or wire format change; no MCP break.
+- **Patch**: fixes only. No database, package or wire format change; no MCP break. A verified stable patch/hotfix may release directly without an RC; forward-port security fixes to active RC/main.
 - **Minor**: features, and at most one database format step. An additive migration keeps `min_reader`, so older builds keep working (every write updates only the columns it knows, via `ON CONFLICT … DO UPDATE`); a non-additive one raises it, and older builds refuse the database.
 - **Major**: breaking changes only.
-- **Release candidates**: the database format is frozen at `rc.1`. Released `formats/v*.sql` snapshots and migrations are never edited. `cargo xtask check-formats` (in CI and releases) enforces this and rejects row-replacing writes (`INSERT OR REPLACE`).
+- **Release candidates**: RC is the sole prerelease channel; it may contain new features for a planned minor/major release as well as fixes and test feedback (patch RCs remain fixes-only). No separate Beta phase or required RC before a tested Stable patch. The database format is frozen at `rc.1`. Released `formats/v*.sql` snapshots and migrations are never edited. `cargo xtask check-formats` (in CI and releases) enforces this and rejects row-replacing writes (`INSERT OR REPLACE`).
+- **Nightly**: experimental main builds with UTC date and monotonically ordered CI run/attempt; do not assign a public `v*` release tag. The schema may advance ahead of published builds. Until compatible lineage is established, back up and manually switch to/from Nightly with a proven compatible version or isolated test data. Nightly-to-Nightly only advances to newer runs with a nondecreasing core version.
 - **Changelogs**: each RC lists changes since the previous RC; the final release sums them up.
 
 ## Database format upgrades

@@ -1,0 +1,164 @@
+name: Distribution CI
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/distribution-ci.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/devops/distribution/**'
+      - 'scripts/devops/release/channels.py'
+      - 'scripts/devops/shared/linux-deps.sh'
+      - 'assets/windows/**'
+      - 'assets/linux/**'
+      - 'xtask/src/package.rs'
+      - 'xtask/src/checksum.rs'
+      - 'crates/flowie-app/src/services/updater/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/distribution-ci.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/devops/distribution/**'
+      - 'scripts/devops/release/channels.py'
+      - 'scripts/devops/shared/linux-deps.sh'
+      - 'assets/windows/**'
+      - 'assets/linux/**'
+      - 'xtask/src/package.rs'
+      - 'xtask/src/checksum.rs'
+      - 'crates/flowie-app/src/services/updater/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published desktop tag, vX.Y.Z or vX.Y.Z-rc.N'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Published desktop tag'
+        required: true
+        type: string
+
+# No environment, write permissions, personal token, signing key or publishing step.
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    name: Offline distribution contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/devops/distribution/fixtures.sh
+
+  prepare:
+    name: Verify published assets and generate dry-run manifests
+    needs: fixtures
+    # workflow_call inherits the release caller's push event and tag ref.
+    # Fork PRs and ordinary main pushes never run the download or native jobs.
+    if: >-
+      github.repository == 'wesleyel/flowie' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.tag == github.ref_name))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      channel: ${{ steps.release.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check release provenance, checksums, architecture and archive layout
+        id: release
+        env:
+          # Untrusted workflow inputs are passed only as data, never shell syntax.
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/devops/distribution/prepare.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distribution-candidates
+          path: ${{ runner.temp }}/distribution/
+          if-no-files-found: error
+          retention-days: 7
+
+  homebrew:
+    name: Homebrew cask lifecycle (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest
+          - arch: x64
+            runner: macos-15-intel
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution-candidates
+          path: ${{ runner.temp }}/distribution
+      - name: Parse dual-architecture casks and install/uninstall via a local tap
+        run: bash scripts/devops/distribution/homebrew.sh
+
+  windows:
+    name: Windows manifest and installer lifecycle
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution-candidates
+          path: ${{ runner.temp }}/distribution
+      - name: Validate stable WinGet metadata and exercise installer/uninstaller
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/devops/distribution/windows.ps1
+
+  linux:
+    name: Linux tarball/AppImage and staged AUR layout
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution-candidates
+          path: ${{ runner.temp }}/distribution
+      - name: Install existing Linux runtime/build dependencies
+        run: bash scripts/devops/shared/linux-deps.sh
+      - name: Smoke-test the attested packages and make an unprivileged AUR package tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/devops/distribution/linux.sh

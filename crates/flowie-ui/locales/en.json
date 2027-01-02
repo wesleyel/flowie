@@ -576,8 +576,10 @@
       "updates": {
         "auto_check": "Check automatically",
         "auto_check_hint": "Check for new versions in the background on launch.",
-        "prereleases": "Include release candidates",
-        "prereleases_hint": "Receive pre-release (-rc) update prompts before final release.",
+        "prereleases": "Release candidate (RC) channel",
+        "prereleases_hint": "Get release candidates and Stable releases. Turn off both preview channels for Stable only. Returning to Stable never downgrades.",
+        "nightly": "Nightly update channel",
+        "nightly_hint": "Experimental main builds. Back up first; switching between Nightly and another channel requires a compatible manual installation.",
         "status": "Software update",
         "check_now": "Check for updates",
         "checking": "Checking for updates…",

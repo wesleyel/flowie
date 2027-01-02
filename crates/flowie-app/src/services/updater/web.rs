@@ -16,7 +16,7 @@ pub async fn fetch_latest_release(
 ) -> Result<Option<UpdateRelease>, String> {
     let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_else(|| "https://flowie.org".to_string());
     // Reload the existing rolling Web preview; do not promise a desktop RC or Nightly build.
-    let urls = manifest_filenames(UpdateChannel::Stable).into_iter().flat_map(|filename| {
+    let urls = manifest_filenames(UpdateChannel::Stable).iter().copied().flat_map(|filename| {
         [format!("{}/updates/{filename}", origin.trim_end_matches('/')), format!("https://media.flowie.org/updates/{filename}")]
     });
 

@@ -67,7 +67,8 @@ pub fn fetch_latest_release(
     let candidates: Vec<String> = match override_url {
         Some(url) => vec![url],
         None => manifest_filenames(channel)
-            .into_iter()
+            .iter()
+            .copied()
             .flat_map(|filename| [format!("{R2_BASE}/{filename}"), format!("{SITE_BASE}/{filename}")])
             .collect(),
     };

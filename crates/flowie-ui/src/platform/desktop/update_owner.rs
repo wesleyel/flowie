@@ -17,16 +17,14 @@ pub(super) fn package_managed() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    if exe.with_file_name("flowie.package-managed").is_file() {
-        return true;
-    }
     #[cfg(target_os = "macos")]
     {
-        if homebrew_owns_app(&exe) {
-            return true;
-        }
+        exe.with_file_name("flowie.package-managed").is_file() || homebrew_owns_app(&exe)
     }
-    false
+    #[cfg(not(target_os = "macos"))]
+    {
+        exe.with_file_name("flowie.package-managed").is_file()
+    }
 }
 
 #[cfg(target_os = "macos")]

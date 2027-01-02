@@ -42,7 +42,7 @@ There are four font roles:
 | `heading` | Page titles and outline headings (H1–H3), in bold | The `content` font |
 | `mono` | Code blocks and inline code | The platform monospace font |
 
-A user setting overrides the theme, which overrides the default. Defaults use only fonts the machine already has, and Chinese comes from the system's own fallback (PingFang SC, Microsoft YaHei):
+A user setting overrides the theme, which overrides the default. Native text defaults use installed fonts and system fallback (for example PingFang SC or Microsoft YaHei); the browser uses registered bundled fonts:
 
 | Platform | Text | Code |
 |---|---|---|
@@ -51,9 +51,11 @@ A user setting overrides the theme, which overrides the default. Defaults use on
 | Linux | The first installed family in [`linux_fonts`](../../crates/flowie-ui/src/ui/theme/typography.rs) | Likewise |
 | Web | IBM Plex Sans (bundled) | Liberation Mono (bundled) |
 
-Linux needs that list because GPUI matches family names exactly there: aliases such as `monospace` find nothing and fall back to one regular face. Family names are interned to keep `Theme` copyable. iOS has no font pickers except the heading face (`HeadingFace`: system, serif or rounded).
+Linux needs that list because GPUI matches family names exactly there: aliases such as `monospace` find nothing and fall back to one regular face. Family names are interned to keep `Theme` copyable. iOS uses a curated heading face (`HeadingFace`: system, serif or rounded), the system monospace face, and a separate formula font choice. It does not enumerate arbitrary installed families.
 
-On Web, use the [bundled fonts](../../web/src/fonts.ts). Plex bold is available at startup; italics and Liberation Mono arrive later. The [font picker](../../crates/flowie-app/src/settings/appearance.rs) refreshes its list and preserves the highlighted family by name rather than index. The list reflects registered fonts, not every font installed on the device.
+On Web, use the [bundled fonts](../../web/src/fonts.ts). Plex bold is available at startup; italics and Liberation Mono arrive later. The [font picker](../../crates/flowie-app/src/settings/appearance.rs) refreshes its list and preserves the highlighted family by name rather than index. Desktop enumerates GPUI local and registered families; Web lists registered fonts, not every OS-installed font.
+
+**Code fonts.** Choose only a resolved regular face with positive, practically equal printable ASCII advances and nonzero direct glyphs. This does not promise equal-width Unicode cells: CJK and fallback glyphs can occupy different widths. A pre-existing unverified code choice is retained, labelled and resettable; cached capabilities refresh with deferred browser fonts.
 
 Sizes come from two bases, and everything else is a ratio of one of them:
 
@@ -135,6 +137,7 @@ Problems (an unknown token, a bad color, a missing `extends` target) skip that e
 | `fonts.ui`, `fonts.content`, `fonts.heading`, `fonts.mono` | Family names; empty means the theme's or platform's (for `heading`, then the content font) |
 | `fonts.ui_size`, `fonts.content_size` | Base sizes in px; 0 means the default |
 | `themes` | User theme files, as above |
+| `math_font` | Local, independent formula renderer preference (see [formula typography](formula-fonts.md)) |
 
 ## Settings pages
 
@@ -157,37 +160,9 @@ To add a setting, add a row to the right group; to add a tab, add it to `nav_sec
 Some [breadcrumb separators](../../crates/flowie-ui/src/components/outline/header.rs), [footer labels](../../crates/flowie-ui/src/components/outline/footer.rs) and [keycaps](../../crates/flowie-ui/src/components/controls.rs) still use literal dimensions. Check both ends of the type scales before changing them. Keep paint, wrapping and hit testing in step; compare the same outline and selection in both Paper themes.
 
 
-### Formula fonts
+## Formula fonts
 
-Settings → Editor → Formula font controls only formula typography.
-**KaTeX Classic** is the default, and **STIX Two Math (Experimental)** uses a
-pinned open-font asset and math layout backend. On Windows, **Cambria Math**
-is offered only when Flowie verifies a locally installed compatible face.
-Flowie does not distribute or download Cambria Math. Unsupported formulas fall back
-as a whole to Classic; raw LaTeX, editor source ranges, and synced documents
-are unchanged. This is a per-device preference persisted in desktop settings
-and browser localStorage using `math_font` IDs `katex_classic`,
-`stix_two_math` and `cambria_math`. Missing or unknown IDs default to Classic.
-A saved but unavailable Cambria choice resolves to Classic without rewriting
-the preference. Existing interface, content, heading and code fonts are
-independent. Desktop family pickers enumerate GPUI's local and registered
-fonts; the browser enumerates its registered fonts only, not OS-installed
-fonts. Code choices require a resolved regular face with positive, practically
-equal printable ASCII advances and nonzero direct glyphs. This is not a
-guarantee of uniform Unicode cells: CJK may use double-width cells and
-fallback glyphs. A pre-existing unverified code choice is retained, labelled
-and resettable; the cached capabilities are refreshed with deferred browser
-fonts. Formula choices are limited to supported math layout backends, not
-arbitrary installed fonts.
-
-The resolved per-page theme carries the requested choice into rich parsing,
-folded and editing rows, math previews, footer snippets and the height map.
-Changing the choice invalidates the measured row geometry; the actual resolved
-math layout supplies both measurement and paint. Formula rows (including
-Classic inline math) are predicted using the same segmented layout as their
-rendered geometry instead of measuring literal LaTeX text. Other text stays
-on the existing fast predictor; the height map reuses measured/predicted rows
-for an unchanged content revision and typography and keeps its idle refinement
-budget for large outlines. The live Settings preview uses
-the same formula renderer. About includes the bundled STIX font's SIL OFL 1.1
-notice, and the Web bundle includes its full license in third-party notices.
+Desktop and Web expose the formula typeface under **Settings → Editor → Formula font**;
+iOS uses **Settings → Appearance → Formula Font**. This is independent of ordinary
+text and code fonts. For supported choices, persistence, fallback and renderer tests,
+see [Formula typography](formula-fonts.md).

@@ -356,6 +356,10 @@ fn deserialize_math_font<'de, D: serde::Deserializer<'de>>(deserializer: D) -> R
     Ok(value.as_str().map(MathFontChoice::from_id).unwrap_or_default())
 }
 
+fn is_classic_math_font(font: &MathFontChoice) -> bool {
+    *font == MathFontChoice::Classic
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -403,7 +407,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub math_align: MathAlign,
     /// A local rendering preference; never written to the outline document.
-    #[serde(default, deserialize_with = "deserialize_math_font")]
+    /// Omit the default to keep rewrites of older settings files unchanged.
+    #[serde(default, deserialize_with = "deserialize_math_font", skip_serializing_if = "is_classic_math_font")]
     pub math_font: MathFontChoice,
     #[serde(default)]
     pub sidebar_open: bool,
@@ -941,10 +946,15 @@ mod tests {
     #[test]
     fn math_font_preference_defaults_round_trips_and_preserves_other_fields() {
         assert_eq!(AppConfig::from_json_str("{}").unwrap().math_font, MathFontChoice::Classic);
+        assert_eq!(AppConfig::from_json_str(r#"{"math_font":"katex_classic"}"#).unwrap().math_font, MathFontChoice::Classic);
         for font in MathFontChoice::ALL {
             let cfg = AppConfig { math_font: font, ..AppConfig::default() };
             let json = serde_json::to_value(&cfg).unwrap();
-            assert_eq!(json["math_font"], font.id());
+            if font == MathFontChoice::Classic {
+                assert!(json.get("math_font").is_none());
+            } else {
+                assert_eq!(json["math_font"], font.id());
+            }
             let restored = AppConfig::from_json_str(&json.to_string()).unwrap();
             assert_eq!(restored.math_font, font);
             assert_eq!(restored.theme_options(gpui::WindowAppearance::Light, None).math_font, font);

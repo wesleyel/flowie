@@ -37,8 +37,8 @@ fn font_label(family: &str) -> SharedString {
 /// outliers first, then punctuation and the remaining characters.
 fn fixed_ascii_advances(mut measure: impl FnMut(char) -> Option<f32>) -> bool {
     let Some(cell) = measure('0').filter(|width| width.is_finite() && *width > 0.0) else { return false };
-    "iWm "
-        .chars()
+    ['i', 'W', 'm', ' ']
+        .into_iter()
         .chain(' '..='~')
         .all(|ch| measure(ch).is_some_and(|width| width.is_finite() && width > 0.0 && (width - cell).abs() <= 0.25))
 }

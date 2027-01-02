@@ -105,12 +105,13 @@ pub fn math_preview(
     );
     let axis = if props.above { MotionAxis::YDown } else { MotionAxis::YUp };
     let formula = props.layout.map(|layout| {
-        div()
-            .id("math-preview-formula")
-            .w(m.formula.width)
-            .h(m.formula.height)
-            .overflow_x_scroll()
-            .child(mathglyph::math(props.source, false).font_size(px(m.font_size)).color(theme.colors.text).with_layout(Ok(layout)))
+        div().id("math-preview-formula").w(m.formula.width).h(m.formula.height).overflow_x_scroll().child(
+            mathglyph::math(props.source, false)
+                .font_choice(theme.math_font)
+                .font_size(px(m.font_size))
+                .color(theme.colors.text)
+                .with_layout(Ok(layout)),
+        )
     });
     let fault = props.fault.map(|text| {
         h_flex()

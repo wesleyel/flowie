@@ -67,6 +67,79 @@ pub fn font_bytes(name: &str) -> Option<Cow<'static, [u8]>> {
     ratex_katex_fonts::ttf_bytes(name)
 }
 
+/// Per-device formula typeface choice. This affects only the math layout
+/// backend, not the notebook source or surrounding UI/content/code fonts.
+/// Persist the stable serialised IDs rather than font filenames.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum MathFontChoice {
+    #[serde(rename = "stix_two_math")]
+    Stix,
+    #[serde(rename = "cambria_math")]
+    CambriaMath,
+    #[default]
+    #[serde(rename = "katex_classic", other)]
+    Classic,
+}
+
+impl MathFontChoice {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Stix, Self::CambriaMath];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Classic => "katex_classic",
+            Self::Stix => "stix_two_math",
+            Self::CambriaMath => "cambria_math",
+        }
+    }
+
+    /// Safe migration for missing/unknown stored values and future fonts.
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "stix_two_math" => Self::Stix,
+            "cambria_math" => Self::CambriaMath,
+            _ => Self::Classic,
+        }
+    }
+
+    /// A process-local render identity that changes whenever the pinned font
+    /// bytes or layout policy changes. Host layout/image caches should include
+    /// the requested choice so an unsupported STIX formula cannot hide a change.
+    pub fn revision_id(self) -> &'static str {
+        match self {
+            Self::Classic => "katex-classic-ratex-0.1.16",
+            Self::Stix => {
+                #[cfg(feature = "experimental-stix")]
+                if let Some(revision) = stix::revision_for(self) {
+                    return revision;
+                }
+                "stix-2.13-b171-math-layout-v2"
+            }
+            Self::CambriaMath => {
+                #[cfg(all(target_os = "windows", feature = "experimental-stix"))]
+                if let Some(revision) = stix::revision_for(self) {
+                    return revision;
+                }
+                "cambria-math-unavailable"
+            }
+        }
+    }
+
+    pub fn available(self) -> bool {
+        match self {
+            Self::Classic => true,
+            Self::Stix => cfg!(feature = "experimental-stix"),
+            Self::CambriaMath => {
+                #[cfg(all(target_os = "windows", feature = "experimental-stix"))]
+                {
+                    stix::revision_for(self).is_some()
+                }
+                #[cfg(not(all(target_os = "windows", feature = "experimental-stix")))]
+                false
+            }
+        }
+    }
+}
+
 /// A laid-out formula in `em` units (multiply by font size for pixels).
 ///
 /// The coordinate origin is at the top-left corner and the baseline sits at `height`.
@@ -79,9 +152,16 @@ pub struct MathLayout {
     /// Descent below the baseline in `em`.
     pub depth: f32,
     items: Vec<DisplayItem>,
+    font_choice: MathFontChoice,
 }
 
 impl MathLayout {
+    /// Actual resolved typeface. An unsupported STIX request reports Classic
+    /// because its whole formula was laid out with the original KaTeX metrics.
+    pub fn font_choice(&self) -> MathFontChoice {
+        self.font_choice
+    }
+
     /// Total vertical height (`height + depth`) in `em`.
     pub fn total_height(&self) -> f32 {
         self.height + self.depth
@@ -245,12 +325,42 @@ pub fn layout(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
     result
 }
 
+/// Strict layout with an explicit typeface. Existing layout() remains Classic.
+/// STIX fallback is whole-formula, and an unavailable optional feature degrades
+/// gracefully to Classic rather than making old documents unreadable.
+pub fn layout_with_font(source: &str, display: bool, choice: MathFontChoice) -> Result<Arc<MathLayout>, String> {
+    #[cfg(feature = "experimental-stix")]
+    if choice != MathFontChoice::Classic {
+        return stix::layout_open_type(source, display, choice).map(|out| out.layout);
+    }
+    let _ = choice;
+    layout(source, display)
+}
+
+/// Tolerant layout with an explicit user preference. Unsupported and partially
+/// typed STIX requests reuse the original recovery path, diagnostics and rich
+/// red-fragment rendering instead of mixing incompatible font geometry.
+pub fn layout_tolerant_with_font(source: &str, display: bool, error_color: &str, choice: MathFontChoice) -> Result<TolerantLayout, String> {
+    #[cfg(feature = "experimental-stix")]
+    if choice != MathFontChoice::Classic {
+        return stix::layout_open_type_tolerant(source, display, error_color, choice).map(|out| out.result);
+    }
+    let _ = choice;
+    layout_tolerant(source, display, error_color)
+}
+
 pub(crate) fn layout_nodes(nodes: &[ratex_parser::ParseNode], display: bool) -> Result<Arc<MathLayout>, String> {
     let options = ratex_layout::LayoutOptions { style: if display { MathStyle::Display } else { MathStyle::Text }, ..Default::default() };
     let root = ratex_layout::layout(nodes, &options);
     ratex_layout::validate_layout(&root)?;
     let list = ratex_layout::to_display_list(&root);
-    Ok(Arc::new(MathLayout { width: list.width as f32, height: list.height as f32, depth: list.depth as f32, items: list.items }))
+    Ok(Arc::new(MathLayout {
+        width: list.width as f32,
+        height: list.height as f32,
+        depth: list.depth as f32,
+        items: list.items,
+        font_choice: MathFontChoice::Classic,
+    }))
 }
 
 pub(crate) fn layout_uncached(source: &str, display: bool) -> Result<Arc<MathLayout>, String> {
@@ -378,6 +488,9 @@ pub fn katex_has_m_glyph(font: &str) -> bool {
 /// assert!(!outline.is_empty());
 /// ```
 pub fn katex_glyph_outline(font: &str, char_code: u32) -> Option<Arc<Vec<PathCommand>>> {
+    if glyph_address_is_index(font) {
+        return None;
+    }
     let lookup = (font, char_code);
     if let Some(hit) = lock_unpoisoned(outline_cache()).get_cloned(&lookup as &dyn GlyphLookup) {
         return hit;
@@ -400,6 +513,36 @@ fn katex_glyph_outline_uncached(font: &str, char_code: u32) -> Option<Arc<Vec<Pa
     Some(Arc::new(sink.0))
 }
 
+/// Whether a display face uses a real glyph index instead of a Unicode scalar.
+pub fn glyph_address_is_index(font: &str) -> bool {
+    // Never reinterpret an index-addressed face as Unicode, even on a host
+    // where that face is unavailable (including a stale local face revision).
+    font == "STIXTwoMath-2.13b171-gid" || font.starts_with("CambriaMath-local-")
+}
+
+/// Resolve the face-specific glyph address from a display item. KaTeX addresses
+/// are Unicode characters; the opt-in STIX face tag addresses actual glyph IDs.
+pub fn glyph_outline(font: &str, code: u32) -> Option<Arc<Vec<PathCommand>>> {
+    if glyph_address_is_index(font) {
+        #[cfg(feature = "experimental-stix")]
+        {
+            return stix::outline_gid(font, code);
+        }
+        #[cfg(not(feature = "experimental-stix"))]
+        {
+            return None;
+        }
+    }
+    katex_glyph_outline(font, code)
+}
+
+#[cfg(feature = "experimental-stix")]
+mod stix;
+#[cfg(all(target_os = "windows", feature = "experimental-stix"))]
+mod windows_math;
+#[cfg(feature = "experimental-stix")]
+pub use stix::{layout_stix, layout_stix_tolerant, StixLayout, StixTolerantLayout, STIX_FONT_BYTES, STIX_FONT_LICENSE, STIX_GLYPH_FACE};
+
 #[cfg(any(feature = "gpui", test))]
 mod face_style;
 mod raster;
@@ -419,6 +562,74 @@ pub use gpui_support::{load_fonts, paint};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_choice_preserves_the_classic_default_and_unknown_ids() {
+        use serde::de::{
+            value::{Error, StrDeserializer},
+            Deserialize,
+        };
+        assert_eq!(MathFontChoice::default(), MathFontChoice::Classic);
+        assert_eq!(MathFontChoice::Classic.id(), "katex_classic");
+        assert_eq!(MathFontChoice::Stix.id(), "stix_two_math");
+        for choice in MathFontChoice::ALL {
+            let decoded = MathFontChoice::deserialize(StrDeserializer::<Error>::new(choice.id())).unwrap();
+            assert_eq!(decoded, choice);
+        }
+        assert_eq!(MathFontChoice::from_id("future_font"), MathFontChoice::Classic);
+        assert_eq!(MathFontChoice::deserialize(StrDeserializer::<Error>::new("future_font")).unwrap(), MathFontChoice::Classic);
+        let a = layout("x^2", false).unwrap();
+        let b = layout_with_font("x^2", false, MathFontChoice::Classic).unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(b.font_choice(), MathFontChoice::Classic);
+    }
+
+    #[test]
+    fn unavailable_cambria_request_uses_whole_classic_and_never_reinterprets_gid() {
+        let choice = MathFontChoice::CambriaMath;
+        assert_eq!(choice.id(), "cambria_math");
+        assert_eq!(MathFontChoice::from_id(choice.id()), choice);
+        #[cfg(not(all(target_os = "windows", feature = "experimental-stix")))]
+        assert!(!choice.available());
+        if !choice.available() {
+            let source = r"\frac{x}{y}";
+            let classic = layout(source, true).unwrap();
+            let selected = layout_with_font(source, true, choice).unwrap();
+            assert_eq!(selected.font_choice(), MathFontChoice::Classic);
+            assert_eq!(selected.width, classic.width);
+            let selected = layout_tolerant_with_font(r"\frac{x}{", true, "#dc2626", choice).unwrap();
+            let classic = layout_tolerant(r"\frac{x}{", true, "#dc2626").unwrap();
+            assert_eq!(selected.status, classic.status);
+            assert_eq!(selected.diagnostics, classic.diagnostics);
+            assert_eq!(selected.layout.font_choice(), MathFontChoice::Classic);
+        }
+        let stale = "CambriaMath-local-stale-invalid";
+        assert!(glyph_address_is_index(stale));
+        assert!(glyph_outline(stale, 'x' as u32).is_none());
+        assert!(katex_glyph_outline(stale, 'x' as u32).is_none());
+    }
+
+    #[test]
+    fn requested_and_resolved_font_differ_only_on_whole_formula_fallback() {
+        let src = r"\frac{x}{y}";
+        let a = layout_with_font(src, false, MathFontChoice::Classic).unwrap();
+        let b = layout_with_font(src, false, MathFontChoice::Stix).unwrap();
+        if MathFontChoice::Stix.available() {
+            assert_ne!(b.font_choice(), a.font_choice());
+            assert!(!Arc::ptr_eq(&a, &b));
+            let hit = layout_tolerant_with_font(src, false, "#dc2626", MathFontChoice::Stix).unwrap();
+            assert!(Arc::ptr_eq(&b, &hit.layout));
+            let unsupported = layout_with_font(r"x+\text{中文}", false, MathFontChoice::Stix).unwrap();
+            assert_eq!(unsupported.font_choice(), MathFontChoice::Classic);
+            assert!(Arc::ptr_eq(&unsupported, &layout(r"x+\text{中文}", false).unwrap()));
+        } else {
+            assert!(Arc::ptr_eq(&a, &b));
+            assert_eq!(b.font_choice(), MathFontChoice::Classic);
+        }
+        let broken = layout_tolerant_with_font(r"\frac{1}{", false, "#dc2626", MathFontChoice::Stix).unwrap();
+        assert_eq!(broken.layout.font_choice(), MathFontChoice::Classic);
+        assert!(broken.has_repairs());
+    }
 
     #[test]
     fn layout_basic_formulas() {

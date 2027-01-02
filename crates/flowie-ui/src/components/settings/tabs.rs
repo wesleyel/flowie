@@ -15,7 +15,7 @@ use super::{
     SettingsPaneWidth, Switch, SyncConflictIntent, SyncConflictView, SyncStatusView, ThemeGallery, ThemePick, ThemeSample,
 };
 use crate::components::{Button, Choice, IconButton, Segment, Segmented, Select, Stepper, TextField};
-use crate::config::{ContentWidth, FontRole, LineSpacing, MathAlign, ThemeMode};
+use crate::config::{ContentWidth, FontRole, LineSpacing, MathAlign, MathFontChoice, ThemeMode};
 use crate::ui::styled::{h_flex, v_flex};
 use crate::ui::theme::ActiveTheme;
 
@@ -148,6 +148,14 @@ pub enum AboutTabIntent {
     CheckOrViewUpdates,
     WriteFeedback,
     OpenGitHub,
+    CopyMathFontLicense,
+}
+
+/// An optional bundled third-party font notice.
+pub struct AboutFontNoticeProps {
+    pub label: SharedString,
+    pub hint: SharedString,
+    pub copy_label: SharedString,
 }
 
 /// Pure view-model projection for the About settings tab.
@@ -159,6 +167,7 @@ pub struct AboutTabProps<'a> {
     pub bullets_value: AnyElement,
     pub updates: Option<AboutUpdatesProps>,
     pub contact: AboutContactProps,
+    pub font_notice: Option<AboutFontNoticeProps>,
     pub scroll: &'a ScrollHandle,
 }
 
@@ -215,6 +224,7 @@ impl AboutTabProps<'_> {
         });
 
         let on_feedback = emit.clone();
+        let on_license = emit.clone();
         let on_github = emit;
         let contact = SettingsGroup::new()
             .title(self.contact.title)
@@ -236,6 +246,18 @@ impl AboutTabProps<'_> {
             sections.push(updates.into_any_element());
         }
         sections.push(contact.into_any_element());
+        if let Some(notice) = self.font_notice {
+            sections.push(
+                SettingsGroup::new()
+                    .child(
+                        SettingRow::new(notice.label).description(notice.hint).control(
+                            Button::secondary("copy-math-font-license", notice.copy_label)
+                                .on_click(move |_, window, cx| on_license(AboutTabIntent::CopyMathFontLicense, window, cx)),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
         settings_tab_body("about", self.scroll, &theme, sections)
     }
 }
@@ -423,8 +445,12 @@ pub enum EditorTabIntent {
     SetContentWidth(ContentWidth),
     SetLineSpacing(LineSpacing),
     SetMathAlign(MathAlign),
+    SetMathFont(MathFontChoice),
     ToggleTypewriterMode,
 }
+
+/// A representative physics equation exercising actual glyphs, scripts and fraction geometry.
+const MATH_FONT_PREVIEW: &str = r"\rho=\frac{m}{V},\quad v^2-v_0^2=2as";
 
 /// Pure view-model projection for the Editor settings tab.
 pub struct EditorTabProps<'a> {
@@ -450,6 +476,11 @@ pub struct EditorTabProps<'a> {
     pub math_align_hint: SharedString,
     pub math_align: MathAlign,
     pub math_align_options: Vec<(MathAlign, SharedString)>,
+    pub math_font_label: SharedString,
+    pub math_font_hint: SharedString,
+    pub math_font: MathFontChoice,
+    pub math_font_choices: Vec<Choice>,
+    pub math_font_preview_label: SharedString,
     pub scroll: &'a ScrollHandle,
 }
 
@@ -505,11 +536,52 @@ impl EditorTabProps<'_> {
                 .on_click(move |_, window, cx| on_pick(EditorTabIntent::SetMathAlign(a), window, cx))
         }));
 
+        let on_font_toggle = emit.clone();
+        let on_font_dismiss = emit.clone();
+        let on_font_select = emit.clone();
+        let font_picker = Select::new("math-font", self.math_font.id())
+            .choices(self.math_font_choices)
+            .open(self.open_select == Some("math-font"))
+            .menu_width(px(280. * k))
+            .on_toggle(move |window, cx| on_font_toggle(EditorTabIntent::ToggleSelect("math-font"), window, cx))
+            .on_dismiss(move |window, cx| on_font_dismiss(EditorTabIntent::DismissSelect, window, cx))
+            .on_select(move |val, window, cx| {
+                on_font_select(EditorTabIntent::SetMathFont(MathFontChoice::from_id(val.as_ref())), window, cx)
+            });
+        // This is the real formula renderer, not a text imitation. The setting
+        // preview changes immediately and exercises the same fallback policy.
+        let preview = v_flex()
+            .gap_1()
+            .child(div().text_size(theme.font_size.caption).text_color(theme.colors.muted).child(self.math_font_preview_label))
+            .child(
+                div()
+                    .id("math-font-preview")
+                    .debug_selector(|| "math-font-preview".into())
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .items_center()
+                    .p_2()
+                    .rounded(theme.radius.md)
+                    .bg(theme.colors.control_fill)
+                    .child(
+                        mathglyph::math(MATH_FONT_PREVIEW, false)
+                            .font_choice(self.math_font)
+                            .font_size(px(theme.content.body.size * 1.25))
+                            .color(theme.colors.text),
+                    ),
+            );
         let layout = SettingsGroup::new()
             .title(self.layout_group_title)
             .child(SettingRow::new(self.width_label).description(self.width_hint).control(widths))
             .child(SettingRow::new(self.line_spacing_label).description(self.line_spacing_hint).control(spacings))
-            .child(SettingRow::new(self.math_align_label).description(self.math_align_hint).control(math_aligns));
+            .child(SettingRow::new(self.math_align_label).description(self.math_align_hint).control(math_aligns))
+            .child(
+                SettingRow::new(self.math_font_label)
+                    .description(self.math_font_hint)
+                    .stacked()
+                    .control(v_flex().w_full().gap_2().child(font_picker).child(preview)),
+            );
 
         settings_tab_body("editor", self.scroll, &theme, [writing.into_any_element(), layout.into_any_element()])
     }
@@ -1066,6 +1138,14 @@ mod tests {
         assert_eq!(swatch_columns(390., 18. / 13.), 2);
         assert_eq!(swatch_columns(720., 1.), 3);
         assert_eq!(swatch_columns(1280., 1.), 4);
+    }
+
+    #[test]
+    fn formula_preview_exercises_available_font_backends() {
+        for choice in MathFontChoice::ALL {
+            let expected = if choice.available() { choice } else { MathFontChoice::Classic };
+            assert_eq!(mathglyph::layout_with_font(MATH_FONT_PREVIEW, false, choice).unwrap().font_choice(), expected);
+        }
     }
 
     #[test]

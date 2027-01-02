@@ -238,6 +238,15 @@
         "wide": "较宽",
         "relaxed": "宽松"
       },
+      "math_font": {
+        "label": "公式字体",
+        "hint": "仅调整公式的显示。STIX Two Math 为实验性选项；Cambria Math 仅在 Windows 本机存在且通过验证时可用。不支持的公式会完整回退到 KaTeX Classic。",
+        "classic": "KaTeX Classic",
+        "stix": "STIX Two Math（实验性）",
+        "cambria": "Cambria Math（Windows · 本机安装）",
+        "unavailable": "本设备无法使用已保存的字体 {font}。暂时使用 KaTeX Classic，不更改已保存的偏好。",
+        "preview": "公式实时预览"
+      },
       "math_align": {
         "label": "独立公式对齐",
         "hint": "独立 $$…$$ 公式的水平对齐方式。",
@@ -367,7 +376,10 @@
           "hint": "页面标题和各级标题，默认跟随大纲字体。"
         },
         "mono": {
-          "label": "代码字体"
+          "label": "代码字体",
+          "hint": "仅列出可打印 ASCII 字符等宽且已通过验证的字体。其他字符可能占用更宽的字符格或使用回退字体。",
+          "unverified": "当前字体 · 未通过等宽验证",
+          "unverified_hint": "当前字体尚未通过等宽验证。可保留、重置为默认字体，或改用已验证的代码字体。"
         },
         "default": "默认",
         "system": "系统",
@@ -553,6 +565,12 @@
         "installing": "正在安装更新…",
         "failed": "检查更新失败：{error}",
         "view": "查看更新…"
+      },
+      "math_font_license": {
+        "label": "第三方字体许可",
+        "hint": "STIX Two Math 采用 SIL 开放字体许可证 1.1。",
+        "copy": "复制许可证",
+        "copied": "已复制字体许可证。"
       },
       "feedback_hint": "通过邮件报告问题或提出建议。",
       "write": "写邮件…",

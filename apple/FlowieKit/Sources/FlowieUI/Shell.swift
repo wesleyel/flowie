@@ -1933,6 +1933,43 @@ struct RecentlyDeletedSheet: View {
     }
 }
 
+/// A real, locally rendered sample from the currently selected formula backend.
+private struct MathFontPreview: View {
+    let choice: MathFontChoice
+    @Environment(\.displayScale) private var scale
+
+    private let source = #"\int_0^1 x^2\,dx=\frac{1}{3}"#
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(NSLocalizedString("Formula Font Preview", comment: "Preview of the selected formula typography"))
+                .font(.caption)
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+            if let result = layoutMathWithFont(source: source, display: true, font: choice) {
+                let picture = MathAttachment.picture(
+                    math: .init(resolved: result, requestedFont: choice, display: true, raw: source),
+                    font: .preferredFont(forTextStyle: .body),
+                    foreground: FlowieTheme.text,
+                    scale: scale
+                )
+                Image(uiImage: picture.image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: picture.size.width, maxHeight: picture.size.height)
+                    .accessibilityLabel(Text(verbatim: source))
+                    .frame(maxWidth: .infinity)
+            } else {
+                Text(verbatim: source)
+                    .font(.body.monospaced())
+            }
+            Text(NSLocalizedString("Unsupported formulas use Classic automatically. This setting stays on this device.", comment: "Experimental formula font fallback and local preference explanation"))
+                .font(.caption)
+                .foregroundStyle(Color(uiColor: FlowieTheme.muted))
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: OutlineStore
     let showsSelfHosted: Bool
@@ -2085,6 +2122,20 @@ struct SettingsView: View {
                     }
                     .onChange(of: headingFace) { _, face in HeadingFace.current = face }
                     .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    Picker(NSLocalizedString("Formula Font", comment: "Settings row: the math typeface"), selection: Binding(
+                        get: { mathFontChoiceId(choice: store.mathFontChoice) },
+                        set: { store.setMathFontChoice(mathFontChoiceFromId(id: $0)) }
+                    )) {
+                        Text(NSLocalizedString("Classic (KaTeX)", comment: "Default formula font"))
+                            .tag(mathFontChoiceId(choice: .classic))
+                        Text(NSLocalizedString("STIX Two Math (Experimental)", comment: "Experimental formula font"))
+                            .tag(mathFontChoiceId(choice: .stix))
+                    }
+                    .listRowBackground(Color(uiColor: FlowieTheme.surface))
+
+                    MathFontPreview(choice: store.mathFontChoice)
+                        .listRowBackground(Color(uiColor: FlowieTheme.surface))
                 }
                 Section {
                     LabeledContent(NSLocalizedString("Version", comment: "Settings row"), value: version)

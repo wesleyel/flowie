@@ -155,3 +155,39 @@ To add a setting, add a row to the right group; to add a tab, add it to `nav_sec
 ## Checking fixed sizes
 
 Some [breadcrumb separators](../../crates/flowie-ui/src/components/outline/header.rs), [footer labels](../../crates/flowie-ui/src/components/outline/footer.rs) and [keycaps](../../crates/flowie-ui/src/components/controls.rs) still use literal dimensions. Check both ends of the type scales before changing them. Keep paint, wrapping and hit testing in step; compare the same outline and selection in both Paper themes.
+
+
+### Formula fonts
+
+Settings → Editor → Formula font controls only formula typography.
+**KaTeX Classic** is the default, and **STIX Two Math (Experimental)** uses a
+pinned open-font asset and math layout backend. On Windows, **Cambria Math**
+is offered only when Flowie verifies a locally installed compatible face.
+Flowie does not distribute or download Cambria Math. Unsupported formulas fall back
+as a whole to Classic; raw LaTeX, editor source ranges, and synced documents
+are unchanged. This is a per-device preference persisted in desktop settings
+and browser localStorage using `math_font` IDs `katex_classic`,
+`stix_two_math` and `cambria_math`. Missing or unknown IDs default to Classic.
+A saved but unavailable Cambria choice resolves to Classic without rewriting
+the preference. Existing interface, content, heading and code fonts are
+independent. Desktop family pickers enumerate GPUI's local and registered
+fonts; the browser enumerates its registered fonts only, not OS-installed
+fonts. Code choices require a resolved regular face with positive, practically
+equal printable ASCII advances and nonzero direct glyphs. This is not a
+guarantee of uniform Unicode cells: CJK may use double-width cells and
+fallback glyphs. A pre-existing unverified code choice is retained, labelled
+and resettable; the cached capabilities are refreshed with deferred browser
+fonts. Formula choices are limited to supported math layout backends, not
+arbitrary installed fonts.
+
+The resolved per-page theme carries the requested choice into rich parsing,
+folded and editing rows, math previews, footer snippets and the height map.
+Changing the choice invalidates the measured row geometry; the actual resolved
+math layout supplies both measurement and paint. Formula rows (including
+Classic inline math) are predicted using the same segmented layout as their
+rendered geometry instead of measuring literal LaTeX text. Other text stays
+on the existing fast predictor; the height map reuses measured/predicted rows
+for an unchanged content revision and typography and keeps its idle refinement
+budget for large outlines. The live Settings preview uses
+the same formula renderer. About includes the bundled STIX font's SIL OFL 1.1
+notice, and the Web bundle includes its full license in third-party notices.

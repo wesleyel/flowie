@@ -59,7 +59,7 @@ extension RenderedText {
     /// The stored text with its markup's look, for the row being edited: laid out as `attributed`
     /// lays it out, with hidden syntax there but without width (`RowLayoutManager`), and syntax
     /// in sight faint.
-    @MainActor static func editable(_ stored: String, markup: EditedMarkup, base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3, maxWidth: CGFloat? = nil) -> NSAttributedString {
+    @MainActor static func editable(_ stored: String, markup: EditedMarkup, base: [NSAttributedString.Key: Any], font: UIFont, completed: Bool, scale: CGFloat = 3, maxWidth: CGFloat? = nil, mathFont: MathFontChoice = .classic) -> NSAttributedString {
         let out = NSMutableAttributedString(string: stored, attributes: base)
         for run in markup.runs where run.end > run.start {
             out.setAttributes(Self.attributes(of: run, shownAsText: true, base: base, font: font, completed: completed),
@@ -74,9 +74,9 @@ extension RenderedText {
             let source = text.substring(with: formula.source.nsRange)
             guard let run = markup.runs.first(where: { Int($0.start) <= span.location && span.location < Int($0.end) }) else { continue }
             var attributes = Self.attributes(of: run, shownAsText: false, base: base, font: font, completed: completed)
-            let picture = layoutMath(source: source, display: formula.display).map {
+            let picture = layoutMathWithFont(source: source, display: formula.display, font: mathFont).map {
                 MathAttachment.picture(
-                    math: MathItem(scene: $0, display: formula.display, raw: text.substring(with: span)),
+                    math: MathItem(resolved: $0, requestedFont: mathFont, display: formula.display, raw: text.substring(with: span)),
                     font: (attributes[.font] as? UIFont) ?? font,
                     foreground: (attributes[.foregroundColor] as? UIColor) ?? FlowieTheme.text,
                     scale: scale,

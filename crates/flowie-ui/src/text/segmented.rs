@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{
     fill, point, px, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId,
-    LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
+    IntoElement, LayoutId, Pixels, Point, ShapedLine, SharedString, Size, Style as LayoutStyle, TextAlign, TextRun, Window,
 };
 use mathglyph::MathLayout;
 
@@ -229,6 +229,37 @@ fn shape_tokens(text: &str, runs: &[TextRun], tokens: &[Token], font_size: Pixel
     out
 }
 
+/// Measure the same shaped tokens and resolved math boxes used by the actual
+/// segmented row. The height-map predictor uses this only for formula rows.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_formula_row(
+    pieces: &[Piece],
+    map: &EditMap,
+    raw_len: usize,
+    font: &Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    wrap_width: Pixels,
+    badge_size: Size<Pixels>,
+    window: &Window,
+) -> Pixels {
+    let items = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            Piece::Math { raw_range, source, layout, diagnostics, .. }
+                if !diagnostics.is_empty() || (layout.is_none() && !source.trim().is_empty()) =>
+            {
+                Some((raw_range.start, gpui::div().into_any_element()))
+            }
+            _ => None,
+        })
+        .collect();
+    let badges = Badges { size: badge_size, items };
+    let pre = build_pre_items(pieces, map, font, font_size, line_height, &badges, window);
+    // Alignment changes only x positions, not the wrapping or height.
+    SegmentedLayout::build(&pre, map, raw_len, font, font_size, line_height, MathAlign::Center, Some(wrap_width), window).size().height
+}
+
 fn build_pre_items(
     pieces: &[Piece],
     edit_map: &EditMap,
@@ -291,11 +322,11 @@ fn build_pre_items(
                 }
                 global_disp += text.len();
             }
-            Piece::Math { source, display, raw_range, layout, .. } => {
+            Piece::Math { source, display, raw_range, layout, font_choice, .. } => {
                 let laid = if layout.is_none() && source.trim().is_empty() {
                     Ok(None)
                 } else {
-                    let resolved = layout.clone().or_else(|| rich::layout_math(source, *display).ok());
+                    let resolved = layout.clone().or_else(|| rich::layout_math_with_font(source, *display, *font_choice).ok());
                     match resolved {
                         Some(l) => Ok(Some(l)),
                         None => Err({
@@ -1393,7 +1424,6 @@ impl Element for SegmentedText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::IntoElement as _;
 
     #[test]
     fn highlight_joins_text_slices_but_never_paints_across_a_formula() {
@@ -1521,6 +1551,46 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[gpui::test]
+    fn formula_height_prediction_matches_wrapped_render_for_both_fonts(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let raw = r"prefix $\frac{x}{y}$ suffix $$\int_0^1 x\,dx$$ final";
+        for choice in mathglyph::MathFontChoice::ALL {
+            let theme = crate::ui::theme::Theme { math_font: choice, ..crate::ui::theme::Theme::light() };
+            let font = gpui::font(theme.fonts.content);
+            let style = rich::Style {
+                theme: &theme,
+                font: font.clone(),
+                color: theme.colors.text,
+                completed: false,
+                highlights: &[],
+                code: false,
+                overdue_before: None,
+            };
+            let (pieces, map) = rich::build_display(raw, &style);
+            cx.update(|window, _| {
+                let (font_size, line_height) = (px(15.), px(24.));
+                let badge_size = gpui::size(px(18.), px(16.));
+                let pre = build_pre_items(&pieces, &map, &font, font_size, line_height, &Badges::default(), window);
+                for width in [px(70.), px(180.), px(480.)] {
+                    let rendered = SegmentedLayout::build(
+                        &pre,
+                        &map,
+                        raw.len(),
+                        &font,
+                        font_size,
+                        line_height,
+                        MathAlign::Center,
+                        Some(width),
+                        window,
+                    );
+                    let predicted = measure_formula_row(&pieces, &map, raw.len(), &font, font_size, line_height, width, badge_size, window);
+                    assert_eq!(predicted, rendered.size().height, "same metrics for {choice:?}, width {width:?}");
+                }
+            });
+        }
     }
 
     #[gpui::test]

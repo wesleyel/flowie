@@ -79,6 +79,14 @@ fn resolve_glyph(font: &str, char_code: u32, window: &Window) -> Option<GlyphSou
     if let Some(hit) = lock_unpoisoned(glyph_cache()).of(text_system).get_cloned(&lookup as &dyn GlyphLookup) {
         return hit;
     }
+    if crate::glyph_address_is_index(font) {
+        // An OpenType MATH display item addresses a concrete OpenType GID, not a Unicode
+        // scalar. Use the same cached vector outlines as the headless / UIKit scene.
+        // This also covers the unencoded MATH variants and assembly parts.
+        let resolved = crate::glyph_outline(font, char_code).map(GlyphSource::Outline);
+        lock_unpoisoned(glyph_cache()).of(text_system).insert(GlyphKey { font: font.into(), char_code }, resolved.clone());
+        return resolved;
+    }
     // GPUI asserts on control characters (newlines in a recovered multi-line fragment, `\char10`), so
     // they have no glyph.
     let ch = char::from_u32(char_code).filter(|c| !c.is_control());

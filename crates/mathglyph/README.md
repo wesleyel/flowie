@@ -86,3 +86,39 @@ Dual-licensed under either of:
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option.
+
+
+## Experimental STIX Two Math font choice
+
+The optional `experimental-stix` feature embeds the unmodified OFL-licensed
+STIX Two Math 2.13 b171 OTF. The ordinary `layout`, `layout_tolerant`, and
+`math` paths continue to use KaTeX. `layout_stix` and
+`layout_stix_tolerant` use the existing RaTeX AST but a bounded experimental
+OpenType MATH layout backend; callers can inspect the explicit whole-formula
+fallback reason. Unsupported or malformed formulas are not silently mixed
+with KaTeX geometry. The opt-in Flowie preference remains separate from
+notebook data; Classic is the default for existing installations.
+
+Use `layout_with_font(source, display, MathFontChoice::Stix)` or
+`layout_tolerant_with_font(source, display, error_color, choice)` and inspect
+`layout.font_choice()` for the resolved face. For native GPUI, call
+`math(source, display).font_choice(choice)` or pass the same pre-laid scene
+used for measurement. The requested choice belongs in host layout caches;
+a fallback scene still has Classic geometry.
+
+See [STIX-PROTOTYPE.md](STIX-PROTOTYPE.md) for the scope, font provenance,
+reproducible native GPUI example, real headless vector proof, tests and known
+limitations. This is not a production replacement.
+
+
+### Windows local Cambria Math
+
+The same optional backend can use an actual compatible Cambria Math
+installed in native Windows. No Microsoft font is bundled.
+MathFontChoice::CambriaMath is a stable preference ID but available()
+is only true after the Windows DirectWrite local-face and render-capability
+probe. Use layout_with_font to honor the choice; unsupported or unavailable
+faces fall back completely to Classic. Other platforms never load that
+face. The app keeps local font data process-local and does not serialize/
+embed it in notebooks, sharing, exports or FFI. See the Windows-local
+section of [STIX-PROTOTYPE.md](STIX-PROTOTYPE.md).

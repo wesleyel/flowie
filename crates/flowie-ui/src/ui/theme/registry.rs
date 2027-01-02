@@ -149,6 +149,7 @@ pub struct ThemeOptions<'a> {
     /// Interface and content sizes in px; 0 means the default.
     pub ui_size: u8,
     pub content_size: u8,
+    pub math_font: mathglyph::MathFontChoice,
 }
 
 /// The themes on offer: the built-ins plus the user's own.
@@ -342,6 +343,7 @@ impl ThemeRegistry {
             dark,
             colors,
             fonts,
+            math_font: opts.math_font,
             font_size: FontSizes::from_base(ui_size),
             content: ContentMetrics::from_base(content_size),
             radius: entry.radius,

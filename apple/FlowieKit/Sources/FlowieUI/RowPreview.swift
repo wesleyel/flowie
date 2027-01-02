@@ -13,10 +13,12 @@ final class RowPreviewController: UIViewController {
     /// Whether more rows than `limit` are under it.
     private let more: Bool
     private let width: CGFloat
+    private let mathFont: MathFontChoice
 
     /// `page`: the bullet's own page; `width`: the outline's.
-    init(row: RowView, page: [RowView], width: CGFloat) {
+    init(row: RowView, page: [RowView], width: CGFloat, mathFont: MathFontChoice) {
         self.row = row
+        self.mathFont = mathFont
         self.width = min(width - 48, 380)
         below = Array(page.prefix(Self.limit))
         more = page.count > Self.limit
@@ -73,7 +75,8 @@ final class RowPreviewController: UIViewController {
         }
         // Read as a whole: VoiceOver users get the rows on the page itself.
         view.isAccessibilityElement = true
-        view.accessibilityLabel = ([title.attributedText?.string ?? ""] + below.map { RenderedText($0.text).string }).joined(separator: ", ")
+        view.accessibilityLabel = ([RenderedText(row.text, code: row.kind == "code", mathFont: mathFont).accessibleString]
+                                   + below.map { RenderedText($0.text, code: $0.kind == "code", mathFont: mathFont).accessibleString }).joined(separator: ", ")
 
         let fitted = view.systemLayoutSizeFitting(
             CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
@@ -85,7 +88,7 @@ final class RowPreviewController: UIViewController {
     private func text(_ row: RowView, font: UIFont) -> NSAttributedString {
         let color: UIColor = row.completed ? FlowieTheme.faint : FlowieTheme.text
         let code = row.kind == "code"
-        return RenderedText(row.text, code: code).attributed(base: [.font: font, .foregroundColor: color], font: font, completed: row.completed)
+        return RenderedText(row.text, code: code, mathFont: mathFont).attributed(base: [.font: font, .foregroundColor: color], font: font, completed: row.completed)
     }
 }
 #endif

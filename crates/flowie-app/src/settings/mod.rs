@@ -79,6 +79,8 @@ pub struct SettingsPage {
     font_scroll: ScrollHandle,
     /// Installed font families, read when a picker first opens.
     font_names: Option<std::rc::Rc<Vec<gpui::SharedString>>>,
+    /// Actual fixed-width capability of the current platform font collection.
+    mono_font_capabilities: HashMap<gpui::SharedString, bool>,
     labels: HashMap<&'static str, Entity<SelectableText>>,
     updater: Option<Entity<UpdateService>>,
     updater_sub: Option<gpui::Subscription>,
@@ -404,6 +406,7 @@ impl SettingsPage {
             font_cursor: None,
             font_scroll: ScrollHandle::new(),
             font_names: None,
+            mono_font_capabilities: HashMap::new(),
             labels: HashMap::new(),
             updater: None,
             updater_sub: None,

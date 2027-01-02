@@ -10,7 +10,7 @@ use gpui::{
     fill, point, px, size, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, StrikethroughStyle, TextRun,
     UnderlineStyle, Window,
 };
-use mathglyph::MathLayout;
+use mathglyph::{MathFontChoice, MathLayout};
 use outlinemd::markup::{self, find_highlights, Kind};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -24,7 +24,16 @@ pub const MATH_ERROR_COLOR: &str = "#dc2626";
 
 /// Lay out `src` for display while returning full repair status and parser diagnostics.
 pub fn layout_math_tolerant(src: &str, display: bool) -> Result<mathglyph::TolerantLayout, String> {
-    mathglyph::layout_tolerant(src, display, MATH_ERROR_COLOR)
+    layout_math_tolerant_with_font(src, display, MathFontChoice::Classic)
+}
+
+/// Preserve the requested choice even if mathglyph falls back for the whole formula.
+pub fn layout_math_tolerant_with_font(src: &str, display: bool, choice: MathFontChoice) -> Result<mathglyph::TolerantLayout, String> {
+    mathglyph::layout_tolerant_with_font(src, display, MATH_ERROR_COLOR, choice)
+}
+
+pub fn layout_math_with_font(src: &str, display: bool, choice: MathFontChoice) -> Result<Arc<MathLayout>, String> {
+    layout_math_tolerant_with_font(src, display, choice).map(|t| t.layout)
 }
 
 /// Lay out `src` for display. Malformed LaTeX is rendered in place with its broken fragments
@@ -62,6 +71,8 @@ pub enum Piece {
         display: bool,
         raw_range: Range<usize>,
         layout: Option<Arc<MathLayout>>,
+        /// Requested font, even when the resolved layout uses Classic fallback.
+        font_choice: MathFontChoice,
         diagnostics: Arc<[mathglyph::RepairDiagnostic]>,
     },
 }
@@ -188,7 +199,7 @@ impl<'a> Builder<'a> {
         self.push(math.range.start..math.source.start, &marker, None, mark_bg, None);
         let source = &self.raw[math.source.clone()];
         let mut at = 0;
-        for bad in math_faults(source, math.display) {
+        for bad in math_faults(source, math.display, self.style.theme.math_font) {
             if bad.start >= at {
                 self.push(math.source.start + at..math.source.start + bad.start, template, None, mark_bg, None);
                 self.push(math.source.start + bad.start..math.source.start + bad.end, &wrong, None, mark_bg, None);
@@ -350,7 +361,7 @@ struct Folding {
 }
 
 impl Folding {
-    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode) -> Folding {
+    fn new(raw: &str, spans: &[markup::Span], mode: FoldMode, choice: Option<MathFontChoice>) -> Folding {
         let mut f = Folding {
             hidden: Vec::new(),
             hidden_markers: Vec::new(),
@@ -384,7 +395,7 @@ impl Folding {
                     f.revealed_math.push(RevealedMath { range: span.range.clone(), source: source.clone(), display: *display });
                     continue;
                 }
-                if let Ok(tol) = layout_math_tolerant(src, *display) {
+                if let Some(tol) = choice.and_then(|font| layout_math_tolerant_with_font(src, *display, font).ok()) {
                     f.math_layouts.push((span.range.start, tol));
                 }
                 f.hidden.push(span.range.clone());
@@ -435,8 +446,8 @@ impl Folding {
 
 /// The parts of a formula LaTeX can't read, in order. A missing piece is marked on the character
 /// before the gap.
-fn math_faults(source: &str, display: bool) -> Vec<Range<usize>> {
-    let Ok(laid) = layout_math_tolerant(source, display) else { return std::iter::once(0..source.len()).collect() };
+fn math_faults(source: &str, display: bool, choice: MathFontChoice) -> Vec<Range<usize>> {
+    let Ok(laid) = layout_math_tolerant_with_font(source, display, choice) else { return std::iter::once(0..source.len()).collect() };
     let mut faults: Vec<Range<usize>> = laid
         .diagnostics
         .iter()
@@ -590,7 +601,7 @@ impl EditMap {
         if code {
             return EditMap { raw_len: raw.len(), segs: vec![(0, 0, raw.len())], ..EditMap::default() };
         }
-        Self::from_folding(raw, Folding::new(raw, &markup::parse_markup(raw).spans, mode))
+        Self::from_folding(raw, Folding::new(raw, &markup::parse_markup(raw).spans, mode, None))
     }
 
     fn from_folding(raw: &str, folding: Folding) -> EditMap {
@@ -925,7 +936,7 @@ pub fn build_display(raw: &str, style: &Style) -> (Vec<Piece>, EditMap) {
         return (build_runs(raw, false, true, None, Vec::new(), &[], &[], &[], style), EditMap::new(raw, true));
     }
     let parsed = markup::parse_markup(raw);
-    let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll);
+    let folding = Folding::new(raw, &parsed.spans, FoldMode::FoldAll, Some(style.theme.math_font));
     let pieces = build_runs(raw, false, true, None, parsed.runs, &folding.hidden, &folding.math_layouts, &[], style);
     let map = EditMap::from_folding(raw, folding);
     (pieces, map)
@@ -944,7 +955,7 @@ pub struct EditView {
 /// typed. `sel` marks the links a selection covers.
 pub fn build_edit(raw: &str, sel: &Range<usize>, reveal: Option<&Range<usize>>, style: &Style) -> EditView {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
-    let folding = Folding::new(raw, &parsed.spans, FoldMode::at(reveal));
+    let folding = Folding::new(raw, &parsed.spans, FoldMode::at(reveal), Some(style.theme.math_font));
     let math = folding.revealed_math.clone();
     let pieces = build_runs(raw, true, false, Some(sel), parsed.runs, &folding.hidden, &folding.math_layouts, &math, style);
     let map = if style.code { EditMap::new(raw, true) } else { EditMap::from_folding(raw, folding) };
@@ -962,7 +973,7 @@ pub fn build_edit(raw: &str, sel: &Range<usize>, reveal: Option<&Range<usize>>, 
 fn build_with(raw: &str, edit: bool, mode: FoldMode, style: &Style) -> Vec<Piece> {
     let parsed = if style.code { markup::Markup::default() } else { markup::parse_markup(raw) };
     // Display mode folds like an editor with no caret, so a click maps through `EditMap::folded`.
-    let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll });
+    let folding = Folding::new(raw, &parsed.spans, if edit { mode } else { FoldMode::FoldAll }, Some(style.theme.math_font));
     build_runs(raw, edit, !edit, None, parsed.runs, &folding.hidden, &folding.math_layouts, &[], style)
 }
 
@@ -1038,6 +1049,7 @@ fn build_runs(
                         display: *display,
                         raw_range: run.range,
                         layout: tol.map(|t| t.layout.clone()),
+                        font_choice: theme.math_font,
                         diagnostics: tol.map_or_else(|| Arc::from([]), |t| t.diagnostics.clone()),
                     });
                 } else {
@@ -1341,6 +1353,58 @@ mod tests {
         // A committed formula already in the primary cache is handed out as is.
         let committed = mathglyph::layout(r"\frac{a}{b}", false).unwrap();
         assert!(std::sync::Arc::ptr_eq(&committed, &layout_math(r"\frac{a}{b}", false).unwrap()));
+    }
+
+    #[test]
+    fn requested_math_font_is_consistent_for_folded_display_and_edit() {
+        let raw = r"prefix $\frac{x}{y}$ then $x+\text{中文}$";
+        let measure = |choice| {
+            let theme = Theme { math_font: choice, ..Theme::light() };
+            let style = Style {
+                theme: &theme,
+                font: gpui::font(theme.fonts.content),
+                color: theme.colors.text,
+                completed: false,
+                highlights: &[],
+                code: false,
+                overdue_before: None,
+            };
+            let (display, map) = build_display(raw, &style);
+            let edit = build_edit(raw, &(0..0), None, &style);
+            let layouts = |pieces: Vec<Piece>| {
+                pieces
+                    .into_iter()
+                    .filter_map(|piece| match piece {
+                        Piece::Math { layout: Some(layout), font_choice, .. } => {
+                            assert_eq!(font_choice, choice);
+                            Some(layout)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let rested = layouts(display);
+            let edited = layouts(edit.pieces);
+            assert_eq!(rested.len(), 2);
+            for (a, b) in rested.iter().zip(&edited) {
+                assert!(Arc::ptr_eq(a, b), "rest and edit must share the same math boxes");
+            }
+            assert_eq!(map.folded_math, edit.map.folded_math);
+            (rested, map)
+        };
+        let (classic, old_map) = measure(MathFontChoice::Classic);
+        let (stix, new_map) = measure(MathFontChoice::Stix);
+        assert_eq!(classic[0].font_choice(), MathFontChoice::Classic);
+        assert_eq!(stix[0].font_choice(), MathFontChoice::Stix);
+        assert_ne!(classic[0].width, stix[0].width);
+        assert_eq!(stix[1].font_choice(), MathFontChoice::Classic, "unsupported content must fall back as one formula");
+        // Requested font identities may cache separate Arcs, but whole-formula fallback
+        // must preserve the Classic scene geometry.
+        assert_eq!((classic[1].width, classic[1].height, classic[1].depth), (stix[1].width, stix[1].height, stix[1].depth));
+        assert_eq!(old_map.folded_math, new_map.folded_math);
+        assert_eq!(old_map.segs, new_map.segs, "font selection must not affect source offsets");
+        let (classic_again, _) = measure(MathFontChoice::Classic);
+        assert!(Arc::ptr_eq(&classic[0], &classic_again[0]));
     }
 
     #[test]

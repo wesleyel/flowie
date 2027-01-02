@@ -353,11 +353,12 @@ impl NodePage {
             .filter(|m| m.display)
             .map(|m| {
                 let source = &raw[m.source.clone()];
-                let layout = rich::layout_math_tolerant(source, true).ok().map(|laid| laid.layout);
+                let layout = rich::layout_math_tolerant_with_font(source, true, theme.math_font).ok().map(|laid| laid.layout);
                 let result = layout.map_or_else(
                     || div().into_any_element(),
                     |layout| {
                         mathglyph::math(source.to_string(), true)
+                            .font_choice(theme.math_font)
                             .font_size(px(font_size * rich::MATH_SCALE))
                             .color(color)
                             .with_layout(Ok(layout))
@@ -365,7 +366,7 @@ impl NodePage {
                     },
                 );
                 let fault = self
-                    .math_fault(source, true)
+                    .math_fault(source, true, theme.math_font)
                     .map(|text| div().text_size(theme.font_size.caption).text_color(theme.colors.danger).child(text).into_any_element());
                 outline_display_math_row(("edit-display-math", m.range.start), align, result, fault).into_any_element()
             })
@@ -378,9 +379,9 @@ impl NodePage {
     fn math_badges(&self, pieces: &[Piece], key: &'static str, id: NodeId, cx: &mut Context<Self>) -> Vec<(usize, AnyElement)> {
         let mut badges = Vec::new();
         for piece in pieces {
-            let Piece::Math { source, display, raw_range, layout, diagnostics } = piece else { continue };
+            let Piece::Math { source, display, raw_range, layout, diagnostics, font_choice } = piece else { continue };
             let hard_error = match layout {
-                None if !source.trim().is_empty() => rich::layout_math(source, *display).err().map(Into::into),
+                None if !source.trim().is_empty() => rich::layout_math_with_font(source, *display, *font_choice).err().map(Into::into),
                 _ => None,
             };
             let key = (key, id.as_usize() ^ raw_range.start);

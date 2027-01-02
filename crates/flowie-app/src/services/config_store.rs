@@ -155,7 +155,7 @@ impl ConfigStore {
     }
 
     fn emit_diff(&self, prev: &AppConfig, persist: bool, cx: &mut Context<Self>) {
-        let fonts = prev.fonts != self.config.fonts;
+        let fonts = prev.fonts != self.config.fonts || prev.math_font != self.config.math_font;
         let theme = prev.theme != self.config.theme
             || prev.accent != self.config.accent
             || prev.light_theme != self.config.light_theme
@@ -209,6 +209,29 @@ mod tests {
             *seen.borrow(),
             vec![ConfigEvent::Changed {
                 theme: false,
+                language: false,
+                bindings: false,
+                global_hotkey: false,
+                layout: true,
+                sync: false,
+                agent: false,
+                persist: true,
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn math_font_update_emits_theme_layout_and_persist_diff(cx: &mut gpui::TestAppContext) {
+        let store = cx.new(|_| ConfigStore::new(AppConfig::default()));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen_sub = seen.clone();
+        let _sub = cx.update(|cx| cx.subscribe(&store, move |_, ev: &ConfigEvent, _| seen_sub.borrow_mut().push(ev.clone())));
+        store.update(cx, |s, cx| s.update_mut(cx, |c| c.math_font = mathglyph::MathFontChoice::Stix));
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            vec![ConfigEvent::Changed {
+                theme: true,
                 language: false,
                 bindings: false,
                 global_hotkey: false,

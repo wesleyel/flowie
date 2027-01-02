@@ -304,6 +304,16 @@ jobs:
         with:
           tool: nextest
       - run: cargo nextest run --no-fail-fast --locked -p flowie-ui -p flowie-app -p flowie-core
+      - name: Probe installed Cambria Math or safe fallback
+        run: cargo test --locked -p mathglyph --lib --features experimental-stix windows_installed_cambria_capability_probe_or_safe_fallback -- --nocapture
+      - name: Render installed Cambria comparison as PNG pixels only
+        run: cargo run --locked -p mathglyph --example math_font_raster --features experimental-stix -- "${{ runner.temp }}/cambria-local-comparison"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cambria-local-raster-preview
+          path: ${{ runner.temp }}/cambria-local-comparison-*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   test-macos:
     name: Test (macOS platform & Apple FFI)
@@ -335,6 +345,9 @@ jobs:
       - name: Compile and run generated Swift FFI smoke (including math rule raster geometry)
         if: needs.lint.outputs.apple == 'true'
         run: sh scripts/apple/ffi-swift-smoke.sh
+      - name: Check FlowieKit Swift package and local preferences
+        if: needs.lint.outputs.apple == 'true'
+        run: sh scripts/apple/package-check.sh
 
   ci-pass:
     name: CI Pass

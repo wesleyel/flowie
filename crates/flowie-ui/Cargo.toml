@@ -20,7 +20,7 @@ test-support = []
 [dependencies]
 gpui.workspace = true
 outlinemd = { path = "../outlinemd", default-features = false }
-mathglyph = { workspace = true, features = ["gpui"] }
+mathglyph = { workspace = true, features = ["gpui", "experimental-stix"] }
 scrollmap = { workspace = true, features = ["gpui"] }
 unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }

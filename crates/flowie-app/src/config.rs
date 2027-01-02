@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command_schema::{BindingTarget, KeybindingRule, TriggerChord};
 use flowie_ui::config::{
-    effective_sidebar_width as ui_effective_sidebar_width, ContentWidth, FontConfig, LineSpacing, MathAlign, ThemeMode,
+    effective_sidebar_width as ui_effective_sidebar_width, ContentWidth, FontConfig, LineSpacing, MathAlign, MathFontChoice, ThemeMode,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform::{Os, PlatformHost};
@@ -349,6 +349,17 @@ pub enum StartupPage {
     Pinned(String),
 }
 
+/// Unknown future font IDs (or malformed values) fall back to Classic without
+/// discarding otherwise valid desktop/localStorage settings.
+fn deserialize_math_font<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<MathFontChoice, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_str().map(MathFontChoice::from_id).unwrap_or_default())
+}
+
+fn is_classic_math_font(font: &MathFontChoice) -> bool {
+    *font == MathFontChoice::Classic
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -395,6 +406,10 @@ pub struct AppConfig {
     pub line_spacing: LineSpacing,
     #[serde(default)]
     pub math_align: MathAlign,
+    /// A local rendering preference; never written to the outline document.
+    /// Omit the default to keep rewrites of older settings files unchanged.
+    #[serde(default, deserialize_with = "deserialize_math_font", skip_serializing_if = "is_classic_math_font")]
+    pub math_font: MathFontChoice,
     #[serde(default)]
     pub sidebar_open: bool,
     /// Outline sidebar width in unscaled pixels (`0` = [`flowie_ui::config::DEFAULT_SIDEBAR_WIDTH`]).
@@ -452,6 +467,7 @@ impl Default for AppConfig {
             content_width: ContentWidth::default(),
             line_spacing: LineSpacing::default(),
             math_align: MathAlign::default(),
+            math_font: MathFontChoice::default(),
             startup_page: StartupPage::Resume,
             sidebar_open: false,
             sidebar_width: 0,
@@ -640,6 +656,7 @@ impl AppConfig {
             mono_font: &self.fonts.mono,
             ui_size: self.fonts.ui_size,
             content_size: self.fonts.content_size,
+            math_font: self.math_font,
         }
     }
 
@@ -924,6 +941,31 @@ mod tests {
         assert_eq!(LineSpacing::Normal.line_h(), BASE_LINE_H);
         assert!(LineSpacing::Wide.line_h() > LineSpacing::Normal.line_h());
         assert!(LineSpacing::Relaxed.line_h() > LineSpacing::Wide.line_h());
+    }
+
+    #[test]
+    fn math_font_preference_defaults_round_trips_and_preserves_other_fields() {
+        assert_eq!(AppConfig::from_json_str("{}").unwrap().math_font, MathFontChoice::Classic);
+        assert_eq!(AppConfig::from_json_str(r#"{"math_font":"katex_classic"}"#).unwrap().math_font, MathFontChoice::Classic);
+        for font in MathFontChoice::ALL {
+            let cfg = AppConfig { math_font: font, ..AppConfig::default() };
+            let json = serde_json::to_value(&cfg).unwrap();
+            if font == MathFontChoice::Classic {
+                assert!(json.get("math_font").is_none());
+            } else {
+                assert_eq!(json["math_font"], font.id());
+            }
+            let restored = AppConfig::from_json_str(&json.to_string()).unwrap();
+            assert_eq!(restored.math_font, font);
+            assert_eq!(restored.theme_options(gpui::WindowAppearance::Light, None).math_font, font);
+        }
+        for invalid in [r#""future-math-font""#, "null", "123"] {
+            let raw = format!(r#"{{"math_font":{invalid},"language":"zh-CN","math_align":"left"}}"#);
+            let cfg = AppConfig::from_json_str(&raw).unwrap();
+            assert_eq!(cfg.math_font, MathFontChoice::Classic);
+            assert_eq!(cfg.language, "zh-CN");
+            assert_eq!(cfg.math_align, MathAlign::Left);
+        }
     }
 
     #[test]

@@ -33,6 +33,8 @@ public final class OutlineStore: ObservableObject {
     @Published public private(set) var readingMode: Bool
     /// Compact density (`15pt / 21pt` vs `17pt / 26pt` default, scaled with Dynamic Type).
     @Published public private(set) var compactDensity: Bool
+    /// Formula typography is a device-local appearance preference, never outline data.
+    @Published public private(set) var mathFontChoice: MathFontChoice
     /// Recently visited pages (most recent first, deduplicated, capped at `recentLimit`).
     @Published public private(set) var recentPages: [PageRef]
     public static let recentLimit = 12
@@ -68,6 +70,7 @@ public final class OutlineStore: ObservableObject {
         hideCompleted = outline.hideCompleted()
         readingMode = Self.defaults.bool(forKey: Self.readingModeKey)
         compactDensity = Self.defaults.bool(forKey: Self.compactDensityKey)
+        mathFontChoice = mathFontChoiceFromId(id: Self.defaults.string(forKey: Self.mathFontChoiceKey) ?? "")
         if let data = Self.defaults.data(forKey: Self.recentPagesKey),
            let decoded = try? JSONDecoder().decode([PageRef].self, from: data) {
             recentPages = Array(decoded.prefix(Self.recentLimit))
@@ -105,6 +108,7 @@ public final class OutlineStore: ObservableObject {
 
     static let readingModeKey = "readingMode"
     static let compactDensityKey = "compactDensity"
+    static let mathFontChoiceKey = "mathFontChoice"
     static let recentPagesKey = "recentPages"
     static let toolbarActionsKey = "toolbarActions"
     static let toolbarMenuActionsKey = "toolbarMenuActions"
@@ -308,6 +312,13 @@ public final class OutlineStore: ObservableObject {
         }
         readingMode = on
         Self.defaults.set(on, forKey: Self.readingModeKey)
+    }
+
+    /// Choose a math font for every renderer on this device without changing stored LaTeX.
+    public func setMathFontChoice(_ choice: MathFontChoice) {
+        guard mathFontChoice != choice else { return }
+        mathFontChoice = choice
+        Self.defaults.set(mathFontChoiceId(choice: choice), forKey: Self.mathFontChoiceKey)
     }
 
     /// Turn compact density on or off (`15pt / 21pt` vs `17pt / 26pt` default).

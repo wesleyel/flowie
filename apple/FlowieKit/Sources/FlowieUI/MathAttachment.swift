@@ -41,7 +41,7 @@ final class FormulaPicture: NSObject {
 enum MathAttachment {
     private static let cache = NSCache<NSString, UIImage>()
     // Change when the paint-only rendering policy changes; never reuse a differently rasterized image.
-    private static let rasterRevision = 1
+    private static let rasterRevision = 2
     /// How much bigger than the text a formula on its own shows.
     static let displayScale: CGFloat = 1.12
 
@@ -85,7 +85,11 @@ enum MathAttachment {
 
         let lightFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let darkFG = foreground.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
-        let key = "\(rasterRevision)|\(math.raw)|\(math.display ? 1 : 0)|\(Int(round(ptSize * 100)))|\(renderScale)|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))"
+        // Include the requested preference AND the actual backend revision. A whole-formula
+        // Classic fallback under STIX must not masquerade as STIX, and switching preferences
+        // must also change FormulaPicture equality so TextKit remeasures the attachment.
+        // Use the exact target size/scale (rounding to a bucket could move a snapped rule).
+        let key = "\(rasterRevision)|\(mathFontChoiceId(choice: math.requestedFont))|\(math.renderRevision)|\(math.display ? 1 : 0)|\(ptSize)|\(renderScale)|\(rgbaHex(lightFG))|\(rgbaHex(darkFG))|\(math.raw)"
 
         let dynamicImage: UIImage
         if let cached = cache.object(forKey: key as NSString) {

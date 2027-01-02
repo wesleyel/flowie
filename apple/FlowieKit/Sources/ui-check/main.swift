@@ -450,10 +450,28 @@ func checkRendering() throws {
     check(afterMathTag?.text == "#tag" && afterMathTag?.shown == 15..<19 && afterMathTag?.stored == (mathStored.utf16.count - 4)..<mathStored.utf16.count, "tag after math keeps exact UTF-16 shown/stored ranges")
     check(mathShown.storedOffset(4) == 4 && mathShown.storedOffset(5) == 15, "math attachment edges map to $...$ bounds")
     check(mathShown.storedOffset(10) == 20 && mathShown.storedOffset(11) == 22 && mathShown.storedOffset(14) == 25 && mathShown.storedOffset(15) == mathStored.utf16.count - 4, "storedOffset past math attachment stays exact")
+    let stixShown = RenderedText(mathStored, renderMath: true, mathFont: .stix)
+    check(stixShown.string == mathShown.string && stixShown.accessibleString == mathShown.accessibleString, "font selection preserves shown and accessible source")
+    for offset in 0...mathShown.string.utf16.count {
+        check(stixShown.storedOffset(offset) == mathShown.storedOffset(offset), "font selection preserves UTF-16 caret mapping")
+    }
+    let stixPiece = stixShown.piece(at: 4)?.math
+    check(stixPiece?.requestedFont == .stix && stixPiece?.resolvedFont == .stix, "rendered text selects STIX")
+    check(stixPiece?.scene != mathPiece?.math?.scene && stixPiece?.renderRevision != mathPiece?.math?.renderRevision, "font change replaces scene and render revision")
+    let unsupported = #"See $\text{中文}$ #tag"#
+    let fallbackClassic = RenderedText(unsupported, renderMath: true)
+    let fallbackStix = RenderedText(unsupported, renderMath: true, mathFont: .stix)
+    let classicItem = fallbackClassic.pieces.compactMap(\.math).first
+    let stixFallback = fallbackStix.pieces.compactMap(\.math).first
+    check(stixFallback?.requestedFont == .stix && stixFallback?.resolvedFont == .classic, "unsupported formula falls back as a whole")
+    check(stixFallback?.scene == classicItem?.scene && fallbackStix.accessibleString == fallbackClassic.accessibleString, "fallback preserves scene and accessible source")
+    check(stixFallback != classicItem, "requested font differentiates rendered attachment even when fallback scene is equal")
     let repairedMath = RenderedText(#"Broken $\sqrt{x$ and #tag"#, renderMath: true)
     check(repairedMath.hasMathAttachment && repairedMath.piece(at: repairedMath.string.utf16.count - 4)?.text == "#tag", "incomplete LaTeX renders tolerantly in place")
     let overNested = String(repeating: "{", count: 40) + "x" + String(repeating: "}", count: 40)
     let fallbackMath = RenderedText("Broken $\(overNested)$ and #tag", renderMath: true)
+    let stixHardLimit = RenderedText("Broken $\(overNested)$ and #tag", renderMath: true, mathFont: .stix)
+    check(!stixHardLimit.hasMathAttachment && stixHardLimit.string == fallbackMath.string, "STIX hard limit falls back to unchanged raw source")
     check(!fallbackMath.hasMathAttachment && fallbackMath.piece(at: fallbackMath.string.utf16.count - 4)?.text == "#tag", "hard-limit LaTeX falls back to raw source")
 
     // Thumbnails: at most 64pt high, the pixel size at 2×, and a placeholder of the same size
@@ -616,6 +634,28 @@ func checkReadingMode() throws {
     check(OutlineStore(outline: docs.outline).toolbarActions.isEmpty, "an empty toolbar stays empty rather than falling back to default")
     docs.resetToolbar()
     check(docs.toolbarActions == [.fold] && OutlineStore(outline: docs.outline).toolbarActions == [.fold] && !docs.isToolbarCustomized, "reset restores Fold alone")
+    // A separate outline containing LaTeX proves that changing the device preference
+    // doesn't write bullet text, alter the revision, or consume an undo step.
+    let fontOutline = Outline.inMemory()
+    let fontSource = #"See $\int_0^1 x^2\,dx$ #tag"#
+    _ = try fontOutline.create(parent: nil, index: 0, text: fontSource)
+    let fontStore = OutlineStore(outline: fontOutline)
+    check(fontStore.mathFontChoice == .classic, "math font defaults to Classic")
+    let beforeFontRevision = fontStore.revision
+    let beforeFontUndo = fontOutline.canUndo()
+    let beforeFontRows = try fontOutline.page(root: nil).map(\.text)
+    fontStore.setMathFontChoice(.stix)
+    check(fontStore.mathFontChoice == .stix && prefs.string(forKey: "mathFontChoice") == "stix_two_math", "STIX choice persisted locally")
+    check(OutlineStore(outline: fontOutline).mathFontChoice == .stix, "STIX restored on reopen")
+    let afterFontRows = try fontOutline.page(root: nil).map(\.text)
+    check(fontStore.revision == beforeFontRevision && beforeFontRows == [fontSource] && afterFontRows == beforeFontRows && fontOutline.canUndo() == beforeFontUndo, "font preference does not edit the outline")
+    fontStore.setMathFontChoice(.classic)
+    check(prefs.string(forKey: "mathFontChoice") == "katex_classic", "return to Classic persisted")
+    prefs.set("future-font", forKey: "mathFontChoice")
+    check(OutlineStore(outline: fontOutline).mathFontChoice == .classic, "unknown stored font safely falls back")
+    prefs.set("cambria_math", forKey: "mathFontChoice")
+    check(OutlineStore(outline: fontOutline).mathFontChoice == .classic, "Windows-only stored font safely falls back on Apple")
+    prefs.removeObject(forKey: "mathFontChoice")
     let home = docs.page(.home)
     check(!home.canFold && !home.hasDeepLevels, "an empty page can't fold")
     home.add("parent")

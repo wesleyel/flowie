@@ -3150,6 +3150,33 @@ fn a_formula_is_one_thing_until_the_caret_reaches_it_and_then_plain_text(cx: &mu
 }
 
 #[gpui::test]
+fn math_font_preference_preserves_raw_edit_and_document_revision(cx: &mut TestAppContext) {
+    let h = Harness::new(cx);
+    let raw = r"before $\frac{x}{y}$ after";
+    h.session.update(cx, |s, cx| {
+        s.ws.tree.set_text(h.a, raw);
+        s.commit_structure(None, None, None, false, false, cx);
+    });
+    h.edit(cx, Target::Text(h.a), 3..3);
+    let before = h.session.read_with(cx, |s, _| s.ws.tree.revision());
+    let config = h.page.read_with(cx, |p, _| p.config.clone());
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_font = mathglyph::MathFontChoice::Stix));
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| {
+        assert_eq!(p.math_font_choice, mathglyph::MathFontChoice::Stix);
+        assert_eq!(p.edit.as_ref().unwrap().sel, 3..3);
+        assert_eq!(p.edit.as_ref().unwrap().target, Target::Text(h.a));
+    });
+    h.session.read_with(cx, |s, _| {
+        assert_eq!(s.ws.tree.content(h.a).text, raw);
+        assert_eq!(s.ws.tree.revision(), before);
+    });
+    config.update(cx, |store, cx| store.update_mut(cx, |c| c.math_font = mathglyph::MathFontChoice::Classic));
+    cx.run_until_parked();
+    h.page.read_with(cx, |p, _| assert_eq!(p.math_font_choice, mathglyph::MathFontChoice::Classic));
+}
+
+#[gpui::test]
 fn segmented_multiline_and_display_math_vertical_navigation_and_heights(cx: &mut TestAppContext) {
     use flowie_ui::text::editor::EditLayout;
     use gpui::{px, size};

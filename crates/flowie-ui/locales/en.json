@@ -274,6 +274,15 @@
         "wide": "Wide",
         "relaxed": "Relaxed"
       },
+      "math_font": {
+        "label": "Formula font",
+        "hint": "Changes formula rendering only. STIX Two Math is experimental. Cambria Math is available only from a valid local Windows installation; unsupported formulas use KaTeX Classic.",
+        "classic": "KaTeX Classic",
+        "stix": "STIX Two Math (Experimental)",
+        "cambria": "Cambria Math (Windows · installed)",
+        "unavailable": "Your saved font {font} is unavailable on this device. Using KaTeX Classic without changing your saved preference.",
+        "preview": "Live formula preview"
+      },
       "math_align": {
         "label": "Display math alignment",
         "hint": "Horizontal alignment of standalone $$…$$ equations.",
@@ -403,7 +412,10 @@
           "hint": "Page titles and headings. Follows the outline font by default."
         },
         "mono": {
-          "label": "Code font"
+          "label": "Code font",
+          "hint": "Fonts with a verified equal width for printable ASCII. Other characters may use wider cells or fallback fonts.",
+          "unverified": "current · not verified monospaced",
+          "unverified_hint": "The current font is not verified monospaced. Keep it, reset to Default, or choose a verified code font."
         },
         "default": "Default",
         "system": "System",
@@ -589,6 +601,12 @@
         "installing": "Installing update…",
         "failed": "Update check failed: {error}",
         "view": "View Update…"
+      },
+      "math_font_license": {
+        "label": "Third-party font notice",
+        "hint": "STIX Two Math is distributed under the SIL Open Font License 1.1.",
+        "copy": "Copy license",
+        "copied": "Font license copied."
       },
       "feedback_hint": "Report a problem or suggest an idea by email.",
       "write": "Write Email…",

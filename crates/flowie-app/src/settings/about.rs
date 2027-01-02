@@ -9,7 +9,7 @@ use crate::services::updater::UpdateState;
 use crate::settings::SettingsPage;
 use flowie_ui::build_info::{running_version, UpdateChannel};
 use flowie_ui::components::settings::{
-    AboutContactProps, AboutTabIntent, AboutTabProps, AboutToggleRowProps, AboutUpdateAction, AboutUpdatesProps,
+    AboutContactProps, AboutFontNoticeProps, AboutTabIntent, AboutTabProps, AboutToggleRowProps, AboutUpdateAction, AboutUpdatesProps,
 };
 use flowie_ui::i18n::t;
 use flowie_ui::platform;
@@ -89,6 +89,11 @@ impl SettingsPage {
                 github_hint: t!("settings.about.github_hint").into(),
                 github_button_label: t!("settings.about.open").into(),
             },
+            font_notice: Some(AboutFontNoticeProps {
+                label: t!("settings.about.math_font_license.label").into(),
+                hint: t!("settings.about.math_font_license.hint").into(),
+                copy_label: t!("settings.about.math_font_license.copy").into(),
+            }),
             scroll: &self.scroll,
         }
         .paint(cx, move |intent, _, app| {
@@ -125,6 +130,10 @@ impl SettingsPage {
             }
             AboutTabIntent::WriteFeedback => {
                 cx.emit(PageEvent::Dispatch(BindingTarget::simple("app.feedback")));
+            }
+            AboutTabIntent::CopyMathFontLicense => {
+                platform::host(cx).write_clipboard(gpui::ClipboardItem::new_string(mathglyph::STIX_FONT_LICENSE.to_owned()), cx);
+                cx.emit(PageEvent::Toast(t!("settings.about.math_font_license.copied").to_string()));
             }
             AboutTabIntent::OpenGitHub => {
                 platform::host(cx).open_url(platform::REPOSITORY_URL, cx);

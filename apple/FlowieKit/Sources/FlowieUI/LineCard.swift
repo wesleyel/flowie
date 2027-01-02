@@ -304,7 +304,7 @@ final class LineCards {
 
     /// The text or the caret changed: the result of the formula at the caret, or nothing. A link's
     /// card stays only while the caret is in the link (`keepsItem`: the text didn't change).
-    func refresh(_ editor: BulletTextView, font: UIFont, keepsItem: Bool) {
+    func refresh(_ editor: BulletTextView, font: UIFont, keepsItem: Bool, mathFont: MathFontChoice) {
         guard !isEditing else { return }
         let caret = editor.selectedRange
         if keepsItem, case .item(let subject) = showing, caret.length == 0,
@@ -324,10 +324,10 @@ final class LineCards {
             return
         }
         let source = ((editor.text ?? "") as NSString).substring(with: formula.source.nsRange)
-        let scene = layoutMath(source: source, display: false)
+        let scene = layoutMathWithFont(source: source, display: false, font: mathFont)
         let faults = mathFaults(source: source, display: false)
         let picture = scene.map {
-            MathAttachment.picture(math: .init(scene: $0, display: false, raw: source), font: font.withSize(font.pointSize * MathAttachment.displayScale),
+            MathAttachment.picture(math: .init(resolved: $0, requestedFont: mathFont, display: false, raw: source), font: font.withSize(font.pointSize * MathAttachment.displayScale),
                                    foreground: FlowieTheme.text, scale: editor.traitCollection.displayScale,
                                    maxWidth: room().width - LineCardPlace.edge * 2 - LineCardView.inset * 2, minFit: 0.7)
         }

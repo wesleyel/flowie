@@ -123,12 +123,14 @@ struct RowMetrics: Equatable {
     var indent: CGFloat
     var displayScale: CGFloat
     var compact: Bool
+    var mathFontChoice: MathFontChoice
     var themeRevision: Int
     /// Rows deeper than this stop moving right, so the text keeps at least 55% of the width.
     var maxIndent: Int
 
-    init(width: CGFloat, traits: UITraitCollection, compact: Bool = false) {
+    init(width: CGFloat, traits: UITraitCollection, compact: Bool = false, mathFontChoice: MathFontChoice = .classic) {
         self.compact = compact
+        self.mathFontChoice = mathFontChoice
         self.displayScale = max(1, traits.displayScale)
         self.themeRevision = FlowieTheme.revision
         let body = UIFontMetrics(forTextStyle: .body)
@@ -168,7 +170,7 @@ struct RowMetrics: Equatable {
 
     /// Whether everything except `maxIndent` (which depends on width) is the same.
     func sameStyle(as other: RowMetrics) -> Bool {
-        compact == other.compact && themeRevision == other.themeRevision &&
+        compact == other.compact && mathFontChoice == other.mathFontChoice && themeRevision == other.themeRevision &&
         displayScale == other.displayScale &&
         font == other.font && lineHeight == other.lineHeight &&
         h1Font == other.h1Font && h2Font == other.h2Font && h3Font == other.h3Font &&
@@ -353,6 +355,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     private var headerRoom: CGFloat = 0
     private var headerWatch: AnyCancellable?
     private var densityWatch: AnyCancellable?
+    private var mathFontWatch: AnyCancellable?
     private var themeWatch: AnyCancellable?
     /// A grey line below the rows: how to open a bullet (new users, on Home), or how to start a
     /// day of the journal.
@@ -389,6 +392,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         self.page = page
         self.open = open
         self.search = search
+        self.metrics = RowMetrics(width: 390, traits: .current, compact: page.store.compactDensity, mathFontChoice: page.store.mathFontChoice)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -583,6 +587,9 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             DispatchQueue.main.async { self?.refreshGuides() }
         }
         densityWatch = page.store.$compactDensity.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.remeasure() }
+        }
+        mathFontWatch = page.store.$mathFontChoice.removeDuplicates().dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.remeasure() }
         }
         themeWatch = NotificationCenter.default.publisher(for: FlowieTheme.didChangeNotification)
@@ -828,17 +835,18 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
     public override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
         syncSafeAreaInsets()
-        let next = RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity)
+        let next = RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity, mathFontChoice: page.store.mathFontChoice)
         if metrics != next {
             remeasure(to: next)
         }
     }
 
-    /// The text size, density, width or width class changed: rows whose metrics changed are measured again.
+    /// The text size, density, math font, width or width class changed: rows whose metrics changed are measured again.
     private func remeasure(to next: RowMetrics? = nil) {
         guard isViewLoaded, dataSource != nil else { return }
         let old = metrics
-        let next = next ?? RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity)
+        let next = next ?? RowMetrics(width: effectiveColumnWidth, traits: traitCollection, compact: page.store.compactDensity, mathFontChoice: page.store.mathFontChoice)
+        let fontChanged = old.mathFontChoice != next.mathFontChoice
         metrics = next
         // Before the first layout no row is shown yet, so none was measured: reconfiguring them
         // all took 150 ms of opening a 20 000-row page.
@@ -865,7 +873,18 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
                 }
             }
         }
-        layoutPageHeader()
+        if fontChanged {
+            // Font choice changes widths/ascent/descent, not just paint. Rebuild the
+            // title/header and backlink attachments and invalidate measured row heights.
+            refreshPageHeader()
+            collectionView.collectionViewLayout.invalidateLayout()
+            if let editor = editingTextView {
+                editor.updateMathFontChoice(next.mathFontChoice)
+                if editor.markedTextRange == nil { refreshCard(editor, keepsItem: true) }
+            }
+        } else {
+            layoutPageHeader()
+        }
         layoutBacklinks()
     }
 
@@ -1560,7 +1579,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
         let width = view.bounds.width
         let page = self.page
         return UIContextMenuConfiguration(identifier: row.id as NSString, previewProvider: {
-            RowPreviewController(row: row, page: (try? page.store.outline.pageRows(root: row.id)) ?? [], width: width)
+            RowPreviewController(row: row, page: (try? page.store.outline.pageRows(root: row.id)) ?? [], width: width, mathFont: page.store.mathFontChoice)
         }) { [weak self] _ in
             self?.menu(for: row)
         }
@@ -2466,7 +2485,7 @@ public final class OutlinePageController: UIViewController, UICollectionViewDele
             cards.hide()
             return
         }
-        cards.refresh(editor, font: metrics.font(for: row.kind), keepsItem: keepsItem)
+        cards.refresh(editor, font: metrics.font(for: row.kind), keepsItem: keepsItem, mathFont: metrics.mathFontChoice)
     }
 
     /// The link, tag, mention or date at a place in the row being edited.
@@ -3304,6 +3323,9 @@ final class RowCell: UICollectionViewCell {
         codeCard.layer.borderColor = FlowieTheme.stroke.cgColor
         let attributes = metrics.textAttributes(kind: row.kind, completed: row.completed)
         if textView.isFirstResponder {
+            // Store the new preference even during an unfinished composition, so the
+            // next safe restyle uses it without resetting marked text or the caret.
+            textView.updateMathFontChoice(metrics.mathFontChoice)
             // Never under an unfinished composition (pinyin).
             if textView.markedTextRange == nil {
                 if rowChanged || !textView.text.utf8.elementsEqual(row.text.utf8) {
@@ -3327,7 +3349,7 @@ final class RowCell: UICollectionViewCell {
         let preview = row.note.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? ""
         hasNote = !preview.isEmpty
         note.attributedText = hasNote
-            ? RenderedText(preview).attributed(
+            ? RenderedText(preview, mathFont: metrics.mathFontChoice).attributed(
                 base: [.font: metrics.noteFont, .foregroundColor: row.completed ? FlowieTheme.faint : FlowieTheme.muted],
                 font: metrics.noteFont,
                 completed: row.completed
@@ -3414,7 +3436,7 @@ final class RowCell: UICollectionViewCell {
     // MARK: Stored and rendered text
 
     private func look(of row: RowView, _ metrics: RowMetrics) -> BulletTextView.Look {
-        BulletTextView.Look(base: metrics.textAttributes(kind: row.kind, completed: row.completed), font: metrics.font(for: row.kind), completed: row.completed)
+        BulletTextView.Look(base: metrics.textAttributes(kind: row.kind, completed: row.completed), font: metrics.font(for: row.kind), completed: row.completed, mathFontChoice: metrics.mathFontChoice)
     }
 
     /// The row is about to be edited: its text view takes the stored text, editable.
@@ -3445,7 +3467,7 @@ final class RowCell: UICollectionViewCell {
         }
         if showsStored || current != true {
             showsStored = false
-            let text = RenderedText(row.text, code: row.kind == "code")
+            let text = RenderedText(row.text, code: row.kind == "code", mathFont: metrics.mathFontChoice)
             rendered = text
             let trackedMathW = text.hasMathAttachment ? Int(innerWidth.rounded()) : 0
             renderedFor = (row.text, row.kind, row.completed, metrics, trackedMathW)
@@ -4144,6 +4166,13 @@ final class BulletTextView: UITextView {
         var base: [NSAttributedString.Key: Any]
         var font: UIFont
         var completed: Bool
+        var mathFontChoice: MathFontChoice = .classic
+    }
+
+    /// Record the preference without touching text storage; a marked (IME) composition
+    /// is restyled only once its next normal text/caret change can safely do so.
+    func updateMathFontChoice(_ choice: MathFontChoice) {
+        look?.mathFontChoice = choice
     }
 
     /// Syntax came into sight or left it, which can wrap the text differently.
@@ -4200,7 +4229,8 @@ final class BulletTextView: UITextView {
         let width = textContainer.size.width
         return RenderedText.editable(text ?? "", markup: found.markup, base: look.base, font: look.font, completed: look.completed,
                                      scale: traitCollection.displayScale > 0 ? traitCollection.displayScale : 3,
-                                     maxWidth: width > 0 && width < 10_000 ? width : nil)
+                                     maxWidth: width > 0 && width < 10_000 ? width : nil,
+                                     mathFont: look.mathFontChoice)
     }
 
     /// Take stored text to edit.
@@ -4634,6 +4664,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
 
     func configure(page: PageModel, metrics: RowMetrics, traits: UITraitCollection) {
         self.kind = page.kind
+        let fontChanged = headerMetrics?.mathFontChoice != metrics.mathFontChoice
         self.headerMetrics = metrics
         self.readOnly = page.isReadOnly
         let store = page.store
@@ -4678,6 +4709,9 @@ final class PageHeaderView: UIView, UITextViewDelegate {
             rawBulletTitle = nextRaw
             if !bulletTitleView.isFirstResponder {
                 applyRenderedBulletTitle(traits: traits)
+            } else if fontChanged {
+                bulletTitleView.updateMathFontChoice(metrics.mathFontChoice)
+                bulletTitleView.restyle(code: false)
             }
             rawNote = page.rootRow?.note ?? ""
             configureNotePreview(traits: traits)
@@ -4706,7 +4740,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
             return
         }
         let (_, _, _, noteFont) = bulletFonts(traits: traits)
-        noteLabel.attributedText = RenderedText(trimmed).attributed(
+        noteLabel.attributedText = RenderedText(trimmed, mathFont: headerMetrics?.mathFontChoice ?? .classic).attributed(
             base: [.font: noteFont, .foregroundColor: FlowieTheme.muted],
             font: noteFont,
             completed: false
@@ -4729,7 +4763,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
         } else {
             let (font, _, _, _) = bulletFonts(traits: traits)
             let scale = traits.displayScale > 0 ? traits.displayScale : 3
-            bulletTitleView.attributedText = RenderedText(rawBulletTitle).attributed(
+            bulletTitleView.attributedText = RenderedText(rawBulletTitle, mathFont: headerMetrics?.mathFontChoice ?? .classic).attributed(
                 base: attrs,
                 font: font,
                 completed: false,
@@ -4745,7 +4779,7 @@ final class PageHeaderView: UIView, UITextViewDelegate {
         bulletTitleView.isEditable = true
         bulletTitleView.isSelectable = true
         bulletTitleTap.isEnabled = false
-        bulletTitleView.show(rawBulletTitle, code: false, look: .init(base: attrs, font: bulletFonts(traits: traitCollection).0, completed: false))
+        bulletTitleView.show(rawBulletTitle, code: false, look: .init(base: attrs, font: bulletFonts(traits: traitCollection).0, completed: false, mathFontChoice: headerMetrics?.mathFontChoice ?? .classic))
         bulletTitleView.becomeFirstResponder()
         let end = (rawBulletTitle as NSString).length
         bulletTitleView.selectedRange = NSRange(location: end, length: 0)

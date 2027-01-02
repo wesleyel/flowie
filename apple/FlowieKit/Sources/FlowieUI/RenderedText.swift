@@ -13,11 +13,27 @@ public struct RenderedText: Equatable {
         public let scene: MathScene
         public let display: Bool
         public let raw: String
+        public let requestedFont: MathFontChoice
+        public let resolvedFont: MathFontChoice
+        public let renderRevision: String
 
+        /// Backwards-compatible initializer for a Classic vector scene.
         public init(scene: MathScene, display: Bool, raw: String) {
             self.scene = scene
             self.display = display
             self.raw = raw
+            requestedFont = .classic
+            resolvedFont = .classic
+            renderRevision = mathFontRevisionId(choice: .classic)
+        }
+
+        public init(resolved: MathFontScene, requestedFont: MathFontChoice, display: Bool, raw: String) {
+            self.scene = resolved.scene
+            self.display = display
+            self.raw = raw
+            self.requestedFont = requestedFont
+            self.resolvedFont = resolved.resolvedFont
+            self.renderRevision = resolved.renderRevision
         }
     }
 
@@ -68,7 +84,7 @@ public struct RenderedText: Equatable {
     }
 
     /// `code`: a code block, shown as stored (no markup).
-    public init(_ stored: String, code: Bool = false, renderMath: Bool = Self.defaultRenderMath) {
+    public init(_ stored: String, code: Bool = false, renderMath: Bool = Self.defaultRenderMath, mathFont: MathFontChoice = .classic) {
         let units = Array(stored.utf16)
         storedLength = units.count
         let runs = code
@@ -88,8 +104,8 @@ public struct RenderedText: Equatable {
             } else if renderMath, case .math(let display) = run.kind {
                 let inner = MathFormula.extractMathSource(text, display: display)
                 if !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   let scene = layoutMath(source: inner, display: display) {
-                    append("\u{FFFC}", run, stored: range, math: MathItem(scene: scene, display: display, raw: text))
+                   let scene = layoutMathWithFont(source: inner, display: display, font: mathFont) {
+                    append("\u{FFFC}", run, stored: range, math: MathItem(resolved: scene, requestedFont: mathFont, display: display, raw: text))
                 } else {
                     append(text, run, stored: range)
                 }

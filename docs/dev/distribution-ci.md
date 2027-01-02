@@ -65,6 +65,14 @@ only on disposable platform-specific CI runners, not on a personal installation.
 | Web / Docker | Keep existing workflows; not duplicated here | Keep release-channel rules in their existing workflows | No manager candidate |
 | App Store / TestFlight / MSIX / Flatpak / deb / rpm | Separate release work requires platform-specific checks | Private test/flight where applicable | No public distribution |
 
+Homebrew 6 requires explicit trust before loading third-party casks. On the
+clean CI runner, the native job regenerates and byte-compares the expected
+casks from the verified release report, then uses `brew trust --cask` only for
+those fully qualified items in its temporary local tap when the command is
+available. It never disables tap trust or trusts the whole tap, and removes
+the temporary item grants on exit (best effort on a discarded CI runner).
+See [Homebrew Tap Trust](https://docs.brew.sh/Tap-Trust).
+
 The Homebrew casks both target `Flowie.app` and conflict with each other. The RC cask may
 consume a Stable version, but the Stable cask never consumes an RC. The existing tap update
 logic owns which version is currently newest; the local validation cask intentionally checks

@@ -1,10 +1,10 @@
 # MCP Server Design Notes
 
-Internal design decisions for Flowie's local MCP server (`crates/flowie-app/src/agent/`, tool handlers in `crates/flowie-app/src/shell/agent_tools.rs`). Public user setup docs live at <https://flowie.org/guide/mcp/>.
+Design reference for the desktop [MCP server and transport code](../../crates/flowie-app/src/agent/), with tool handlers in `crates/flowie-app/src/shell/agent_tools.rs`. For setup, see the [user guide](https://flowie.org/guide/mcp/); for the product-wide threat boundary, see [Security](../../.github/SECURITY.md).
 
-## Six-tool contract (unreleased, breaking)
+## Six-tool contract (since 1.3.0)
 
-This development branch replaces the previous tool names and default read format, without aliases. Refresh the client's tool list and migrate saved prompts before using this build. This is not a change to the [stable release policy](versioning.md), transport versions, database, permissions or config.
+Flowie 1.3.0 replaced the previous tool names and default read format without aliases. When upgrading from an earlier version, refresh the client's tool list and migrate saved prompts. This changes the public tool contract, not the negotiated transport versions, database, permissions or config. See [versioning policy](versioning.md).
 
 | Task | Old request | New request |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Send 1–500 `ops` in one `write` with Read & Write permission. Use the `revisio
 
 - **IPC reply format**: `agent::Reply` supports both plain `Plain(String)` (serialized as `"result": "..."`, backward-compatible with `app.*` handoff and `flowie-debug`) and structured `Content(Vec<Value>)` (serialized as `"result": {"content": [...]}`) for tools that emit mixed MCP `text` and `image` blocks.
 - **Off-UI-thread preparation**: heavy I/O and image decode/resize work run in `agent::Prepare` on GPUI's background executor before the UI-thread handler returns, so large images never stall rendering.
-- **Web & `flowie-server`**: neither the browser build (`gpui_web`) nor the self-hosted sync server (`flowie-server`) exposes local MCP; the desktop binary is the sole MCP transport today.
+- **Platform boundary**: the desktop binary provides the MCP server. The browser, iOS app and self-hosted sync server do not expose this desktop MCP transport.
 - **Single public registry**: stdio, Streamable HTTP and legacy SSE list and invoke the same six built-ins. Only explicitly registered host extensions are added. Private `app.*` requests and removed tool names are not callable. An unknown tool, missing or invalid name, or non-object arguments return JSON-RPC `-32602`; tool input and execution errors return `result.isError:true`.
 - **Framing and recovery**: stdio rejects frames larger than 10 MiB, then resumes at the next line. On a broken IPC connection, only `current`, `read` and `read_image` may reconnect and retry once. A lost reply from a navigation, mutation or extension is not permission to replay it.
 - **Protocol & `serverInfo` (`2025-11-25`)**: `initialize` negotiates against supported versions (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`)—echoing the client's requested version when supported and returning `2025-11-25` otherwise (never echoing unknown versions). `capabilities.tools` advertises `{"listChanged": false}`, and `serverInfo` includes `description`, `websiteUrl`, and multi-size (`48x48`, `96x96`, `128x128`) built-in `data:image/png;base64,…` `icons` generated from `assets/icon.png` (SEP-973, zero external hosting). Per-tool icons are intentionally omitted.
@@ -105,7 +105,9 @@ Send 1–500 `ops` in one `write` with Read & Write permission. Use the `revisio
 
 ## HTTP Transport (Streamable HTTP & Legacy HTTP+SSE)
 
-In addition to `flowie mcp` over `stdio`, the desktop app embeds an optional HTTP transport (`agent/http_server.rs`) and a remote HTTP client (`agent/http_client.rs`), configured under `agent_http` and `agent_remote_servers` in `settings.json` and controlled from **Settings → Agent → HTTP transport**.
+In addition to `flowie mcp` over stdio, the desktop app embeds an optional HTTP listener (`agent/http_server.rs`). Configure it under **Settings → Agent → HTTP transport** (`agent_http` in `settings.json`). The local agent defaults to read-only; HTTP is disabled by default. Both transports use the same AgentMode permission gate. HTTP is not TLS: prefer loopback or an access-controlled secure tunnel, never expose an unencrypted listener directly to the public Internet.
+
+A separate remote HTTP client implementation (`agent/http_client.rs`) uses the `agent_remote_servers` allowlist in settings. It is a tested transport building block, not a general remote-server picker or assistant UI; the current Settings page controls the incoming listener, not arbitrary outgoing connections. No outgoing endpoints are configured by default.
 
 ### Server Endpoints
 
@@ -127,7 +129,7 @@ In addition to `flowie mcp` over `stdio`, the desktop app embeds an optional HTT
 ### Mandatory Security Boundaries
 
 1. **Loopback by default**: binds `127.0.0.1:<port>` (default `38123`, `1024..=65535`). External exposure (`0.0.0.0`) requires explicit `allow_remote: true` and refuses to start unless a non-empty Bearer token is set.
-2. **Bearer token authentication**: 256-bit random hex token generated automatically when HTTP or remote access is enabled; verified with constant-time comparison (`constant_time_eq`) and rejected with `401 Unauthorized` + `WWW-Authenticate: Bearer`. Custom `Debug` implementations redact tokens so secrets are never written to logs.
+2. **Bearer token authentication**: the UI generates a random hex token when HTTP or remote access is enabled without a token. Remote mode refuses an empty token; loopback also checks it when configured. Mismatches are checked with constant-time comparison (`constant_time_eq`) and rejected with `401 Unauthorized` + `WWW-Authenticate: Bearer`. Custom `Debug` implementations redact tokens. Keep settings files private; tokens are serialized there, not protected merely by log redaction.
 3. **Origin & DNS-rebinding defense**: present `Origin` headers outside loopback (`localhost`, `127.0.0.1`, `[::1]`) and `allowed_origins` return `403 Forbidden`. In loopback mode, `Host` headers outside loopback also return `403 Forbidden`.
 4. **Resource caps & clean shutdown**: body limit `10 MiB` (`413`), max `64` concurrent requests, max `16` concurrent SSE streams, max `64` sessions, and `300s` SSE idle timeout with `25s` keep-alives. Toggling off or quitting the app closes all SSE streams and clears every session.
 5. **Client SSRF defense**: `McpHttpClient::connect_allowed` refuses any URL not explicitly enabled in the user's `agent_remote_servers` allowlist, rejects non-`http(s)` schemes or embedded credentials, disables HTTP redirects (`redirects(0)`), and rejects cross-origin legacy `endpoint` events.

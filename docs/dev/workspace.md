@@ -1,6 +1,6 @@
 # Workspace Layout
 
-A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin TypeScript shell for the browser (`web/`).
+A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin TypeScript shell for the browser (`web/`). Start with the [documentation map](../README.md) or [build guide](https://flowie.org/dev/building/).
 
 ## Crates
 
@@ -15,7 +15,7 @@ A Rust Cargo workspace, plus Swift for Apple platforms (`apple/`) and a thin Typ
 | `flowie-cloudkit` | iCloud sync on macOS (Swift built by `build.rs`); see [iCloud Sync Internals](icloud.md). |
 | `flowie-wasm` | The first browser client's core; the app no longer uses it, but CI still runs its tests (`cargo xtask web check`). |
 | `midrank` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): concurrent-safe base-62 fractional indexing keys with ASCII byte-order sorting. |
-| `mathglyph` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): vector KaTeX math layout (RaTeX) and optional native GPUI element (`gpui` feature). |
+| `mathglyph` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): vector KaTeX math layout (RaTeX), optional STIX Two Math and validated local Windows Cambria Math (`experimental-stix`), and optional native GPUI element (`gpui`). See [formula typography](formula-fonts.md). |
 | `outlinemd` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): lossless Markdown, indented plain-text, and OPML 2.0 outline parser and serializer. The Outline MD wire format — Markdown with trailing `[…]` tag blocks and `mode: patch` documents — is [SPEC.md](../../crates/outlinemd/SPEC.md), with its conformance cases in `crates/outlinemd/spec_test/`. |
 | `scrollmap` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): Fenwick variable-height virtual list map and optional GPUI overlay scrollbar (`gpui` feature). |
 | `treeloom` | Standalone crate (`0.1.0`, `MIT OR Apache-2.0`, published to crates.io): IO-free hybrid logical clocks, movable-tree CRDT topology, and field-level LWW sync engine. |
@@ -35,7 +35,7 @@ Desktop code sits across 4 crates (`flowie-editor`, `flowie-ui`, `flowie-app`, `
   - `command_schema.rs`: app command, macro, script seam, keybinding rule, context-expression, and `SettingsTabId` schemas (bridging to `flowie_ui::command_schema::DispatchTarget`).
   - `config.rs`: `settings.json` persistence schema (`AppConfig`, legacy key migration, `SyncConfig`, `AgentMode`, `AgentFolder`, `Author`, `CloseAction`, `ParagraphEnter`).
   - `services/`: `DocumentSession` (transactions, undo), `ConfigStore` (`config_store`), SQLite/OPFS storage (`web_opfs`, `session_images`), `file_service` (`data_path`, `config_path`), `folder_access`, sync runtime, updater.
-  - `agent/`: the MCP server (<https://flowie.org/guide/mcp/>); its outline operations run on `AppShell` in `shell/agent_tools.rs`.
+  - `agent/`: the [MCP server and transport code](mcp.md); outline operations run on `AppShell` in `shell/agent_tools.rs`.
   - `actions/`: static user action metadata (`ActionId` / `ACTIONS`), structured icons, target builders, and `KeymapEngine`.
   - `page/`: the `Page` / `PageSlot` trait, `PageEvent`, `PageRoute`, `PageViewState`, `PageScroll`, `ZoomOrigin`, and shared layout helpers.
   - `commands/`: command execution primitives (`CommandRegistry`), macro runner, dispatcher, command palette catalog, native menu builder, and `tutorial.rs` (renders the localized Outline MD content in `crates/flowie-app/tutorial/`).
@@ -81,7 +81,7 @@ Per-target code sits behind one `#[cfg]` at module level: the parent declares `#
 
 - `apple/`: `FlowieKit` (Swift package: CloudKit, iOS UI, share inbox), `FlowieApp` (the iOS app, built with Tuist), and `PrivacyInfo.xcprivacy`.
 - `web/`: Vite shell that runs `flowie-app` on a `<canvas>` via `gpui_web`, with an OPFS storage worker, a PWA service worker and Playwright tests.
-- `scripts/`: build, packaging, benchmark, icon and check scripts (`ci/`, `release/`, `apple/`, `bench/`, `assets/`).
+- `scripts/`: [DevOps scripts](../../scripts/devops/README.md) under `devops/` (CI, release, distribution, Docker, web, crates and shared tasks), plus local Apple build tools (`apple/`), benchmarks (`bench/`), build pool and icons (`assets/`).
 - `xtask/`: zero-proc-macro Cargo automation CLI (`cargo xtask`) for release note/SQLite format checks, MCP smoke tests, cross-platform desktop packaging, `SHA256SUMS.txt` generation, Homebrew cask updates, standalone crate releases, and web/wasm toolchains.
 - `wiki/`: local clone of the todo wiki, never committed ([Todo Wiki](wiki.md)).
 - External companion repositories (referenced via environment variables in `.env` — see `.env.example`):
